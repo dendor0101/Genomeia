@@ -15,9 +15,9 @@ class DenseBlockIndex(capacity: Int, blocks: Int) {
     private val dirtyBlocks = IntArray(blocks)
     private var dirtyCount = 0
 
-    // ПОРЯДОК ПО ЦВЕТАМ (опыт, BodyState.colorOrderOn, ColorOrder.kt): живые номера блока, переложенные по цветам, — в той
+    // ПОРЯДОК ПО ЦВЕТАМ (закон с 27.11, BodyState.colorOrderOn, ColorOrder.kt): живые номера блока, переложенные по цветам, — в той
     // же раскладке, что items (сегмент блока с start[b]), их число — colorCount[b]. Пересобираются лениво, при первом
-    // обходе после правки блока; блок обходит один воркер, поэтому гонки нет. Без опыта массив пустой.
+    // обходе после правки блока; блок обходит один воркер, поэтому гонки нет. При COLOR_ORDER=0 массив пустой.
     var colorItems = IntArray(0); private set
     val colorCount = IntArray(blocks)
     private val colorStale = BooleanArray(blocks) { true }

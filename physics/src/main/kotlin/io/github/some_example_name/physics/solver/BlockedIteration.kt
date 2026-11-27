@@ -70,7 +70,7 @@ internal fun BodyState.initializeConstraintBlocks() {
     // новую кэш-линию против ~12% подряд. Замер 10.11, 34 червя, 3 пары по 600 тиков: проход блоков
     // 16.66/16.20/16.41 → 15.54/15.46/15.44 мс. Независимые цепочки арифметики плана стоили меньше, чем промахи.
     layout.links.finishBuild(); layout.areas.finishBuild(); layout.buildDispatchOrder()
-    // Порядок по цветам (опыт, ColorOrder.kt): место под раскраску; сами цвета — при первом обходе набора.
+    // Порядок по цветам (закон с 27.11, ColorOrder.kt): место под раскраску; сами цвета — при первом обходе набора.
     if (colorOrderOn) layout.enableColors(n)
     // Пустые кости (BoneSplit.kt) в блоки не попадают.
     for (b in rigidBones.indices) placeBoneInBlocks(b, layout)
@@ -185,7 +185,7 @@ internal fun BodyState.solveBlockLinks(h: Float, block: Int, layout: ConstraintB
     val boundary = conBoundary
     val fiber = if (fibersOn) conFiberC2 else NO_FLOATS; val fiberK = fiberThicken // волокно мышцы (MuscleFiber.kt)
     val list = layout.links
-    // Порядок по цветам (опыт, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
+    // Порядок по цветам (закон с 27.11, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
     val colored = colorOrderOn
     val items = if (colored) coloredLinks(layout, block) else list.items
     val from = list.start[block]; val to = from + if (colored) list.colorCount[block] else list.count[block]
@@ -250,7 +250,7 @@ private fun BodyState.solveBlockLinksCells(h: Float, block: Int, layout: Constra
     val boundary = conBoundary
     val fiber = if (fibersOn) conFiberC2 else NO_FLOATS; val fiberK = fiberThicken // волокно мышцы (MuscleFiber.kt)
     val list = layout.links
-    // Порядок по цветам (опыт, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
+    // Порядок по цветам (закон с 27.11, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
     val colored = colorOrderOn
     val items = if (colored) coloredLinks(layout, block) else list.items
     val from = list.start[block]; val to = from + if (colored) list.colorCount[block] else list.count[block]

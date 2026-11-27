@@ -33,7 +33,7 @@ internal fun BodyState.solveBlockFlaps(h: Float, block: Int, layout: ConstraintB
     lengthsBeforeLoop(px.size or py.size or invMass.size or flapA.size or flapB.size or flapRest.size or flapV.size or
         ramp.size or next.size)
     if (colorOrderOn) {
-        // Порядок по цветам (опыт, ColorOrder.kt).
+        // Порядок по цветам (закон с 27.11, ColorOrder.kt).
         val ids = coloredFlaps(layout, block)
         lengthsBeforeLoop(ids.size)
         for (k in 0 until list.colorCount[block]) flapOne(ids[k], alpha, rampOn, ramp, px, py, invMass, flapA, flapB, flapRest, flapV)
@@ -76,7 +76,7 @@ internal fun BodyState.solveBlockBend(h: Float, block: Int, layout: ConstraintBl
     val bendA = bendA; val bendB = bendB; val bendRest = bendRest; val next = list.next
     lengthsBeforeLoop(px.size or py.size or invMass.size or bendA.size or bendB.size or bendRest.size or next.size)
     if (colorOrderOn) {
-        // Порядок по цветам (опыт, ColorOrder.kt).
+        // Порядок по цветам (закон с 27.11, ColorOrder.kt).
         val ids = coloredBends(layout, block)
         lengthsBeforeLoop(ids.size)
         for (k in 0 until list.colorCount[block]) bendOne(ids[k], alpha, px, py, invMass, bendA, bendB, bendRest)
@@ -123,7 +123,7 @@ internal fun BodyState.solveBlockAreas(h: Float, block: Int, layout: ConstraintB
     val alive = baked.triAlive; val tid = triId; val fib = triFiberById
     val fibersOn = fibersOn; val fiberK = fiberThicken // волокно мышцы (MuscleFiber.kt)
     val list = layout.areas
-    // Порядок по цветам (опыт, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
+    // Порядок по цветам (закон с 27.11, ColorOrder.kt): тот же сегмент набора, номера — из раскраски.
     val colored = colorOrderOn
     val items = if (colored) coloredAreas(layout, block) else list.items
     val from = list.start[block]; val to = from + if (colored) list.colorCount[block] else list.count[block]

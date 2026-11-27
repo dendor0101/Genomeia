@@ -6,15 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ПОРЯДОК ПО ЦВЕТАМ (опыт, 27.11.2026, ColorOrder.kt, CUDA_PORT.md).
+ * ПОРЯДОК ПО ЦВЕТАМ — ЗАКОН С 27.11.2026 (ColorOrder.kt, находка 43).
  *
  * 1. Раскраска верна: у каждого набора (блок решателя или швы) списки связей, площадей, изгибов и створок по цветам — те
  *    же живые номера, в порядке «цвет, затем прежний порядок», цвет — наименьший свободный у частиц (сверка со второй,
  *    простой реализацией), и внутри цвета ни одна частица не повторяется.
  * 2. Мир с цветами не зависит от числа воркеров и от островов, в том числе после разрывов (раскраска пересобирается).
- * 3. Ключ действительно меняет порядок: мир с цветами отличается от мира без них (иначе проверки выше пустые).
- * 4. Выгрузка для карты (exportLinkPass) идёт тем же порядком, что решатель: шагов на блок не больше цветов, проход по
- *    шагам побитово равен проходу решателя.
+ * 3. Порядок действительно другой: мир с цветами отличается от мира по номерам (COLOR_ORDER=0), иначе проверки выше пустые.
+ * 4. Момент импульса тела в пустоте по цветам блуждает не сильнее, чем по номерам (среднее по 24 телам и вращениям).
  *
  * Мир — квадраты из треугольников (крупный — на два блока, есть швы), цепочка без треугольников (у неё створки), мышцы
  * сжаты и расслаблены, у части клеток волокно; кучка квадратов сталкивается.
@@ -164,35 +163,6 @@ class ColorOrderTest {
         }
         assertTrue("связей $links, площадей $areas, изгибов $bends, створок $flaps — какой-то стадии нет, она не проверена",
             links > 1000 && areas > 1000 && bends > 50 && flaps > 5)
-    }
-
-    @Test fun exportFollowsTheSolverColorOrder() {
-        val world = world(color = true, workers = 1, islands = false, tear = false)
-        repeat(6) { world.step() }
-        val st = world.state
-        val h = DT / SUBSTEPS
-        val e = st.exportLinkPass(h)
-        assertTrue("блоков решателя меньше двух", e.blockCount >= 2)
-        for (b in 0 until e.blockCount) {
-            val steps = e.blockGroup[b + 1] - e.blockGroup[b]
-            assertTrue("блок $b: шагов $steps — порядок не по цветам", steps <= 16)
-        }
-        val n = st.n
-        val x0 = FloatArray(n) { st.px[it] + ((it * 37) % 11 - 5) * 0.02f }
-        val y0 = FloatArray(n) { st.py[it] + ((it * 53) % 13 - 6) * 0.02f }
-        for (back in booleanArrayOf(false, true)) {
-            x0.copyInto(st.px); y0.copyInto(st.py)
-            st.sweepBackwards = back
-            st.linkPassCpu(h)
-            val ax = st.px.copyOf(n); val ay = st.py.copyOf(n)
-            x0.copyInto(st.px); y0.copyInto(st.py)
-            st.linkPassByGroups(e, back)
-            var moved = 0
-            for (i in 0 until n) if (ax[i] != x0[i] || ay[i] != y0[i]) moved++
-            assertTrue("проход связей никого не сдвинул — проверка пустая", moved > n / 10)
-            assertArrayEquals("x, ${if (back) "назад" else "вперёд"}", IntArray(n) { ax[it].toRawBits() }, IntArray(n) { st.px[it].toRawBits() })
-            assertArrayEquals("y, ${if (back) "назад" else "вперёд"}", IntArray(n) { ay[it].toRawBits() }, IntArray(n) { st.py[it].toRawBits() })
-        }
     }
 
     /**

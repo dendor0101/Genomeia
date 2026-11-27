@@ -32,8 +32,9 @@ class LinkPassExportTest {
             FloatArray(triangles.size) { 1f }, emptyArray(), emptyArray(), 1f)
     }
 
-    private fun world(muscles: Boolean): PhysicsWorld {
-        val world = PhysicsWorld(PhysicsConfig(emptyMap()))
+    private fun world(muscles: Boolean, colors: Boolean): PhysicsWorld {
+        // Порядок по цветам — закон (ColorOrder.kt); прежний порядок по номерам — COLOR_ORDER=0.
+        val world = PhysicsWorld(PhysicsConfig(if (colors) emptyMap() else mapOf("COLOR_ORDER" to "0")))
         world.state.quiet = true
         world.sleepOn = false
         world.load(square(26, 0f, 0f).concat(square(9, 60f, 0f)))
@@ -49,14 +50,19 @@ class LinkPassExportTest {
         return world
     }
 
-    private fun check(muscles: Boolean, kind: Int) {
-        val world = world(muscles)
+    private fun check(muscles: Boolean, kind: Int, colors: Boolean) {
+        val world = world(muscles, colors)
         val st = world.state
         val h = DT / SUBSTEPS
         val e = st.exportLinkPass(h)
         assertEquals("вариант ядра", kind, e.kind)
         assertTrue("блоков решателя меньше двух — проверка не трогает границу блоков", e.blockCount >= 2)
         assertTrue("групп не меньше связей — порядок карты ничего не группирует", e.groupCount * 2 < e.linkOf.size)
+        // По цветам выгрузка идёт порядком решателя: шагов на блок — столько, сколько цветов (у решётки — меньше 16).
+        if (colors) for (b in 0 until e.blockCount) {
+            val steps = e.blockGroup[b + 1] - e.blockGroup[b]
+            assertTrue("блок $b: шагов $steps — выгрузка не по цветам решателя", steps <= 16)
+        }
         val n = st.n
         // Встряска: без неё квадрат без мышц лежит в покое, и проход связей ничего не двигает.
         val x0 = FloatArray(n) { st.px[it] + ((it * 37) % 11 - 5) * 0.02f }
@@ -87,7 +93,11 @@ class LinkPassExportTest {
 
     private fun bits(a: FloatArray) = IntArray(a.size) { a[it].toRawBits() }
 
-    @Test fun groupsGiveTheSameBitsAsTheBlockOrderPlainLinks() = check(muscles = false, kind = LinkPassExport.KIND_PLAIN)
+    @Test fun groupsGiveTheSameBitsAsTheBlockOrderPlainLinks() = check(muscles = false, kind = LinkPassExport.KIND_PLAIN, colors = true)
 
-    @Test fun groupsGiveTheSameBitsAsTheBlockOrderMuscleCellsWithFibers() = check(muscles = true, kind = LinkPassExport.KIND_CELLS)
+    @Test fun groupsGiveTheSameBitsAsTheBlockOrderMuscleCellsWithFibers() = check(muscles = true, kind = LinkPassExport.KIND_CELLS, colors = true)
+
+    @Test fun levelsGiveTheSameBitsAsTheIdOrderPlainLinks() = check(muscles = false, kind = LinkPassExport.KIND_PLAIN, colors = false)
+
+    @Test fun levelsGiveTheSameBitsAsTheIdOrderMuscleCellsWithFibers() = check(muscles = true, kind = LinkPassExport.KIND_CELLS, colors = false)
 }

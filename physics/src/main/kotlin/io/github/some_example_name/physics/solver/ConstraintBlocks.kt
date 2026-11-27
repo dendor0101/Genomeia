@@ -20,7 +20,7 @@ class BlockIndex(capacity: Int, blocks: Int) {
     private val denseDirty = BooleanArray(blocks) { true }
     val denseCount = IntArray(blocks)
 
-    // ПОРЯДОК ПО ЦВЕТАМ (опыт, BodyState.colorOrderOn, ColorOrder.kt): номера блока по цветам, пересобираются лениво после
+    // ПОРЯДОК ПО ЦВЕТАМ (закон с 27.11, BodyState.colorOrderOn, ColorOrder.kt): номера блока по цветам, пересобираются лениво после
     // любой правки блока (те же места, что denseDirty). Блок обходит один воркер, поэтому гонки нет.
     private val colorItems = Array(blocks) { IntArray(0) }
     val colorCount = IntArray(blocks)
@@ -134,9 +134,9 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
     private var queueSize = 0
 
     /**
-     * Порядок по цветам (опыт, BodyState.colorOrderOn, ColorOrder.kt): занятые цвета частицы при раскраске набора, по
+     * Порядок по цветам (закон с 27.11, BodyState.colorOrderOn, ColorOrder.kt): занятые цвета частицы при раскраске набора, по
      * биту на цвет; между раскрасками — нули. Наборы, которые раскрашиваются одновременно (блоки одной чётности, швы
-     * разных тел, острова), частиц не делят, поэтому массив общий. Без опыта пустой.
+     * разных тел, острова), частиц не делят, поэтому массив общий. При COLOR_ORDER=0 пустой.
      */
     var colorMask = LongArray(0)
         private set
