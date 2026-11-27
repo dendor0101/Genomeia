@@ -165,21 +165,35 @@ class DragExport(
  * double) и снятие в конце тика (momentumRange/mergeMomentum, centreRange, inertiaRange/mergeInertia, spinRange,
  * applyRange), затем потолок скорости (clampSpeed).
  *
- * ГРУППЫ без касаний и липучек — организмы: живые бодрствующие частицы организма, корень — наименьшая из них (first);
- * мёртвая клетка — группа сама по себе. Суммы групп Kotlin копит кусками (GroupSums куска), и пары «кусок × организм»
- * запаса среды (DragExport) дают ровно их: пара складывает частицы своей группы (parent == корень) в порядке номеров.
- * Касаний и липучек (слияний групп) на карте пока нет — сверка их выключает.
+ * ГРУППЫ в начале тика — организмы: живые бодрствующие частицы организма, корень — наименьшая из них (first); мёртвая
+ * клетка — группа сама по себе. Касания подшагов сливают группы (noteContacts, кусок 5д): корень связной группы — её
+ * наименьшая частица при любом порядке слияний. Суммы групп Kotlin копит кусками (GroupSums куска, PassChunks), карта —
+ * так же: в куске частицы группы идут по порядку номеров, частичные суммы кусков — по порядку кусков. Липучек на карте нет.
  */
 class MomentumExport(
     /** Мёртвые клетки (cellDead): в группу организма не входят. */
     val outside: ByteArray,
-    /** Корни групп у учёта сейчас (TickMomentum.parent): с этого карта начинает, у спящих он не меняется. */
+    /**
+     * Корни групп у учёта сейчас (TickMomentum.groupRoots: со слияниями организмов этого тика — у карты дерево одно): с
+     * этого карта начинает, у спящих он не меняется.
+     */
     val parent: IntArray,
     /** Корень группы организма в этом тике (TickMomentum.first; −1 — у организма нет живых бодрствующих частиц). */
     val orgFirst: IntArray,
     /** Порог вращения: квадрат наименьшего радиуса инерции группы, у которой есть вращение (TickMomentum.minArm2). */
     val minArm2: Double,
+    /** Куски сумм снятия (PassChunks мира, у куска одна часть; не длиннее PASS_CHUNK): [chunkFrom[k], chunkTo[k]). */
+    val chunkFrom: IntArray, val chunkTo: IntArray,
 )
+
+/** Куски сумм снятия импульса для карты: куски мира, у каждого одна часть (куски области — острова — не перенесены). */
+private fun BodyState.exportChunks(): Pair<IntArray, IntArray> {
+    val pc = passChunks()
+    for (k in 0 until pc.count) {
+        check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "куски области (острова) на карту не перенесены" }
+    }
+    return IntArray(pc.count) { pc.partFrom[pc.partStart[it]] } to IntArray(pc.count) { pc.partTo[pc.partStart[it]] }
+}
 
 /**
  * ОРИЕНТАЦИЯ КОНТУРА (кусок 5а этапа 2): solveBoundaryOrientationStage — после касаний подшага вывернутый треугольник
@@ -314,10 +328,13 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
         vel = exportVelocity(h, layout),
         drag = exportDrag(h, layout),
-        momentum = MomentumExport(
-            outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.parentArray.copyOf(n),
-            orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
-        ),
+        momentum = exportChunks().let { (from, to) ->
+            MomentumExport(
+                outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.groupRoots(),
+                orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
+                chunkFrom = from, chunkTo = to,
+            )
+        },
         tick = exportTickInput(),
         orient = exportOrient(layout),
     )
@@ -644,14 +661,20 @@ fun BodyState.structureStamp(): Int = structureVersion
 fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
 
 /**
- * Ловушка сверки касаний на карте (BodyState.dbgContactHook): до и после solveContacts в стадии касаний подшага [step] и
- * в конце скоростей подшага (после velocityPassAfter / finishVelocityTouched, до снятия импульса).
+ * Ловушка сверки касаний на карте (BodyState.dbgContactHook), точки подшага [step]: перед отметкой касаний в учёте
+ * импульса (после подготовки пар), до и после solveContacts, в конце скоростей (после velocityPassAfter /
+ * finishVelocityTouched, до снятия импульса) и после снятия импульса с потолком скорости (последний подшаг тика).
  */
 interface ContactSolveHook {
+    fun beforeNote(state: BodyState, step: Int)
     fun before(state: BodyState, step: Int)
     fun after(state: BodyState, step: Int)
     fun afterVelocities(state: BodyState, step: Int)
+    fun afterCancel(state: BodyState, step: Int)
 }
+
+/** Корни групп учёта импульса, какими их сделает конец тика (TickMomentum.groupRoots) — для сверки посреди тика. */
+fun BodyState.momentumGroupRoots(): IntArray = tickMomentum.groupRoots()
 
 /**
  * КАСАНИЯ ПОДШАГА ДЛЯ РЕШЕНИЯ НА КАРТЕ (кусок 5в): список после подготовки (prepareContactStage — пары, CCD, сборка, массы

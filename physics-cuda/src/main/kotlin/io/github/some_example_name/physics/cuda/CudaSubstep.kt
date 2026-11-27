@@ -17,7 +17,8 @@ import java.nio.ByteOrder
  * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины;
  * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а);
  * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
- * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага.
+ * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага;
+ *   [momentumNote] — касания подшага в нём (кусок 5д): слияние групп и удержание.
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -35,8 +36,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val dragSeamsKernel = cu.function(module, "drag_edges_seams")
     private val momFirstKernel = cu.function(module, "momentum_first")
     private val momBeginKernel = cu.function(module, "momentum_begin")
-    private val momPairsKernel = cu.function(module, "momentum_pairs")
-    private val momGroupsKernel = cu.function(module, "momentum_groups")
+    private val momNoteKernel = cu.function(module, "momentum_note")
+    private val momChunksKernel = cu.function(module, "momentum_chunks")
+    private val momMergeKernel = cu.function(module, "momentum_merge")
     private val momApplyKernel = cu.function(module, "momentum_apply")
     private val orientBlocksKernel = cu.function(module, "orient_blocks")
     private val orientSeamsKernel = cu.function(module, "orient_seams")
@@ -162,11 +164,16 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(g.pairOrg); i(g.pairFrom); i(g.pairTo); i(g.orgPairStart)
         d(DoubleArray(pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs)); f(FloatArray(pairs))
         i(g.edges.bucketGroup); i(g.edges.groupStart); i(g.edges.items); i(g.boundA); i(g.boundB)
-        // учёт импульса за тик: суммы групп по корню (как у TickMomentum) и частичные суммы пар — рабочие, нули
+        // учёт импульса за тик: суммы групп по корню (как у TickMomentum); куски сумм, число отрезков «кусок × группа» в
+        // куске и сами отрезки на местах chunkFrom + номер (корень, шесть сумм, удержание) — рабочие; последняя частица
+        // группы (−1 — до сплющивания)
         val mo = e.momentum
         b(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
         repeat(7) { d(DoubleArray(e.n)) } // масса, центр x и y, импульс x и y, момент, инерция
-        d(doubleArrayOf(mo.minArm2)); d(DoubleArray(6 * pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs))
+        d(doubleArrayOf(mo.minArm2))
+        i(mo.chunkFrom); i(mo.chunkTo); i(IntArray(mo.chunkFrom.size))
+        i(IntArray(e.n)); d(DoubleArray(6 * e.n)); b(ByteArray(e.n))
+        i(IntArray(e.n) { -1 })
         // ориентация контура
         val o = e.orient
         i(o.steps.bucketGroup); i(o.steps.groupStart); i(o.steps.items); i(o.boundOpp); b(o.orientation)
@@ -412,6 +419,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             e.tearingOn.i(), e.membranePassTear.i(), e.boundsOn.i(), e.cancelSpinOn.i(), e.maxlenEarly.i(),
             e.vel.gripOn.i(), e.vel.clampOn.i(), e.vel.mediumOn.i(), e.vel.gravityOn.i(),
             e.drag.organismCount, e.drag.pairOrg.size, e.drag.dragOn.i(), e.drag.flowOn.i(), e.drag.calmOn.i(),
+            e.momentum.chunkFrom.size,
             e.orient.bonesOn.i(),
         )
         val floats = floatArrayOf(
@@ -571,23 +579,38 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         perParticle0(momBeginKernel)
     }
 
+    /**
+     * Касания подшага в учёте импульса (noteContacts, кусок 5д): слияние групп и удержание касанием неподвижной частицы.
+     * Касания — залитые [contactUpload]; у Kotlin это сразу после подготовки пар, до решения касаний.
+     */
+    fun momentumNote() {
+        if (!e.cancelSpinOn || ctM == 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(momNoteKernel, (ctM + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+    }
+
     /** Снятие импульса в конце тика (после velocityEnd последнего подшага) и потолок скорости. */
     fun momentumCancel() { if (e.cancelSpinOn) for ((_, part) in momentumCancelParts) part() }
 
     /** Запуски снятия импульса по порядку — для замера по частям. */
     val momentumCancelParts: List<Pair<String, () -> Unit>> = listOf(
-        "суммы импульса" to { momPairs(0) },
-        "центры групп" to { perOrganism(momGroupsKernel, 0) },
-        "суммы инерции" to { momPairs(1) },
-        "вращение групп" to { perOrganism(momGroupsKernel, 1) },
+        "корни и суммы импульса" to { momChunks(0) },
+        "центры групп" to { perParticle1(momMergeKernel, 0) },
+        "суммы инерции" to { momChunks(1) },
+        "вращение групп" to { perParticle1(momMergeKernel, 1) },
         "поправка и потолок" to { perParticle0(momApplyKernel) },
     )
 
-    private fun momPairs(phase: Int) {
-        val pairs = e.drag.pairOrg.size
-        if (pairs > 0) MemoryStack.stackPush().use { stack ->
-            cu.launch(momPairsKernel, pairs, MOM_THREADS, 0, KernelArgs(stack, 1).int(phase).done())
+    private fun momChunks(phase: Int) {
+        val chunks = e.momentum.chunkFrom.size
+        if (chunks > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(momChunksKernel, chunks, MOM_THREADS, 0, KernelArgs(stack, 1).int(phase).done())
         }
+    }
+
+    private fun perParticle1(kernel: Long, arg: Int) = MemoryStack.stackPush().use { stack ->
+        cu.launch(kernel, (e.n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 1).int(arg).done())
     }
 
     /** Нить на организм; [arg] — единственный аргумент ядра или null, если аргументов нет. */
@@ -655,7 +678,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     /**
      * Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии,
-     * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — мёртвая клетка с массой (своя группа учёта импульса не перенесена).
+     * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — кусок сумм снятия импульса длиннее PASS_CHUNK.
      */
     fun errors(): Int { val a = IntArray(1); cu.readInts(dErr, a); return a[0] }
     fun capHits(): Int { val a = IntArray(1); cu.readInts(dCapHits, a); return a[0] }
@@ -698,8 +721,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val PAIR_BLOCK = 128
         /** Нитей на блок у прохода по организмам: по варпу — организмов сотни, так они расходятся по многим SM. */
         const val ORG_THREADS = 32
-        /** Нитей у пары в суммах учёта импульса (momentum_pairs): готовят слагаемые, цепочки сумм ведут нити первого варпа. */
-        const val MOM_THREADS = 192
+        /**
+         * Нитей у куска сумм снятия импульса (momentum_chunks, блок CUDA на кусок): сортируют ключи куска и готовят
+         * слагаемые, цепочки сумм ведут нити первого варпа.
+         */
+        const val MOM_THREADS = 256
         /** Нитей у отскока (rs_solve, один блок). */
         const val RS_THREADS = 256
         // drag_particle — как DRAG_* в substep.cu.

@@ -24,6 +24,7 @@ import io.github.some_example_name.physics.lab.stands.StandBody
 import io.github.some_example_name.physics.lab.stands.StandWorld
 import io.github.some_example_name.physics.momentumBeginReference
 import io.github.some_example_name.physics.momentumCancelReference
+import io.github.some_example_name.physics.momentumGroupRoots
 import io.github.some_example_name.physics.momentumSnapshot
 import io.github.some_example_name.physics.nearListOf
 import io.github.some_example_name.physics.normalDragReference
@@ -536,6 +537,10 @@ private fun fdlibmCheck(gpu: CudaSubstep): Boolean {
  * ловушка в стадии касаний (BodyState.dbgContactHook) перед solveContacts заливает на карту мир и список касаний и решает их
  * там, после — сверяет: x и y всех частиц, у касаний — нормаль, множители и вид, у костей — массу, центр и момент, заявки на
  * гибель (множеством) и давление касаний. Каждый подшаг с касаниями сверяется от состояния Kotlin.
+ *
+ * Учёт импульса с касаниями (кусок 5д): перед отметкой касаний у Kotlin (ловушка beforeNote) карта получает мир и отмечает
+ * касания сама — удержанные частицы и корни групп сверяются в before; в конце тика карта снимает импульс (своим миром, если
+ * вела последний подшаг, иначе от мира Kotlin) — скорости и корни сверяются после снятия и потолка (afterCancel).
  */
 private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int): Boolean {
     // -Dcuda.contactSpeed — скорость сближения тел пары, связей за тик (по умолчанию 0.5; при 3 — глубокие касания и гибель).
@@ -547,11 +552,36 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     var failed: String? = null
     var current: ContactExport? = null
     var velocityPending = false
+    // Учёт импульса с касаниями (кусок 5д): отметок касаний сверено, из них со слитыми группами; снятий сверено, из них
+    // со слитыми группами и с залитым заново миром (подшаг перед снятием карта не вела).
+    var notes = 0; var notesMerged = 0; var cancels = 0; var cancelsMerged = 0; var cancelsFresh = 0
+    var notePending = false; var cancelPending = false
     st.dbgContactHook = object : ContactSolveHook {
+        // Карта получает мир до отметки касаний и делает её сама; сверка — в before, после отметки у Kotlin.
+        override fun beforeNote(state: BodyState, step: Int) {
+            notePending = false
+            if (failed != null || !state.cancelSpinOn) return
+            val x = state.exportContacts()
+            if (x.count == 0) return
+            gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
+            gpu.contactUpload(x)
+            gpu.momentumNote()
+            notePending = true
+        }
+
         override fun before(state: BodyState, step: Int) {
             current = null
             velocityPending = false
             if (failed != null) return
+            if (notePending) {
+                notePending = false
+                val name = "касания в учёте импульса, подшаг ${checked + 1}"
+                if (!noErrors(gpu, name, state, deadLinks(state)) || !sameGroups(state, gpu, name)) {
+                    failed = "группы учёта импульса"; return
+                }
+                notes++
+                if (mergedGroups(state) > 0) notesMerged++
+            }
             val x = state.exportContacts()
             if (x.count == 0) return
             if (x.fixedCount > 0) { failed = "упоров в неподвижное ${x.fixedCount} — их проход на карту не перенесён"; return }
@@ -562,15 +592,35 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
         }
 
         override fun afterVelocities(state: BodyState, step: Int) {
-            if (!velocityPending || failed != null) return
-            velocityPending = false
-            val name = "скорости с касаниями, подшаг ${checked}"
+            cancelPending = false
+            if (failed != null) return
             val last = step == SUBSTEPS - 1
-            if (!noErrors(gpu, name, state, deadLinks(state)) || !samePositions(state, gpu, name) ||
-                !sameVelocities(state, gpu, name) || !sameMomentum(state, gpu, name) ||
-                !sameDrag(state, gpu, name, organisms = last)) { failed = "скорости"; return }
-            if (state.velocityFastNow(step)) velFast++ else velRegular++
-            pushed += gpu.restitutionHits()
+            if (velocityPending) {
+                velocityPending = false
+                val name = "скорости с касаниями, подшаг ${checked}"
+                if (!noErrors(gpu, name, state, deadLinks(state)) || !samePositions(state, gpu, name) ||
+                    !sameVelocities(state, gpu, name) || !sameMomentum(state, gpu, name) ||
+                    !sameDrag(state, gpu, name, organisms = last)) { failed = "скорости"; return }
+                if (state.velocityFastNow(step)) velFast++ else velRegular++
+                pushed += gpu.restitutionHits()
+            } else {
+                if (!last || !state.cancelSpinOn) return
+                // Последний подшаг карта не вела (касаний не было, гибель или пробой): снятие — от мира Kotlin. Группы,
+                // слитые касаниями прошлых подшагов, приходят в корнях (TickMomentum.groupRoots).
+                gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
+                cancelsFresh++
+            }
+            if (last && state.cancelSpinOn) { gpu.momentumCancel(); cancelPending = true }
+        }
+
+        override fun afterCancel(state: BodyState, step: Int) {
+            if (!cancelPending || failed != null) return
+            cancelPending = false
+            val name = "снятие импульса, тик ${cancels + 1}"
+            if (!noErrors(gpu, name, state, deadLinks(state)) || !sameVelocities(state, gpu, name) ||
+                !sameMomentum(state, gpu, name)) { failed = "снятие импульса"; return }
+            cancels++
+            if (mergedGroups(state) > 0) cancelsMerged++
         }
 
         override fun after(state: BodyState, step: Int) {
@@ -625,6 +675,14 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     println("CUDA_SUBSTEP скорости с касаниями (ориентация, отскок, частицы касаний): подшагов $velFast с быстрым проходом и " +
         "$velRegular с обычным (последний в тике: вязкость и среда), толчков отскока $pushed — побитово: положения, скорости, " +
         "учёт импульса, среда; пропущено из-за гибели или пробоя $velSkipped")
+    if (!st.cancelSpinOn) { println("CUDA_SUBSTEP учёт импульса с касаниями: снятие выключено — не проверен"); return true }
+    if (notesMerged == 0 || cancelsMerged == 0) {
+        println("CUDA_SUBSTEP учёт импульса с касаниями: слитых касаниями групп не было (отметок $notesMerged, снятий " +
+            "$cancelsMerged) — слияние не проверено"); return false
+    }
+    println("CUDA_SUBSTEP учёт импульса с касаниями: отметок касаний $notes (со слитыми группами $notesMerged), снятий в конце " +
+        "тика $cancels (со слитыми группами $cancelsMerged, от мира Kotlin $cancelsFresh) — побитово: удержанные частицы, " +
+        "корни групп, скорости после снятия и потолка")
     return true
 }
 
@@ -719,13 +777,54 @@ private fun sameMomentum(st: BodyState, gpu: CudaSubstep, name: String): Boolean
     for (i in 0 until n) if ((blocked[i].toInt() != 0) != m.blocked[i]) {
         println("CUDA_SUBSTEP $name: удержанная частица расходится — #$i"); return false
     }
+    return sameRoots(st, gpu, name)
+}
+
+/**
+ * Корни групп учёта импульса у бодрствующих частиц: у карты — вверх по её дереву, у Kotlin — TickMomentum.groupRoots. Сами
+ * деревья сравнивать нельзя: у карты одно дерево частиц и форма его зависит от порядка слияний, у Kotlin слияния организмов
+ * ждут конца тика в своём дереве. Корень же у обоих — наименьшая частица связной группы. У спящих корень не нужен никому.
+ */
+private fun sameRoots(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
+    val n = st.n
+    val roots = st.momentumGroupRoots()
     val parent = IntArray(n)
     gpu.readParent(parent)
-    for (i in 0 until n) if (parent[i] != m.parent[i]) {
-        println("CUDA_SUBSTEP $name: корень группы учёта импульса расходится у частицы #$i: карта ${parent[i]}, Kotlin ${m.parent[i]}")
-        return false
+    val awake = gpu.e.vel.awake
+    for (i in 0 until n) {
+        if (awake[i].toInt() == 0) continue
+        var r = i; var steps = 0
+        while (parent[r] != r && steps++ < n) r = parent[r]
+        if (r != roots[i]) {
+            println("CUDA_SUBSTEP $name: корень группы учёта импульса расходится у частицы #$i: карта $r, Kotlin ${roots[i]}")
+            return false
+        }
     }
     return true
+}
+
+/** Учёт импульса после касаний подшага (кусок 5д): удержанные частицы и корни групп. */
+private fun sameGroups(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
+    val m = st.momentumSnapshot()
+    val blocked = gpu.readBlocked()
+    for (i in 0 until st.n) if ((blocked[i].toInt() != 0) != m.blocked[i]) {
+        println("CUDA_SUBSTEP $name: удержанная частица расходится — #$i (карта ${blocked[i]}, Kotlin ${m.blocked[i]})"); return false
+    }
+    return sameRoots(st, gpu, name)
+}
+
+/** Групп учёта импульса из нескольких организмов (слиты касаниями) — по корням TickMomentum.groupRoots. */
+private fun mergedGroups(st: BodyState): Int {
+    val roots = st.momentumGroupRoots()
+    val organismOfRoot = HashMap<Int, Int>()
+    val merged = HashSet<Int>()
+    for (i in 0 until st.n) {
+        val o = st.organismOf[i]
+        if (o < 0) continue
+        val seen = organismOfRoot.putIfAbsent(roots[i], o)
+        if (seen != null && seen != o) merged += roots[i]
+    }
+    return merged.size
 }
 
 private fun samePositions(st: BodyState, gpu: CudaSubstep, name: String): Boolean {

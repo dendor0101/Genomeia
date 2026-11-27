@@ -21,8 +21,9 @@
 // drag_edges_seams, the jitter back (drag_particle).
 //
 // Momentum accounting of the tick (piece 3): momentum_first and momentum_begin at the start of the tick (groups, targets);
-// at the end of the last substep momentum_pairs and momentum_groups twice (momentum sums and centre, inertia sums and
-// spin), momentum_apply (the correction and the speed cap).
+// momentum_note with the contacts of a substep (piece 5e: groups merged, immovable touches blocking); at the end of the
+// last substep momentum_chunks and momentum_merge twice (the roots and the momentum sums, then the centre; the inertia
+// sums, then the spin), momentum_apply (the correction and the speed cap).
 #include "block.cuh"
 #include "velocity.cuh"
 #include "drag.cuh"
@@ -76,11 +77,15 @@ struct DeviceWorld {
     const int* pairOrg; const int* pairFrom; const int* pairTo; const int* orgPairStart;
     double* pairSumX; double* pairSumY; unsigned char* pairHas; float* pairDrift;
     const int* edgeGroup; const int* edgeGroupStart; const int* edgeItems; const int* boundA; const int* boundB;
-    // momentum accounting of the tick (piece 3): groups (root per particle, first particle per organism), the group sums
-    // by root particle as in TickMomentum, the partial sums of the pairs (6 momentum sums each, then inertia)
+    // momentum accounting of the tick (piece 3; groups merged by contacts - piece 5e): groups (root per particle, first
+    // particle per organism), the group sums by root particle as in TickMomentum; the chunks of the sums (PassChunks) with
+    // the runs "chunk x group" (root, 6 momentum sums - then the inertia in the first, blocking), the last particle of
+    // every group
     const unsigned char* outside; int* parent; int* orgFirst;
     double* tmMass; double* tmCx; double* tmCy; double* tmDx; double* tmDy; double* tmDl; double* tmInertia;
-    const double* minArm2; double* pairMom; double* pairInertia; unsigned char* pairBlocked;
+    const double* minArm2;
+    const int* chunkFrom; const int* chunkTo; int* chunkRuns; int* runRoot; double* runSum; unsigned char* runBlocked;
+    int* groupLast;
     // orientation of the contour (piece 5a): edges with their inner vertex by buckets, in steps; turned triangles counted
     const int* orientGroup; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
     const signed char* orientation; int* orientHits;
@@ -94,6 +99,7 @@ struct DeviceWorld {
     int tearingOn; int membranePassTear; int boundsOn; int cancelSpinOn; int maxlenEarly;
     int gripOn; int clampOn; int mediumOn; int gravityOn;
     int organismCount; int pairCount; int dragOn; int flowOn; int calmOn;
+    int chunkCount;
     int orientBones;
     // ---- floats
     float h; float linkAlpha; float fiberK; float areaAlpha; float areaAlphaInverted; float areaMaxStep; float areaPullCap;
@@ -635,9 +641,10 @@ extern "C" __global__ void drag_edges_seams() {
 
 // ---------------------------------------------------------------- momentum accounting of the tick (piece 3)
 //
-// Groups without contacts and joints are the organisms: the live awake particles of organism o, root - the smallest of them
-// (first[o]); a dead cell is a group by itself (TickMomentum.beginGroups). The group sums go by the pairs "chunk x
-// organism" of the medium reserve: a pair adds up the particles of its group in index order - the GroupSums of the chunk.
+// Groups at the start of the tick are the organisms: the live awake particles of organism o, root - the smallest of them
+// (first[o]); a dead cell is a group by itself (TickMomentum.beginGroups). The contacts of the substeps merge groups
+// (momentum_note, piece 5e). The group sums go by the chunks of the sums (PassChunks), as the GroupSums of a Kotlin chunk:
+// in a chunk the particles of a group add up in index order, the partial sums of the chunks - in chunk order.
 
 // One thread per organism: first[o] - its smallest live awake particle (-1 - none), as beginGroups finds it going over the
 // awake spans in order; the pairs of the organism lie in chunk order, so the first one met is the smallest.
@@ -663,90 +670,230 @@ extern "C" __global__ void momentum_begin() {
     beginTargets(i, W.px, W.py, W.vx, W.vy, W.invMass, W.targetX, W.targetY, W.targetL, W.blocked);
 }
 
-// Particles of a pair per round of its sums in shared memory: 6 sums x 256 doubles = 12 KB.
+// Particles of a chunk per round of its sums in shared memory: 6 sums x 256 doubles = 12 KB.
 #define MOM_SEG 256
+// The longest chunk of the sums: PASS_CHUNK (PassChunks.kt), never longer by construction.
+#define MOM_CHUNK 1024
 
-// The partial sums of one pair "chunk x organism": [phase] 0 - the six momentum sums of momentumRange (a blocked or
-// massless member blocks the group: the flag goes to the pair and the organism thread sets it on the root after the pass -
-// in Kotlin's one-thread order the root is met before any member, so it never sees the flag of its own pass); 1 - the
-// inertia sum of inertiaRange about the centre of the group. All threads put the terms of a round into shared memory,
-// then lane c of warp 0 adds up sum c in index order (a member that is not summed adds +0.0: see pairParticle in
-// drag.cuh). The chains go in lanes of one warp, not in six warps: a consumer card has a couple of double units per SM,
-// and six warps queued for them (0.090 ms a tick against 0.041 for the single inertia chain, ~100 cycles an addition).
-// Rows are one double longer, so the lanes reading q[c][k] fall into different banks.
-// A dead cell with mass would be a group with sums of its own: not ported - the flag ERR_SINGLETON.
-extern "C" __global__ void momentum_pairs(int phase) {
-    __shared__ double q[6][MOM_SEG + 1];
-    const int p = blockIdx.x;
-    const int o = W.pairOrg[p], from = W.pairFrom[p];
-    const int count = W.pairTo[p] - from;
-    const int root = W.orgFirst[o];
-    const int chains = phase == 0 ? 6 : 1;
-    const int lane = threadIdx.x;
-    const bool chainThread = lane < chains;
-    double cx = 0.0, cy = 0.0;
-    if (phase == 1 && root >= 0) { cx = W.tmCx[root]; cy = W.tmCy[root]; }
-    int blockedAny = 0, single = 0;
-    double s = 0.0;
-    for (int seg = 0; seg < count; seg += MOM_SEG) {
-        const int len = min(MOM_SEG, count - seg);
-        for (int k = threadIdx.x; k < len; k += blockDim.x) {
-            const int i = from + seg + k;
-            double t[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-            if (W.organismOf[i] == o) {
-                const float w = W.invMass[i];
-                if (root >= 0 && W.parent[i] == root) {
-                    if (phase == 0) {
-                        if (W.blocked[i] || w <= 0.0f) blockedAny = 1;
-                        else momentumTerms(i, w, W.px, W.py, W.vx, W.vy, W.targetX, W.targetY, W.targetL, t);
-                    } else if (!(w <= 0.0f)) t[0] = inertiaTerm(W.px[i], W.py[i], w, cx, cy);
-                } else if (phase == 0 && !(W.blocked[i] || w <= 0.0f)) single = 1;
-            }
-            for (int c = 0; c < chains; c++) q[c][k] = t[c];
-        }
-        __syncthreads();
-        if (chainThread) {
-#pragma unroll 8
-            for (int k = 0; k < len; k++) s = __dadd_rn(s, q[lane][k]);
-        }
-        __syncthreads();
-    }
-    blockedAny = __syncthreads_or(blockedAny);
-    single = __syncthreads_or(single);
-    if (chainThread) { if (phase == 0) W.pairMom[6 * p + lane] = s; else W.pairInertia[p] = s; }
-    if (threadIdx.x == 0) {
-        if (phase == 0) W.pairBlocked[p] = (unsigned char)(blockedAny != 0);
-        if (single) atomicOr(W.err, ERR_SINGLETON);
+// The parent of x read past the L1 cache: the unions of momentum_note hook roots from many SMs at once, and an L1 line of
+// this SM could keep an old parent - a failed CAS would then repeat on the same stale root forever.
+__device__ __forceinline__ int momParent(const int* parent, int x) { return ((const volatile int*)parent)[x]; }
+
+__device__ __forceinline__ int momRoot(const int* parent, int x) {
+    int p = momParent(parent, x);
+    while (p != x) { x = p; p = momParent(parent, x); }
+    return x;
+}
+
+// TickMomentum.union without a lock: the larger root hangs under the smaller one (atomicCAS on the root's own entry), so a
+// parent is never larger than its child, and the root of a group is its smallest particle whatever the order of the
+// unions - the groups and roots of Kotlin, whose organism level (orgParent, then mergeOrgGroups) ends in the same
+// components. A failed CAS means the root got a parent meanwhile: go on from above it.
+__device__ void momUnite(int* parent, int a, int b) {
+    a = momRoot(parent, a); b = momRoot(parent, b);
+    while (a != b) {
+        if (a > b) { const int t = a; a = b; b = t; }
+        const int old = atomicCAS(parent + b, b, a);
+        if (old == b) return;
+        a = momRoot(parent, a); b = momRoot(parent, old);
     }
 }
 
-// One thread per organism with a group: [phase] 0 - its momentum sums (the pairs added up in chunk order - mergeMomentum
-// starts from the zeros of clearRange), the blocking of the pass, centreRange; 1 - its inertia (mergeInertia), spinRange.
-extern "C" __global__ void momentum_groups(int phase) {
-    const int o = blockIdx.x * blockDim.x + threadIdx.x;
-    if (o >= W.organismCount) return;
-    const int g = W.orgFirst[o];
-    if (g < 0) return;
-    const int p0 = W.orgPairStart[o], p1 = W.orgPairStart[o + 1];
-    if (phase == 0) {
-        double s[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-        int blocked = 0;
-        for (int p = p0; p < p1; p++) {
-            for (int c = 0; c < 6; c++) s[c] = __dadd_rn(s[c], W.pairMom[6 * p + c]);
-            blocked |= W.pairBlocked[p];
+// TickMomentum.noteContacts, one thread per contact of the substep (piece 5e): a touch of an immovable particle (no mass:
+// asleep, dead, fixed) blocks both groups; otherwise the touch merges the groups - of the organisms when both particles
+// belong to organisms with a group this tick (unionOrg: a dead cell stays alone, its touch merges its organism), of the
+// particles else. The groups do not depend on the order of the contacts, the blocking neither.
+extern "C" __global__ void momentum_note() {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= C.m) return;
+    const int i = C.cI[c], j = C.cJ[c];
+    if (W.invMass[i] <= 0.0f || W.invMass[j] <= 0.0f) { W.blocked[i] = 1; W.blocked[j] = 1; return; }
+    const int oi = W.organismOf[i], oj = W.organismOf[j];
+    if (oi >= 0 && oj >= 0 && W.orgFirst[oi] >= 0 && W.orgFirst[oj] >= 0) {
+        if (oi != oj) momUnite(W.parent, W.orgFirst[oi], W.orgFirst[oj]);
+    } else momUnite(W.parent, i, j);
+}
+
+// flattenGroups for awake particle i, in phase 0 of momentum_chunks by the block of its chunk (the chunks cover the awake
+// particles; a launch of its own cost 0.010 ms): parent[i] - the root of its group (the organism merges are in the particle
+// tree already: momentum_note makes them there at once); the last particle of every group for momentum_merge (groupLast,
+// back to -1 in momentum_apply). A chain read while other blocks rewrite their links still ends at the same root: they
+// write only the true root (flattenRange).
+__device__ __forceinline__ int flattenOne(int i) {
+    int r = i;
+    while (W.parent[r] != r) r = W.parent[r];
+    W.parent[i] = r;
+    atomicMax(W.groupLast + r, i);
+    return r;
+}
+
+// The sums of one chunk of the sums (PassChunks), one CUDA block per chunk - the GroupSums of a Kotlin chunk: [phase] 0 -
+// the six sums of momentumRange per group of the chunk, 1 - the inertia sum of inertiaRange about the centre of the group.
+//  1. The keys (root, particle) of the chunk in shared memory (in phase 0 the block finds the roots of its particles right
+//     there: flattenOne), sorted (bitonic) when they are not in order already: the particles of a group stand together,
+//     in index order - the order of the Kotlin chunk. In order they come when the groups of the chunk do not interleave
+//     (organisms in their arenas, no dead cell inside): then no sort.
+//  2. Runs - the groups of the chunk, ascending by root; run r keeps its sums at slot chunkFrom + r (chunkRuns - their
+//     number), so the merge finds a group in a chunk by binary search. runOf - the run of every sorted position.
+//  3. Rounds of MOM_SEG sorted positions: all threads put the terms into shared memory, then the lanes of warp 0 add them
+//     up, a chain (run, sum) from +0.0 in sorted order. Lanes of one warp, not warps: a consumer card has a couple of
+//     double units per SM, and the six chains of piece 3 in six warps queued for them - 0.090 ms a tick against 0.045 in
+//     the lanes of one warp (~100 cycles an addition). A run going on into the next round passes its sums over (carry,
+//     two buffers by round parity: the run that ends a round and the run that starts it may be different chains).
+// A member that is not summed (blocked or without mass in phase 0, without mass in phase 1) adds +0.0, the identity here:
+// a sum that starts at +0.0 never becomes -0.0 in round-to-nearest (pairParticle in drag.cuh). In phase 0 such a member
+// blocks its group: the flag goes to its run (runOf) and the merge sets it on the root, so the terms read the flags of
+// before the pass - as Kotlin in one thread, where the root of a group (its smallest particle) comes before its members.
+// The inertia of phase 1 takes the first sum of the slot: the merge of phase 0 has used the momentum sums by then.
+// Cost (RTX 5070, 20 thousand particles; the machine busy, +-5%): phase 0 with the roots 0.059 ms, phase 1 0.054-0.057, the
+// whole cancel 0.140 ms against 0.105 with the pairs "chunk x organism" of piece 3 (0.044-0.046 a phase, organism groups
+// only). Without the check "keys in order" the sort ran always: 0.061-0.064 a phase; the roots in a launch of their own
+// cost 0.010 more. The blocking flag read in the chain loop, without unrolling, made no difference.
+extern "C" __global__ void momentum_chunks(int phase) {
+    __shared__ unsigned long long key[MOM_CHUNK];
+    __shared__ int runStart[MOM_CHUNK + 1];
+    __shared__ short runOf[MOM_CHUNK];
+    __shared__ unsigned char runFlag[MOM_CHUNK];
+    __shared__ double q[6][MOM_SEG + 1];
+    __shared__ double carry[2][6];
+    __shared__ int runCount;
+    const int k = blockIdx.x;
+    const int from = W.chunkFrom[k];
+    const int len = W.chunkTo[k] - from;
+    if (len > MOM_CHUNK) { if (threadIdx.x == 0) atomicOr(W.err, ERR_CHUNK_TOO_LONG); return; }
+    int size = 1;
+    while (size < len) size <<= 1;
+    for (int t = threadIdx.x; t < size; t += blockDim.x) {
+        unsigned long long kt = ~0ULL;
+        if (t < len) {
+            const int i = from + t;
+            kt = ((unsigned long long)(unsigned)(phase == 0 ? flattenOne(i) : W.parent[i]) << 32) | (unsigned)i;
         }
+        key[t] = kt;
+        runFlag[t] = 0;
+    }
+    __syncthreads();
+    int ordered = 1;
+    for (int t = threadIdx.x; t + 1 < len; t += blockDim.x) if (key[t] > key[t + 1]) ordered = 0;
+    if (!__syncthreads_and(ordered)) for (int s = 2; s <= size; s <<= 1) {
+        for (int j = s >> 1; j > 0; j >>= 1) {
+            for (int t = threadIdx.x; t < size; t += blockDim.x) {
+                const int u = t ^ j;
+                if (u > t) {
+                    const unsigned long long a = key[t], b = key[u];
+                    if ((a > b) == ((t & s) == 0)) { key[t] = b; key[u] = a; }
+                }
+            }
+            __syncthreads();
+        }
+    }
+    const int lane = threadIdx.x;
+    if (threadIdx.x < 32) {
+        int count = 0;
+        for (int base = 0; base < len; base += 32) {
+            const int s = base + lane;
+            const bool start = s < len && (s == 0 || (key[s] >> 32) != (key[s - 1] >> 32));
+            const unsigned mask = __ballot_sync(0xffffffffu, start);
+            // the run of position s: the starts up to s and at s, less one ((2 << 31) - 1 wraps to all lanes)
+            const int r = count + __popc(mask & ((2u << lane) - 1u)) - 1;
+            if (s < len) runOf[s] = (short)r;
+            if (start) {
+                runStart[r] = s;
+                if (phase == 0) W.runRoot[from + r] = (int)(key[s] >> 32);
+            }
+            count += __popc(mask);
+        }
+        if (lane == 0) {
+            runCount = count; runStart[count] = len;
+            if (phase == 0) W.chunkRuns[k] = count;
+        }
+    }
+    __syncthreads();
+    const int runs = runCount;
+    const int chains = phase == 0 ? 6 : 1;
+    for (int seg = 0, round = 0; seg < len; seg += MOM_SEG, round++) {
+        const int L = min(MOM_SEG, len - seg);
+        for (int t = threadIdx.x; t < L; t += blockDim.x) {
+            const unsigned long long kk = key[seg + t];
+            const int i = (int)(unsigned)kk;
+            const float w = W.invMass[i];
+            double v[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+            if (phase == 0) {
+                if (W.blocked[i] || w <= 0.0f) runFlag[runOf[seg + t]] = 1;
+                else momentumTerms(i, w, W.px, W.py, W.vx, W.vy, W.targetX, W.targetY, W.targetL, v);
+            } else if (!(w <= 0.0f)) {
+                const int g = (int)(kk >> 32);
+                v[0] = inertiaTerm(W.px[i], W.py[i], w, W.tmCx[g], W.tmCy[g]);
+            }
+            for (int c = 0; c < chains; c++) q[c][t] = v[c];
+        }
+        __syncthreads();
+        if (threadIdx.x < 32) {
+            const int rA = runOf[seg], rB = runOf[seg + L - 1];
+            const int in = round & 1, out = in ^ 1;
+            for (int x = lane; x < (rB - rA + 1) * chains; x += 32) {
+                const int r = rA + x / chains, c = x % chains;
+                const int s0 = runStart[r], s1 = runStart[r + 1];
+                double acc = s0 < seg ? carry[in][c] : 0.0;
+                const double* qc = q[c];
+                const int b = max(s0, seg) - seg, e = min(s1, seg + L) - seg;
+#pragma unroll 8
+                for (int s = b; s < e; s++) acc = __dadd_rn(acc, qc[s]);
+                if (s1 <= seg + L) W.runSum[6 * (from + r) + c] = acc; else carry[out][c] = acc;
+            }
+        }
+        __syncthreads();
+    }
+    if (phase == 0) for (int r = threadIdx.x; r < runs; r += blockDim.x) W.runBlocked[from + r] = runFlag[r];
+}
+
+// The chunk of awake particle i: the last chunk starting at or before it (the chunks cover the awake particles in order).
+__device__ __forceinline__ int chunkAt(int i) {
+    int lo = 0, hi = W.chunkCount - 1;
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) >> 1;
+        if (W.chunkFrom[mid] <= i) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+}
+
+// The merge of the chunk sums, one thread per awake particle that is the root of a group: [phase] 0 - mergeMomentum (the
+// run sums of the group added in chunk order to the zeros of clearRange), the blocking of its runs, centreRange; 1 -
+// mergeInertia, spinRange. The runs of a group lie in the chunks from the one of its root (its smallest particle) to the
+// one of its last particle (groupLast); in each a binary search over the roots of the runs finds it or not.
+extern "C" __global__ void momentum_merge(int phase) {
+    const int g = blockIdx.x * blockDim.x + threadIdx.x;
+    if (g >= W.n || !W.awake[g] || W.parent[g] != g) return;
+    const int kLast = chunkAt(W.groupLast[g]);
+    double s[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    int blocked = 0;
+    for (int k = chunkAt(g); k <= kLast; k++) {
+        const int from = W.chunkFrom[k];
+        int lo = 0, hi = W.chunkRuns[k] - 1, slot = -1;
+        while (lo <= hi) {
+            const int mid = (lo + hi) >> 1;
+            const int root = W.runRoot[from + mid];
+            if (root == g) { slot = from + mid; break; }
+            if (root < g) lo = mid + 1; else hi = mid - 1;
+        }
+        if (slot < 0) continue;
+        if (phase == 0) {
+            for (int c = 0; c < 6; c++) s[c] = __dadd_rn(s[c], W.runSum[6 * slot + c]);
+            blocked |= W.runBlocked[slot];
+        } else s[0] = __dadd_rn(s[0], W.runSum[6 * slot]);
+    }
+    if (phase == 0) {
         if (blocked) W.blocked[g] = 1;
         groupCentre(s);
         W.tmMass[g] = s[0]; W.tmCx[g] = s[1]; W.tmCy[g] = s[2]; W.tmDx[g] = s[3]; W.tmDy[g] = s[4]; W.tmDl[g] = s[5];
     } else {
-        double inertia = 0.0;
-        for (int p = p0; p < p1; p++) inertia = __dadd_rn(inertia, W.pairInertia[p]);
-        W.tmInertia[g] = inertia;
-        W.tmDl[g] = inertia > __dmul_rn(W.tmMass[g], *W.minArm2) ? __ddiv_rn(W.tmDl[g], inertia) : 0.0;
+        W.tmInertia[g] = s[0];
+        W.tmDl[g] = s[0] > __dmul_rn(W.tmMass[g], *W.minArm2) ? __ddiv_rn(W.tmDl[g], s[0]) : 0.0;
     }
 }
 
-// One thread per awake particle: applyRange (a particle of a group that is not blocked, with mass), then clampSpeed.
+// One thread per awake particle: applyRange (a particle of a group that is not blocked, with mass), then clampSpeed; the
+// last particle of its group (if it is a root) back to -1 for the next tick.
 extern "C" __global__ void momentum_apply() {
     const VelData V = velData();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -756,6 +903,7 @@ extern "C" __global__ void momentum_apply() {
         if (!(W.blocked[g] || W.invMass[i] <= 0.0f))
             applyCancel(i, W.vx, W.vy, W.px, W.py, W.tmDx[g], W.tmDy[g], W.tmDl[g], W.tmCx[g], W.tmCy[g]);
         if (V.clampOn) clampOne(i, V, &peak, &hits);
+        W.groupLast[i] = -1;
     }
     warpStats(peak, hits, W.peakSpeed2, W.speedCapHits);
 }

@@ -177,6 +177,7 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
             // Коррекция тоже меняет скорости: потолок должен оставаться последним.
             clampSpeed()
             tick1(16)
+            dbgContactHook?.afterCancel(this, step)
         }
         observer?.afterSubstep(step)
         dbgSubstepHook?.invoke(step)
@@ -223,6 +224,7 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
         finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
     }
     tick1(6); tick0()
+    dbgContactHook?.beforeNote(this, step)
     if (cancelSpinOn) noteContactsMomentum(finalContacts)
     finalContacts.updateBones(px, py, invMass, if (bonesRigid) boneOf else null, rigidBones)
     tick1(13); tick0()
