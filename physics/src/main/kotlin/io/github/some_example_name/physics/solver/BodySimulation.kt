@@ -139,40 +139,7 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
         dbgMark(); if (cancel) cancelInternalDrift(beforeX, beforeY); dbgMeasure(12, h)
 
         // Закрываем перемещения внутренних ограничений контактом до восстановления скоростей.
-        refreshSurface()
-        val finalContacts = contacts
-        if (wallHits.size != 0) resolveBoneBounds(finalPass = false)
-        if (finalContacts != null && contactsOn) {
-            tick0()
-            // Пары обновляются на чётных подшагах и сразу после любого изменения контура.
-            finalContacts.skipCandidatesNow = (step and 1) == 1 && structureVersion == contactsVersion
-            contactsVersion = structureVersion
-            // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
-            finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
-            finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
-            // УДАР БУДИТ СПЯЩЕГО ДО РЕШЕНИЯ КОНТАКТА. Спящий заморожен (обратная масса 0): решённый
-            // так контакт — удар о стену, налетевшая частица отскакивает, импульс не передан, а
-            // проснувшийся в следующем подшаге стоит (ClientInputsCheck: импульс цели 0 против
-            // удара без сна). Проснувшемуся — свои массы, контакты готовятся заново; редко — только
-            // в подшаге, где касание кого-то будит.
-            if (noteSleepContacts(finalContacts)) {
-                applyWakeRequests()
-                finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
-            }
-            tick1(6); tick0()
-            if (cancelSpinOn) noteContactsMomentum(finalContacts)
-            finalContacts.updateBones(px, py, invMass, if (bonesRigid) boneOf else null, rigidBones)
-            tick1(13); tick0()
-            finalContacts.solveContacts(px, py, vx, vy, invMass, h)
-            tick1(7)
-            contactsStale = false
-            if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
-            if (finalContacts.pierceN > 0) applyPierce(finalContacts)
-            refreshSurface()
-            tick0()
-            solveBoundaryOrientationStage()
-            tick1(14)
-        }
+        solveContactStage(step, h)
 
         // Восстановление скоростей вместе со снимком для учёта импульса — один проход.
         // См. FusedPasses.
@@ -212,6 +179,48 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
         }
         observer?.afterSubstep(step)
         dbgSubstepHook?.invoke(step)
+    }
+}
+
+/**
+ * Касания подшага [step] — после внутренних стадий, до восстановления скоростей: контур, кости у рамки, подготовка пар
+ * (широкая фаза, CCD, пробой, список касаний), сон и учёт импульса, массы костей, решение, гибель и пробой, ориентация
+ * контура. Отдельной функцией — чтобы сверка решателя на карте (опыт с CUDA, CUDA_PORT.md) звала тот же код, а не копию.
+ */
+internal fun BodyState.solveContactStage(step: Int, h: Float) {
+    refreshSurface()
+    val finalContacts = contacts
+    if (wallHits.size != 0) resolveBoneBounds(finalPass = false)
+    if (finalContacts != null && contactsOn) {
+        tick0()
+        // Пары обновляются на чётных подшагах и сразу после любого изменения контура.
+        finalContacts.skipCandidatesNow = (step and 1) == 1 && structureVersion == contactsVersion
+        contactsVersion = structureVersion
+        // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
+        finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
+        finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
+        // УДАР БУДИТ СПЯЩЕГО ДО РЕШЕНИЯ КОНТАКТА. Спящий заморожен (обратная масса 0): решённый
+        // так контакт — удар о стену, налетевшая частица отскакивает, импульс не передан, а
+        // проснувшийся в следующем подшаге стоит (ClientInputsCheck: импульс цели 0 против
+        // удара без сна). Проснувшемуся — свои массы, контакты готовятся заново; редко — только
+        // в подшаге, где касание кого-то будит.
+        if (noteSleepContacts(finalContacts)) {
+            applyWakeRequests()
+            finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
+        }
+        tick1(6); tick0()
+        if (cancelSpinOn) noteContactsMomentum(finalContacts)
+        finalContacts.updateBones(px, py, invMass, if (bonesRigid) boneOf else null, rigidBones)
+        tick1(13); tick0()
+        finalContacts.solveContacts(px, py, vx, vy, invMass, h)
+        tick1(7)
+        contactsStale = false
+        if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
+        if (finalContacts.pierceN > 0) applyPierce(finalContacts)
+        refreshSurface()
+        tick0()
+        solveBoundaryOrientationStage()
+        tick1(14)
     }
 }
 

@@ -27,6 +27,7 @@
 #include "velocity.cuh"
 #include "drag.cuh"
 #include "momentum.cuh"
+#include "orient.cuh"
 
 // Field order is the layout the host writes (CudaSubstep.writeWorld): all pointers first (8 bytes each), then ints,
 // then floats (4 bytes each). Keep both in the same order; world_probe checks the ends of each group.
@@ -79,6 +80,9 @@ struct DeviceWorld {
     const unsigned char* outside; int* parent; int* orgFirst;
     double* tmMass; double* tmCx; double* tmCy; double* tmDx; double* tmDy; double* tmDl; double* tmInertia;
     const double* minArm2; double* pairMom; double* pairInertia; unsigned char* pairBlocked;
+    // orientation of the contour (piece 5a): edges with their inner vertex by buckets, in steps; turned triangles counted
+    const int* orientGroup; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
+    const signed char* orientation; int* orientHits;
     // ---- ints
     int n; int blockCount; int seam; int bucketCount;
     int linkKind; int fiberSize; int growSize; int fiberByIdSize; int areaFlags;
@@ -86,6 +90,7 @@ struct DeviceWorld {
     int tearingOn; int membranePassTear; int boundsOn; int cancelSpinOn; int maxlenEarly;
     int gripOn; int clampOn; int mediumOn; int gravityOn;
     int organismCount; int pairCount; int dragOn; int flowOn; int calmOn;
+    int orientBones;
     // ---- floats
     float h; float linkAlpha; float fiberK; float areaAlpha; float areaAlphaInverted; float areaMaxStep; float areaPullCap;
     float bendAlpha; float flapAlpha; float boneCap;
@@ -766,6 +771,47 @@ extern "C" __global__ void substep_lerps(int step, int count) {
     if (k < T.growTriN) W.triRest2[T.growTri[k]] = lerpTo(T.growTriFrom[k], T.growTriTo[k], f, last);
 }
 
+// ---------------------------------------------------------------- orientation of the contour (piece 5a)
+
+__device__ __forceinline__ OrientData orientData() {
+    OrientData D;
+    D.a = W.boundA; D.b = W.boundB; D.opp = W.boundOpp; D.orientation = W.orientation; D.boneOf = W.boneOf;
+    D.bonesOn = W.orientBones; D.hits = W.orientHits;
+    return D;
+}
+
+// solveBoundaryOrientationStage over every awake solver block: the block's particles in shared memory, its contour edges in
+// the dense order (edgesByBlocksSerial), in steps of that order.
+extern "C" __global__ void orient_blocks() {
+    __shared__ float sx[MAX_BLOCK];
+    __shared__ float sy[MAX_BLOCK];
+    __shared__ float sw[MAX_BLOCK];
+    __shared__ unsigned char sdirty[MAX_BLOCK];
+    const int b = blockIdx.x;
+    if (!W.active[b]) return;
+    int first, count;
+    if (!loadBlock(b, false, sx, sy, sw, sdirty, &first, &count)) return;
+    const SharedView v = {sx, sy, sw, first};
+    const OrientData D = orientData();
+    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+        orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
+        __syncthreads();
+    }
+    storeBlock(sx, sy, first, count);
+}
+
+// The same over every seam bucket (after the blocks), on global memory.
+extern "C" __global__ void orient_seams() {
+    const int b = W.seam + blockIdx.x;
+    if (!W.active[b]) return;
+    const GlobalView v = {W.px, W.py, W.invMass};
+    const OrientData D = orientData();
+    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+        orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
+        __syncthreads();
+    }
+}
+
 // Layout check of TickInput (CudaSubstep.writeTick), as world_probe.
 extern "C" __global__ void tick_probe(long long* out) {
     out[0] = (long long)T.scaleLink;
@@ -780,9 +826,9 @@ extern "C" __global__ void tick_probe(long long* out) {
 // Layout check of DeviceWorld (CudaSubstep.writeWorld): the ends of each group of fields as the card reads them.
 extern "C" __global__ void world_probe(long long* out) {
     out[0] = (long long)W.px;
-    out[1] = (long long)W.pairBlocked;
+    out[1] = (long long)W.orientHits;
     out[2] = W.n;
-    out[3] = W.calmOn;
+    out[3] = W.orientBones;
     out[4] = __float_as_int(W.h);
     out[5] = __float_as_int(W.tangentDrag);
     out[6] = (long long)sizeof(DeviceWorld);

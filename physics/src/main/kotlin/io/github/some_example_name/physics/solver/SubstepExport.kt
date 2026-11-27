@@ -69,6 +69,8 @@ class SubstepExport(
     val momentum: MomentumExport,
     /** Вход тика: плавность мышц и дорастания по подшагам (кусок 4) — списки на момент выгрузки. */
     val tick: TickInputExport,
+    /** Ориентация контура (кусок 5а): рёбра с внутренней вершиной по наборам. */
+    val orient: OrientExport,
 ) {
     companion object {
         // Константы закона — значения, которые видит решатель (const val сворачиваются компилятором).
@@ -170,6 +172,21 @@ class MomentumExport(
     val orgFirst: IntArray,
     /** Порог вращения: квадрат наименьшего радиуса инерции группы, у которой есть вращение (TickMomentum.minArm2). */
     val minArm2: Double,
+)
+
+/**
+ * ОРИЕНТАЦИЯ КОНТУРА (кусок 5а этапа 2): solveBoundaryOrientationStage — после касаний подшага вывернутый треугольник
+ * у ребра контура (ребро и его внутренняя вершина, boundOpp) выворачивается обратно (orientEdge,
+ * projectBoundaryOrientation). Рёбра — по наборам в порядке dense (edgesByBlocksSerial в режиме ориентации), шаги — уровни
+ * этого порядка по трём частицам ребра. У ребра в наборе блока все три вершины в этом блоке (ConstraintBlocks.blockOf):
+ * треугольник через границу блока кладётся в набор шва.
+ */
+class OrientExport(
+    val steps: StageSteps, val boundOpp: IntArray, val orientation: ByteArray,
+    /** Кости жёсткие (orientationBones): клетку кости ориентация не двигает, пока в треугольнике есть подвижная мягкая. */
+    val bonesOn: Boolean,
+    /** Стадия касаний идёт (contacts есть и contactsOn): ориентация — её часть. */
+    val on: Boolean,
 )
 
 /**
@@ -295,7 +312,17 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
             orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
         ),
         tick = exportTickInput(),
+        orient = exportOrient(layout),
     )
+}
+
+private fun BodyState.exportOrient(layout: ConstraintBlocks): OrientExport {
+    val ba = boundA; val bb = boundB; val bo = boundOpp
+    val steps = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
+        .build { e, out -> out[0] = ba[e]; out[1] = bb[e]; if (bo[e] >= 0) { out[2] = bo[e]; 3 } else 2 }
+    val ori = localBoundary.orientation
+    return OrientExport(steps, boundOpp.copyOf(boundCount), ByteArray(boundCount) { if (it < ori.size) ori[it] else 0 },
+        bonesOn = bonesRigid, on = contacts != null && contactsOn)
 }
 
 /** Вход тика для карты (см. TickInputExport): звать после входов тика (PhysicsWorld.stepInputs), до подшагов. */
@@ -537,12 +564,12 @@ fun BodyState.blockIterationReference(h: Float) {
 fun BodyState.velocityFastNow(step: Int): Boolean = step != SUBSTEPS - 1 && velocityFastAllowed()
 
 /**
- * Начало скоростей подшага, как в solveSubsteps без касаний: восстановление скоростей (со снимком для учёта импульса), хватка
- * и гравитация — или быстрый проход ([fast]). Касаний на карте ещё нет: эталон требует их выключенными (contactsOn = false),
- * иначе быстрый проход доделывал бы частицы касаний прошлого подшага. Тяги мышью на карте тоже нет.
+ * Начало скоростей подшага, как в solveSubsteps: восстановление скоростей (со снимком для учёта импульса), хватка и
+ * гравитация — или быстрый проход ([fast]). Касаний на карте ещё нет: эталон требует, чтобы их не было в списке подшага
+ * (выключены или ни одного), иначе быстрый проход доделывал бы частицы касаний. Тяги мышью на карте тоже нет.
  */
 fun BodyState.velocityBeginReference(h: Float, fast: Boolean) {
-    check(!contactsOn) { "эталон скоростей — без касаний (contactsOn = false)" }
+    check(!contactsOn || (contacts?.contactCount ?: 0) == 0) { "эталон скоростей — без касаний в списке подшага" }
     check(dragId < 0) { "тяга мышью на карту не перенесена" }
     if (fast) { markVelocityTouched(); velocityPassFast(h) } else { velocityPassBefore(h); applyGrip(h); applyGravity(h) }
 }
@@ -605,6 +632,49 @@ fun BodyState.substepLerpsReference(step: Int) {
 
 /** Номер структуры мира: меняется с каждым событием топологии (рождение, разрыв) — тогда карте нужна полная заливка. */
 fun BodyState.structureStamp(): Int = structureVersion
+
+/** Касания подшага [step], как в solveSubsteps: та же функция решателя (solveContactStage). */
+fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
+
+/** Ориентация контура отдельно — последняя часть стадии касаний (solveBoundaryOrientationStage). */
+fun BodyState.orientationReference() = solveBoundaryOrientationStage()
+
+/** Отскок касаний, как в solveSubsteps: после начала скоростей (с хваткой и гравитацией), до тяги мышью и вязкости. */
+fun BodyState.restitutionReference() {
+    val cr = contacts
+    if (cr != null && contactsOn && !contactsStale) cr.solveRestitution(px, py, vx, vy, invMass)
+}
+
+/**
+ * Что касания сделали в этом подшаге: касаний в списке, обрезок CCD, заявок на гибель, пробоев. Карта касаний пока не
+ * решает: сверка с включёнными касаниями годна, только пока все четыре — ноль.
+ */
+fun BodyState.contactActivity(): IntArray {
+    val ct = contacts ?: return IntArray(4)
+    return intArrayOf(ct.contactCount, ct.lastToiClamps, ct.killN, ct.pierceN)
+}
+
+/**
+ * Касания последнего подшага по видам — для разбора, что из касаний нужно карте: всего, с клеткой кости, с неподвижной
+ * частицей (упор), пары одного организма, остальные; и сколько из них перекрыты сейчас.
+ */
+fun BodyState.contactStats(): IntArray {
+    val ct = contacts ?: return IntArray(6)
+    var bone = 0; var fixed = 0; var own = 0; var soft = 0; var overlapped = 0
+    for (c in 0 until ct.cN) {
+        val i = ct.cI[c]; val j = ct.cJ[c]
+        when {
+            invMass[i] <= 0.0f || invMass[j] <= 0.0f -> fixed++
+            organismOf[i] == organismOf[j] -> own++
+            else -> soft++
+        }
+        if (boneOf[i] >= 0 || boneOf[j] >= 0) bone++
+        val dx = px[i] - px[j]; val dy = py[i] - py[j]
+        val r = ct.contactRadiusOf(i) + ct.contactRadiusOf(j)
+        if (dx * dx + dy * dy < r * r) overlapped++
+    }
+    return intArrayOf(ct.cN, bone, fixed, own, soft, overlapped)
+}
 
 /** Список у порога набора [b] (ConstraintBlocks.nearItems) — для сверки с картой. */
 fun BodyState.nearListOf(b: Int): IntArray {

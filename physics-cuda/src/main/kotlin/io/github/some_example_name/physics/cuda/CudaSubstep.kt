@@ -37,6 +37,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val momPairsKernel = cu.function(module, "momentum_pairs")
     private val momGroupsKernel = cu.function(module, "momentum_groups")
     private val momApplyKernel = cu.function(module, "momentum_apply")
+    private val orientBlocksKernel = cu.function(module, "orient_blocks")
+    private val orientSeamsKernel = cu.function(module, "orient_seams")
     private val tickInputKernel = cu.function(module, "tick_input")
     private val lerpsKernel = cu.function(module, "substep_lerps")
     private val tickProbeKernel = cu.function(module, "tick_probe")
@@ -70,6 +72,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dParent = 0L
     private var dConRest = 0L; private var dConCellScale = 0L; private var dMuscleScale = 0L; private var dGrowTarget = 0L
     private var dTriRest2 = 0L; private var dTriCellScale = 0L
+    private var dOrientHits = 0L
 
     /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
@@ -138,6 +141,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         b(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
         repeat(7) { d(DoubleArray(e.n)) } // масса, центр x и y, импульс x и y, момент, инерция
         d(doubleArrayOf(mo.minArm2)); d(DoubleArray(6 * pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs))
+        // ориентация контура
+        val o = e.orient
+        i(o.steps.bucketGroup); i(o.steps.groupStart); i(o.steps.items); i(o.boundOpp); b(o.orientation)
+        dOrientHits = i(IntArray(1))
         writeWorld(p)
         // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
         tickInput(e.tick)
@@ -231,6 +238,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             e.tearingOn.i(), e.membranePassTear.i(), e.boundsOn.i(), e.cancelSpinOn.i(), e.maxlenEarly.i(),
             e.vel.gripOn.i(), e.vel.clampOn.i(), e.vel.mediumOn.i(), e.vel.gravityOn.i(),
             e.drag.organismCount, e.drag.pairOrg.size, e.drag.dragOn.i(), e.drag.flowOn.i(), e.drag.calmOn.i(),
+            e.orient.bonesOn.i(),
         )
         val floats = floatArrayOf(
             e.h, e.linkAlpha, e.fiberK, e.areaAlpha, e.areaAlphaInverted, e.areaMaxStep, SubstepExport.AREA_PULL_CAP,
@@ -358,6 +366,23 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         },
         "дрожь обратно" to { perParticle(dragParticleKernel, DRAG_RESTORE) },
     )
+
+    /**
+     * Касания подшага (после обхода блоков): пока на карте из них — только ориентация контура (кусок 5а), и только если у
+     * выгрузки стадия касаний идёт. Самих касаний карта ещё не решает: сверка следит, чтобы у Kotlin их не было.
+     */
+    fun contactStage() { if (e.orient.on) orientStage() }
+
+    /** Ориентация контура (solveBoundaryOrientationStage): блоки, затем швы. */
+    fun orientStage() {
+        MemoryStack.stackPush().use { stack -> cu.launch(orientBlocksKernel, e.blockCount, threads, 0, KernelArgs(stack, 0).done()) }
+        if (e.bucketCount > e.seam) MemoryStack.stackPush().use { stack ->
+            cu.launch(orientSeamsKernel, e.bucketCount - e.seam, threads, 0, KernelArgs(stack, 0).done())
+        }
+    }
+
+    /** Сколько вывернутых треугольников нашла ориентация контура с заливки. */
+    fun orientHits(): Int { val a = IntArray(1); cu.readInts(dOrientHits, a); return a[0] }
 
     /** Начало учёта импульса за тик (после tickBegin): корни групп организмов, группы и цели частиц. */
     fun momentumBegin() {

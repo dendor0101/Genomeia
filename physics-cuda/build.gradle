@@ -71,6 +71,7 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('gravity')) systemProperty 'cuda.gravity', project.property('gravity')
   if (project.hasProperty('ticks')) systemProperty 'cuda.ticks', project.property('ticks')
   if (project.hasProperty('soft')) systemProperty 'cuda.soft', project.property('soft')
+  if (project.hasProperty('contacts')) systemProperty 'cuda.contacts', project.property('contacts')
   if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']

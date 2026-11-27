@@ -8,6 +8,9 @@ import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.blockIterationReference
 import io.github.some_example_name.physics.bucketStageReference
+import io.github.some_example_name.physics.contactActivity
+import io.github.some_example_name.physics.contactStageReference
+import io.github.some_example_name.physics.contactStats
 import io.github.some_example_name.physics.dragSnapshot
 import io.github.some_example_name.physics.drainIntegrateMarks
 import io.github.some_example_name.physics.exportSubstep
@@ -20,6 +23,8 @@ import io.github.some_example_name.physics.momentumCancelReference
 import io.github.some_example_name.physics.momentumSnapshot
 import io.github.some_example_name.physics.nearListOf
 import io.github.some_example_name.physics.normalDragReference
+import io.github.some_example_name.physics.orientationReference
+import io.github.some_example_name.physics.restitutionReference
 import io.github.some_example_name.physics.structureStamp
 import io.github.some_example_name.physics.substepLerpsReference
 import io.github.some_example_name.physics.tickMotionReference
@@ -39,6 +44,7 @@ import kotlin.system.exitProcess
  *    поздние пределы; швы — те же без интегрирования; общий предел — блоки, затем швы. После каждой стадии — все x и y
  *    побитово (после интегрирования ещё prevX, prevY, vy и касание пола), после ранних пределов — списки у порога, в конце
  *    — число поправок пределом (linkCapHits).
+ * 1б. Ориентация контура стадией — на копии положений с нарочно вывернутыми треугольниками у контура.
  * 2. Обход целиком [passes] раз (направление связей чередуется, как по подшагам): Kotlin — solveBlockedIteration с общим
  *    пределом, карта — блоки одним запуском, швы, общий предел; после каждого — те же сверки.
  * 3. Скорости по отдельности (касания выключены: на карте их ещё нет) — начало тика (с началом учёта импульса), быстрый
@@ -59,6 +65,8 @@ import kotlin.system.exitProcess
  * -Dcuda.bounds=1 — рамка мира впритык к телам: интегрирование упирается в неё (частицы, кости).
  * -Dcuda.gravity=-0.5 — гравитация мира: быстрый проход скоростей не допущен, проверяется обычный с гравитацией.
  * -Dcuda.soft=1 — мягкость у каждой третьей клетки: мягкие ядра и мягкость во входе тика.
+ * -Dcuda.contacts=1 — подшаги со стадией касаний (у карты из неё — ориентация); на мире сверки у Kotlin касания, и сверка
+ *   остановится на первом (ждёт сцены с касаниями).
  */
 fun main(args: Array<String>) {
     Locale.setDefault(Locale.ROOT)
@@ -75,6 +83,11 @@ fun main(args: Array<String>) {
     if (System.getProperty("cuda.soft") == "1") for (i in 0 until world.world.state.n step 3) world.world.setSoftness(i, 0.7f)
     for (tick in 0 until warm) { breathe(world, breathing, tick); world.step() }
     val st = world.world.state
+    // Касания последнего подшага разогрева (у Kotlin они включены): сколько и каких видов — карте их ещё нет.
+    st.contactStats().let { s ->
+        println("CUDA_SUBSTEP касания разогрева: ${s[0]} (с костью ${s[1]}, упоров ${s[2]}, своего организма ${s[3]}, " +
+            "между организмами ${s[4]}; перекрыто сейчас ${s[5]})")
+    }
     // Встряска — в долях средней длины связи (-Dcuda.jitter, по умолчанию 0.02): абсолютная встряска замера связей (±0.02)
     // здесь вытягивала за предел почти весь контур и рвала связи, а событие топологии карта не исполняет.
     val meanRest = meanRest(st)
@@ -102,16 +115,25 @@ fun main(args: Array<String>) {
         CudaSubstep(cu, ptx).use { gpu ->
             println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}")
             if (!byStages(st, gpu, h)) allOk = false
+            if (allOk && !orientationStage(st, gpu, h)) allOk = false
             if (!whole(st, gpu, h, passes)) allOk = false
             // Дальше — скорости (кусок 2): касаний на карте ещё нет, у Kotlin они выключаются (быстрый проход иначе
             // доделывал бы частицы касаний прошлого подшага). Гравитация мира — по -Dcuda.gravity (проверка её ветки).
             st.contactsOn = false
             System.getProperty("cuda.gravity")?.toFloatOrNull()?.let { st.environment.gravityY = it }
             if (allOk && !velocities(st, gpu, h)) allOk = false
+            // Подшаги и тики — со стадией касаний у Kotlin (касаний в этом мире нет — сверка за этим следит), на карте из
+            // неё — ориентация контура (кусок 5а). -Dcuda.contacts=0 — без стадии касаний, как до 5а.
+            // Подшаги и тики — по умолчанию без стадии касаний у Kotlin: встряска частей 1–2 оставляет тела в постоянном
+            // касании с собой (до 50 касаний за тик и после 20 тиков успокоения), а касаний карта ещё не решает.
+            // -Dcuda.contacts=1 — со стадией касаний (у карты из неё — ориентация контура); сверка остановится на первом касании.
+            st.contactsOn = System.getProperty("cuda.contacts") == "1"
             if (allOk && !substeps(st, gpu, h, 2 * SUBSTEPS)) allOk = false
             val ticks = (System.getProperty("cuda.ticks")?.toIntOrNull() ?: 3).coerceAtLeast(1)
             if (allOk && !ticksWithInputs(world, breathing, gpu, h, ticks, warm)) allOk = false
             if (allOk && !growthTicks(pool, gpu, h, 2 * GROW_PERIOD)) allOk = false
+            // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
+            st.contactsOn = false
             times(st, gpu, h, pool)
         }
     }
@@ -153,6 +175,44 @@ private fun byStages(st: BodyState, gpu: CudaSubstep, h: Float): Boolean {
     println("CUDA_SUBSTEP по стадиям: поправок пределом $caps — как у Kotlin")
     return true
 }
+
+/**
+ * Часть 1б: ориентация контура отдельной стадией (solveBoundaryOrientationStage) — на копии положений с нарочно
+ * вывернутыми треугольниками: у каждого [ORIENT_EVERY]-го ребра контура с внутренней вершиной она зеркально переносится за
+ * ребро. В покое вывернутых нет, а в мире с касаниями, где они бывают, у карты касаний ещё нет. Сверяются все x и y после
+ * стадии; затем Kotlin возвращает положения, бывшие до переноса (стадия трогает только их).
+ */
+private fun orientationStage(st: BodyState, gpu: CudaSubstep, h: Float): Boolean {
+    val x0 = st.px.copyOf(); val y0 = st.py.copyOf()
+    val moved = BooleanArray(st.n)
+    var flipped = 0; var eligible = 0
+    for (k in 0 until st.boundCount) {
+        val c = st.boundOpp[k]
+        if (c < 0) continue
+        if (eligible++ % ORIENT_EVERY != 0) continue
+        val a = st.boundA[k]; val b = st.boundB[k]
+        if (moved[a] || moved[b] || moved[c]) continue
+        val ax = st.px[a].toDouble(); val ay = st.py[a].toDouble()
+        val dx = st.px[b] - ax; val dy = st.py[b] - ay
+        val t = ((st.px[c] - ax) * dx + (st.py[c] - ay) * dy) / (dx * dx + dy * dy)
+        val fx = ax + t * dx; val fy = ay + t * dy
+        st.px[c] = (2 * fx - st.px[c]).toFloat(); st.py[c] = (2 * fy - st.py[c]).toFloat()
+        moved[c] = true
+        flipped++
+    }
+    gpu.upload(st.exportSubstep(h))
+    st.orientationReference()
+    gpu.orientStage()
+    val ok = noErrors(gpu, "ориентация контура", st, deadLinks(st)) && samePositions(st, gpu, "ориентация контура")
+    var changed = 0
+    for (i in 0 until st.n) if (st.px[i] != x0[i] || st.py[i] != y0[i]) changed++
+    if (ok) println("CUDA_SUBSTEP ориентация контура: вывернуто нарочно $flipped треугольников у контура, найдено вывернутых " +
+        "${gpu.orientHits()}, частиц не на прежнем месте $changed — побитово")
+    x0.copyInto(st.px); y0.copyInto(st.py)
+    return ok && gpu.orientHits() > 0
+}
+
+private const val ORIENT_EVERY = 50
 
 /** Часть 2: обход целиком [passes] раз подряд. */
 private fun whole(st: BodyState, gpu: CudaSubstep, h: Float, passes: Int): Boolean {
@@ -246,7 +306,7 @@ private fun velocities(st: BodyState, gpu: CudaSubstep, h: Float): Boolean {
  * и учёт импульса, в начале подшага плавность мышц и роста, обход блоков, скорости (на последнем подшаге — вязкость,
  * сопротивление среды, изотропная среда, снятие импульса с потолком скорости).
  */
-private fun bothSubstep(st: BodyState, gpu: CudaSubstep, h: Float, step: Int) {
+private fun bothSubstep(st: BodyState, gpu: CudaSubstep, h: Float, step: Int, name: String): Boolean {
     val last = step == SUBSTEPS - 1
     if (step == 0) {
         st.tickMotionReference(); gpu.tickBegin()
@@ -257,14 +317,19 @@ private fun bothSubstep(st: BodyState, gpu: CudaSubstep, h: Float, step: Int) {
     st.slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
     st.blockIterationReference(h)
     gpu.iteration(st.sweepBackwards, st.slowConstraintsNow)
+    // Касания: у Kotlin — стадия целиком (solveContactStage), у карты — ориентация контура; касаний в списке быть не должно.
+    st.contactStageReference(step, h); gpu.contactStage()
+    if (!noContacts(st, name)) return false
     val fast = st.velocityFastNow(step)
     st.velocityBeginReference(h, fast); gpu.velocityBegin(fast)
+    st.restitutionReference()
     if (last) {
         st.viscosityReference(h); gpu.viscosity()
         st.normalDragReference(h); gpu.normalDrag()
     }
     st.velocityEndReference(h, fast, last); if (!fast) gpu.velocityEnd(last)
     if (last) { st.momentumCancelReference(); gpu.momentumCancel() }
+    return true
 }
 
 /** Всё, что сверяется после подшага; [dragged] — сопротивление среды уже было (его рабочие суммы есть у обеих сторон). */
@@ -272,6 +337,18 @@ private fun sameSubstep(st: BodyState, gpu: CudaSubstep, name: String, dead0: In
     noErrors(gpu, name, st, dead0) && samePositions(st, gpu, name) && sameIntegration(st, gpu, name) &&
         sameVelocities(st, gpu, name) && sameMomentum(st, gpu, name) && sameDrag(st, gpu, name, organisms = dragged) &&
         sameLerps(st, gpu, name)
+
+/**
+ * У Kotlin в этом подшаге касания ничего не сделали: их нет в списке, нет обрезок CCD, гибели и пробоя. Карта касаний пока
+ * не решает (из стадии касаний у неё — ориентация контура), и при касании сверять дальше нечего: сцена не годится.
+ */
+private fun noContacts(st: BodyState, name: String): Boolean {
+    val a = st.contactActivity()
+    if (a.all { it == 0 }) return true
+    println("CUDA_SUBSTEP $name: у Kotlin касания — в списке ${a[0]}, обрезок CCD ${a[1]}, заявок на гибель ${a[2]}, " +
+        "пробоев ${a[3]}; карте их ещё нечем решать — сцена не годится")
+    return false
+}
 
 /**
  * Часть 4: подшаги без касаний подряд ([count]) — см. bothSubstep, входов тика между тиками нет (списки плавности после
@@ -284,16 +361,18 @@ private fun substeps(st: BodyState, gpu: CudaSubstep, h: Float, count: Int): Boo
     var dragged = false
     for (s in 0 until count) {
         val step = s % SUBSTEPS
-        bothSubstep(st, gpu, h, step)
+        val name = "подшаг ${s + 1}"
+        if (!bothSubstep(st, gpu, h, step, name)) return false
         if (step == SUBSTEPS - 1) dragged = true
-        if (!sameSubstep(st, gpu, "подшаг ${s + 1}", dead0, dragged)) return false
+        if (!sameSubstep(st, gpu, name, dead0, dragged)) return false
     }
     // Сколько групп учёта импульса было и сколько из них удержано (рамка, опора, неподвижная частица) — в последнем тике.
     val m = st.momentumSnapshot()
     val awake = gpu.e.vel.awake
     val roots = (0 until st.n).filter { awake[it].toInt() != 0 }.map { m.parent[it] }.toSet()
     println("CUDA_SUBSTEP подшаги без касаний: $count подряд (${count / SUBSTEPS} тика) — побитово: положения, скорости, " +
-        "учёт импульса (групп ${roots.size}, удержанных ${roots.count { m.blocked[it] }}), сопротивление среды")
+        "учёт импульса (групп ${roots.size}, удержанных ${roots.count { m.blocked[it] }}), сопротивление среды; стадия " +
+        "касаний ${if (gpu.e.orient.on) "включена (вывернутых треугольников у контура ${gpu.orientHits()})" else "выключена"}")
     return true
 }
 
@@ -317,15 +396,17 @@ private fun ticksWithInputs(world: StandWorld, breathing: List<StandBody>, gpu: 
         links += input.scaleLink.size; tris += input.scaleTri.size
         gpu.tickInput(input)
         for (step in 0 until SUBSTEPS) {
-            bothSubstep(st, gpu, h, step)
-            if (!sameSubstep(st, gpu, "тик ${t + 1}, подшаг ${step + 1}", dead0, dragged = t > 0 || step == SUBSTEPS - 1)) return false
+            val name = "тик ${t + 1}, подшаг ${step + 1}"
+            if (!bothSubstep(st, gpu, h, step, name)) return false
+            if (!sameSubstep(st, gpu, name, dead0, dragged = t > 0 || step == SUBSTEPS - 1)) return false
         }
     }
     if (links == 0 && tris == 0) { println("CUDA_SUBSTEP тики со входами: мышцы не двигались — плавность не проверена"); return false }
     val last = st.exportTickInput()
     println("CUDA_SUBSTEP тики со входами: $ticks тика (${ticks * SUBSTEPS} подшагов), мир карты живёт через тики, плавность мышц " +
         "клеток — $links связей и $tris треугольников за все тики — побитово (волокно ${last.fibersOn}, мягкость " +
-        "${last.softnessOn}, мышц-кластеров ${last.activation.size})")
+        "${last.softnessOn}, мышц-кластеров ${last.activation.size}; стадия касаний " +
+        "${if (gpu.e.orient.on) "включена, вывернутых треугольников у контура ${gpu.orientHits()}" else "выключена"})")
     return true
 }
 
@@ -367,9 +448,10 @@ private fun growthTicks(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks
             full++
         } else { gpu.tickInput(input); inputs++ }
         for (step in 0 until SUBSTEPS) {
-            bothSubstep(st, gpu, h, step)
+            val name = "рост, тик ${t + 1}, подшаг ${step + 1}"
+            if (!bothSubstep(st, gpu, h, step, name)) return false
             if (step == SUBSTEPS - 1) dragged = true
-            if (!sameSubstep(st, gpu, "рост, тик ${t + 1}, подшаг ${step + 1}", dead0, dragged)) return false
+            if (!sameSubstep(st, gpu, name, dead0, dragged)) return false
         }
         grown = (0 until st.n).count { !st.cellUnborn[it] }
     }
