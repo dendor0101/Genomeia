@@ -67,6 +67,7 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
   if (project.hasProperty('bounds')) systemProperty 'cuda.bounds', project.property('bounds')
   if (project.hasProperty('jitter')) systemProperty 'cuda.jitter', project.property('jitter')
+  if (project.hasProperty('gravity')) systemProperty 'cuda.gravity', project.property('gravity')
   if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']

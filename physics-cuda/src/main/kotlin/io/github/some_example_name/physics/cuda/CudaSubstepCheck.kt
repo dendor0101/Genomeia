@@ -3,13 +3,19 @@ package io.github.some_example_name.physics.cuda
 import io.github.some_example_name.physics.BodyState
 import io.github.some_example_name.physics.DT
 import io.github.some_example_name.physics.PhysicsWorkers
+import io.github.some_example_name.physics.SLOW_CONSTRAINT_PERIOD
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.blockIterationReference
 import io.github.some_example_name.physics.bucketStageReference
 import io.github.some_example_name.physics.drainIntegrateMarks
 import io.github.some_example_name.physics.exportSubstep
+import io.github.some_example_name.physics.momentumSnapshot
 import io.github.some_example_name.physics.nearListOf
+import io.github.some_example_name.physics.velocityBeginReference
+import io.github.some_example_name.physics.velocityEndReference
+import io.github.some_example_name.physics.velocityFastNow
+import io.github.some_example_name.physics.viscosityReference
 import java.util.Locale
 import kotlin.system.exitProcess
 
@@ -24,11 +30,15 @@ import kotlin.system.exitProcess
  *    — число поправок пределом (linkCapHits).
  * 2. Обход целиком [passes] раз (направление связей чередуется, как по подшагам): Kotlin — solveBlockedIteration с общим
  *    пределом, карта — блоки одним запуском, швы, общий предел; после каждого — те же сверки.
- * 3. Время обхода: Kotlin в один поток и на воркерах, карта.
+ * 3. Скорости по отдельности (касания выключены: на карте их ещё нет) — быстрый проход, начало, конец, последний подшаг
+ *    (начало, вязкость, конец со средой): x, y, vx, vy и учёт импульса (снимок, внешний импульс в double, удержанные).
+ * 4. Подшаги без касаний подряд (2 тика): обход блоков и скорости — всё то же после каждого подшага.
+ * 5. Время: обход, скорости, подшаг без касаний — Kotlin в один поток и на воркерах, карта.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
  *
  * gradlew --no-daemon :physics-cuda:cudaSubstepCheck -Pcells=20000 -PmaxBody=1000   (нужен substep.ptx — compileCudaKernels)
  * -Dcuda.bounds=1 — рамка мира впритык к телам: интегрирование упирается в неё (частицы, кости).
+ * -Dcuda.gravity=-0.5 — гравитация мира: быстрый проход скоростей не допущен, проверяется обычный с гравитацией.
  */
 fun main(args: Array<String>) {
     Locale.setDefault(Locale.ROOT)
@@ -66,6 +76,12 @@ fun main(args: Array<String>) {
             println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}")
             if (!byStages(st, gpu, h)) allOk = false
             if (!whole(st, gpu, h, passes)) allOk = false
+            // Дальше — скорости (кусок 2): касаний на карте ещё нет, у Kotlin они выключаются (быстрый проход иначе
+            // доделывал бы частицы касаний прошлого подшага). Гравитация мира — по -Dcuda.gravity (проверка её ветки).
+            st.contactsOn = false
+            System.getProperty("cuda.gravity")?.toFloatOrNull()?.let { st.environment.gravityY = it }
+            if (allOk && !velocities(st, gpu, h)) allOk = false
+            if (allOk && !substeps(st, gpu, h, 2 * SUBSTEPS)) allOk = false
             times(st, gpu, h, pool)
         }
     }
@@ -149,6 +165,102 @@ private fun explainMismatch(st: BodyState, gpu: CudaSubstep, x0: FloatArray, y0:
     println("CUDA_SUBSTEP   разбор: сдвинула только карта $cardOnly, только Kotlin $kotlinOnly, оба по-разному $both; " +
         "блоков с расхождением ${badBlocks.size}; поправок пределом: карта ${gpu.capHits()}, Kotlin ${st.linkCapHits - caps0}; " +
         "флаги ядра ${gpu.errors()}")
+}
+
+/**
+ * Часть 3: скорости подшага по отдельности, без касаний — быстрый проход (если подшаг его допускает), обычное начало
+ * (с хваткой и гравитацией), конец подшага; затем последний подшаг: начало, вязкость, конец со средой. После каждой
+ * стадии — x, y, vx, vy, учёт импульса (снимок, внешний импульс в double, удержанные частицы) побитово.
+ */
+private fun velocities(st: BodyState, gpu: CudaSubstep, h: Float): Boolean {
+    val marks0 = st.drainIntegrateMarks().first
+    gpu.upload(st.exportSubstep(h), marks0)
+    st.peakSpeed2 = 0.0f
+    val caps0 = st.speedCapHits
+    val fastOk = st.velocityFastNow(0)
+    val order = ArrayList<Pair<String, () -> Unit>>()
+    if (fastOk) order += "быстрый проход" to { st.velocityBeginReference(h, true); st.velocityEndReference(h, true, false); gpu.velocityBegin(true) }
+    order += "начало скоростей" to { st.velocityBeginReference(h, false); gpu.velocityBegin(false) }
+    order += "конец скоростей" to { st.velocityEndReference(h, false, false); gpu.velocityEnd(false) }
+    order += "начало последнего подшага" to { st.velocityBeginReference(h, false); gpu.velocityBegin(false) }
+    order += "вязкость" to { st.viscosityReference(h); gpu.viscosity() }
+    order += "конец последнего подшага (среда)" to { st.velocityEndReference(h, false, true); gpu.velocityEnd(true) }
+    for ((name, run) in order) {
+        val vx0 = st.vx.copyOf(st.n); val vy0 = st.vy.copyOf(st.n)
+        run()
+        if (!noErrors(gpu, name, st, 0) || !samePositions(st, gpu, name) || !sameVelocities(st, gpu, name) ||
+            !sameMomentum(st, gpu, name)) return false
+        var changed = 0
+        for (i in 0 until st.n) if (st.vx[i] != vx0[i] || st.vy[i] != vy0[i]) changed++
+        println("CUDA_SUBSTEP $name: скорость изменилась у $changed частиц — побитово")
+    }
+    val (caps, peak) = gpu.speedStats()
+    if (caps != st.speedCapHits - caps0 || !sameBits(peak, st.peakSpeed2)) {
+        println("CUDA_SUBSTEP скорости: упоров в потолок карта $caps, Kotlin ${st.speedCapHits - caps0}; наибольший квадрат " +
+            "скорости карта $peak, Kotlin ${st.peakSpeed2}")
+        return false
+    }
+    println("CUDA_SUBSTEP скорости: упоров в потолок $caps, наибольший квадрат скорости $peak — как у Kotlin " +
+        "(быстрый проход ${if (fastOk) "есть" else "не допущен"}, гравитация ${st.environment.gravityY})")
+    return true
+}
+
+/**
+ * Часть 4: подшаги без касаний подряд — обход блоков и скорости (на последнем подшаге тика — вязкость и среда), [count]
+ * подшагов. Это ещё не подшаг игры: нет касаний, учёта импульса в конце тика, сопротивления по рёбрам, мышц и роста по
+ * подшагам — обе стороны пропускают одно и то же.
+ */
+private fun substeps(st: BodyState, gpu: CudaSubstep, h: Float, count: Int): Boolean {
+    val marks0 = st.drainIntegrateMarks().first
+    gpu.upload(st.exportSubstep(h), marks0)
+    val dead0 = deadLinks(st)
+    for (s in 0 until count) {
+        val step = s % SUBSTEPS
+        val last = step == SUBSTEPS - 1
+        st.sweepBackwards = !st.sweepBackwards
+        st.slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
+        st.blockIterationReference(h)
+        gpu.iteration(st.sweepBackwards, st.slowConstraintsNow)
+        val fast = st.velocityFastNow(step)
+        st.velocityBeginReference(h, fast); gpu.velocityBegin(fast)
+        if (last) { st.viscosityReference(h); gpu.viscosity() }
+        st.velocityEndReference(h, fast, last); if (!fast) gpu.velocityEnd(last)
+        val name = "подшаг ${s + 1}"
+        if (!noErrors(gpu, name, st, dead0) || !samePositions(st, gpu, name) || !sameIntegration(st, gpu, name) ||
+            !sameVelocities(st, gpu, name) || !sameMomentum(st, gpu, name)) return false
+    }
+    println("CUDA_SUBSTEP подшаги без касаний: $count подряд (${count / SUBSTEPS} тика) — побитово: положения, скорости, учёт импульса")
+    return true
+}
+
+private fun sameVelocities(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
+    val n = st.n
+    val vx = FloatArray(n); val vy = FloatArray(n)
+    gpu.readVelocities(vx, vy)
+    return sameFloats(name, "vx, vy", n, { i -> vx[i] to vy[i] }, { i -> st.vx[i] to st.vy[i] })
+}
+
+/** Учёт импульса: снимок скоростей, внешний импульс в double (биты), удержанные частицы. */
+private fun sameMomentum(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
+    if (!st.cancelSpinOn) return true
+    val n = st.n
+    val m = st.momentumSnapshot()
+    val bx = FloatArray(n); val by = FloatArray(n); val tx = DoubleArray(n); val ty = DoubleArray(n); val tl = DoubleArray(n)
+    gpu.readMomentum(bx, by, tx, ty, tl)
+    if (!sameFloats(name, "снимок скоростей", n, { i -> bx[i] to by[i] }, { i -> m.beforeX[i] to m.beforeY[i] })) return false
+    for (i in 0 until n) {
+        if (tx[i].toRawBits() != m.targetX[i].toRawBits() || ty[i].toRawBits() != m.targetY[i].toRawBits() ||
+            tl[i].toRawBits() != m.targetL[i].toRawBits()) {
+            println("CUDA_SUBSTEP $name: внешний импульс расходится у частицы #$i: карта (${tx[i]}, ${ty[i]}, ${tl[i]}), " +
+                "Kotlin (${m.targetX[i]}, ${m.targetY[i]}, ${m.targetL[i]})")
+            return false
+        }
+    }
+    val blocked = gpu.readBlocked()
+    for (i in 0 until n) if ((blocked[i].toInt() != 0) != m.blocked[i]) {
+        println("CUDA_SUBSTEP $name: удержанная частица расходится — #$i"); return false
+    }
+    return true
 }
 
 private fun samePositions(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
@@ -314,4 +426,21 @@ private fun times(st: BodyState, gpu: CudaSubstep, h: Float, pool: PhysicsWorker
         }
         println("CUDA_SUBSTEP   стадии ${if (seams) "швов" else "блоков"} по отдельности: $line")
     }
+    // Скорости подшага (без касаний) и подшаг без касаний: обход блоков и скорости — подшаг не последний в тике.
+    val fast = st.velocityFastNow(0)
+    fun velocityCpu() { st.velocityBeginReference(h, fast); st.velocityEndReference(h, fast, false) }
+    fun substepCpu() { pass(); velocityCpu() }
+    st.workers = null
+    val vOne = measure(20, ::velocityCpu); val sOne = measure(10, ::substepCpu)
+    var vMany = Double.NaN; var sMany = Double.NaN
+    if (pool != null) { st.workers = pool; vMany = measure(40, ::velocityCpu); sMany = measure(20, ::substepCpu) }
+    st.workers = saved
+    gpu.upload(st.exportSubstep(h), st.drainIntegrateMarks().first)
+    val vGpu = median { gpu.velocityBegin(fast); if (!fast) gpu.velocityEnd(false) }
+    val sGpu = median { back = !back; gpu.iteration(back, slow = true); gpu.velocityBegin(fast); if (!fast) gpu.velocityEnd(false) }
+    println("CUDA_SUBSTEP время скоростей (%s проход): Kotlin %.3f мс в один поток, %.3f мс на воркерах; карта %.4f мс"
+        .format(if (fast) "быстрый" else "обычный", vOne, vMany, vGpu))
+    println(("CUDA_SUBSTEP время подшага без касаний: Kotlin %.3f мс в один поток, %.3f мс на воркерах; карта %.4f мс; " +
+        "×%d подшагов — Kotlin %.2f / %.2f мс, карта %.2f мс").format(sOne, sMany, sGpu, SUBSTEPS, sOne * SUBSTEPS,
+        sMany * SUBSTEPS, sGpu * SUBSTEPS))
 }

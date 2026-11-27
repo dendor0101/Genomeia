@@ -61,9 +61,12 @@ class SubstepExport(
     val areaMaxStep: Float, val bendAlpha: Float, val flapAlpha: Float, val boneCap: Float,
     val tear: Float, val tendonTear: Float, val membraneTear: Float, val sealMinR2: Float, val linkStep: Float,
     val minX: Float, val maxX: Float, val minY: Float, val maxY: Float,
+    /** Скорости и среда подшага (кусок 2). */
+    val vel: VelocityExport,
 ) {
     companion object {
         // Константы закона — значения, которые видит решатель (const val сворачиваются компилятором).
+        const val GROUND_RESTITUTION_VALUE = GROUND_RESTITUTION
         const val AREA_PULL_CAP = 2.0f * MUSCLE_MAX_PULL
         const val MUSCLE_MAX_PULL_VALUE = MUSCLE_MAX_PULL
         const val LINK_MAX_STRETCH_VALUE = LINK_MAX_STRETCH
@@ -87,6 +90,27 @@ class SubstepExport(
         const val STAGE_LIMITS_GLOBAL = 8
     }
 }
+
+/**
+ * СКОРОСТИ И СРЕДА ПОДШАГА (кусок 2 этапа 2): что читают проходы скоростей (velocityPassBefore / velocityPassFast с
+ * хваткой и гравитацией, velocityPassAfter) и вязкость (applyViscosity). Частицы — бодрствующие ([awake], по диапазонам
+ * BodySleep): поштучные проходы спящих не трогают. Учёт импульса за тик (TickMomentum) — его снимок скоростей ([beforeX],
+ * [beforeY]) и накопленный внешний импульс частиц в double ([targetX], [targetY], [targetL]).
+ */
+class VelocityExport(
+    val awake: ByteArray, val dragScale: FloatArray,
+    val cellGrip: FloatArray, val cellHomeCompliance: FloatArray, val cellHomeX: FloatArray, val cellHomeY: FloatArray,
+    val beforeX: FloatArray, val beforeY: FloatArray, val targetX: DoubleArray, val targetY: DoubleArray, val targetL: DoubleArray,
+    /** Вязкость: связи набора — в порядке списка (не по цветам: так их обходит applyViscosity), шаги — уровни этого порядка. */
+    val viscosity: StageSteps,
+    val gripOn: Boolean, val clampOn: Boolean, val mediumOn: Boolean, val gravityOn: Boolean,
+    /** 1/h, потолок скорости и его квадрат, прибавка гравитации за подшаг (gravityY · h). */
+    val invH: Float, val maxV: Float, val maxV2: Float, val gravityDv: Float,
+    /** Среда последнего подшага: доля скорости, что остаётся за тик (1 − mediumDrag·hTick, не меньше 0), и mediumDrag·hTick. */
+    val keep: Float, val dragHTick: Float,
+    /** Вязкость за тик: VISCOSITY · hTick, не больше 0.5. */
+    val viscK: Float,
+)
 
 /** Выгрузка обхода блоков на шаге [h] (см. SubstepExport). */
 fun BodyState.exportSubstep(h: Float): SubstepExport {
@@ -176,7 +200,42 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
         tear = linkTearStrain, tendonTear = linkTearStrain * tendonTear, membraneTear = membraneTearStrain,
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
+        vel = exportVelocity(h, layout),
     )
+}
+
+private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks): VelocityExport {
+    prepareAwakeSpans()
+    val awake = ByteArray(n)
+    val s = sleep
+    for (k in 0 until s.spanCount) for (i in s.spanStart[k] until s.spanEnd[k]) awake[i] = 1
+    val gripOn = gripCountNow() > 0
+    fun perParticle(a: FloatArray, fill: Float) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else fill }
+    val tm = tickMomentum
+    val hTick = h * SUBSTEPS // как в solveSubsteps: velocityPassAfter(..., h * SUBSTEPS), applyViscosity(h * SUBSTEPS)
+    var keep = 1.0f - environment.mediumDrag * hTick
+    if (keep < 0.0f) keep = 0.0f
+    var viscK = VISCOSITY * hTick
+    if (viscK > 0.5f) viscK = 0.5f
+    val maxV = MAX_SPEED_CELLS_PER_TICK * linkScale / DT
+    val ca = conA; val cb = conB
+    return VelocityExport(
+        awake = awake, dragScale = perParticle(dragScale, 1.0f),
+        cellGrip = perParticle(cellGrip, 0.0f), cellHomeCompliance = perParticle(cellHomeCompliance, 0.0f),
+        cellHomeX = perParticle(cellHomeX, 0.0f), cellHomeY = perParticle(cellHomeY, 0.0f),
+        beforeX = tm.beforeX.copyOf(n), beforeY = tm.beforeY.copyOf(n),
+        targetX = tm.targetX.copyOf(n), targetY = tm.targetY.copyOf(n), targetL = tm.targetL.copyOf(n),
+        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build { c, out -> out[0] = ca[c]; out[1] = cb[c]; 2 },
+        gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
+        invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
+        keep = keep, dragHTick = environment.mediumDrag * hTick, viscK = viscK,
+    )
+}
+
+/** Связи набора [b] в порядке обхода вязкости (applyViscosity, viscousLinksOf): по списку набора, без пустых мест. */
+private fun viscOrder(layout: ConstraintBlocks, b: Int): IntArray {
+    val list = layout.links; val from = list.start[b]
+    return (from until from + list.count[b]).map { list.items[it] }.filter { it >= 0 }.toIntArray()
 }
 
 /** Связи набора [b] в порядке решателя (solveBlockLinks): по цветам или по списку, без пустых мест. */
@@ -279,6 +338,38 @@ fun BodyState.blockIterationReference(h: Float) {
     check(jointActiveN == 0) { "в мире есть временные связи — эталон обхода их не учитывает" }
     solveBlockedIteration(h, integrate = true)
     if (constraintBlocks?.hasSeams() != true) solveLinkMaxLength()
+}
+
+/** Быстрый ли проход скоростей на подшаге [step] — тот же выбор, что в solveSubsteps. */
+fun BodyState.velocityFastNow(step: Int): Boolean = step != SUBSTEPS - 1 && velocityFastAllowed()
+
+/**
+ * Начало скоростей подшага, как в solveSubsteps без касаний: восстановление скоростей (со снимком для учёта импульса), хватка
+ * и гравитация — или быстрый проход ([fast]). Касаний на карте ещё нет: эталон требует их выключенными (contactsOn = false),
+ * иначе быстрый проход доделывал бы частицы касаний прошлого подшага. Тяги мышью на карте тоже нет.
+ */
+fun BodyState.velocityBeginReference(h: Float, fast: Boolean) {
+    check(!contactsOn) { "эталон скоростей — без касаний (contactsOn = false)" }
+    check(dragId < 0) { "тяга мышью на карту не перенесена" }
+    if (fast) { markVelocityTouched(); velocityPassFast(h) } else { velocityPassBefore(h); applyGrip(h); applyGravity(h) }
+}
+
+/** Конец скоростей подшага: проход после редких стадий (отскок от пола, среда на последнем, учёт импульса, потолок). */
+fun BodyState.velocityEndReference(h: Float, fast: Boolean, lastStep: Boolean) {
+    if (fast) finishVelocityTouched() else velocityPassAfter(lastStep, h * SUBSTEPS)
+}
+
+/** Вязкость последнего подшага (раз в тик), как в solveSubsteps. */
+fun BodyState.viscosityReference(h: Float) = applyViscosity(h * SUBSTEPS)
+
+/** Учёт импульса за тик для сверки с картой (копии). */
+class MomentumSnapshot(val beforeX: FloatArray, val beforeY: FloatArray, val targetX: DoubleArray, val targetY: DoubleArray,
+                       val targetL: DoubleArray, val blocked: BooleanArray)
+
+fun BodyState.momentumSnapshot(): MomentumSnapshot {
+    val tm = tickMomentum
+    return MomentumSnapshot(tm.beforeX.copyOf(n), tm.beforeY.copyOf(n), tm.targetX.copyOf(n), tm.targetY.copyOf(n),
+        tm.targetL.copyOf(n), tm.blocked.copyOf(n))
 }
 
 /** Список у порога набора [b] (ConstraintBlocks.nearItems) — для сверки с картой. */

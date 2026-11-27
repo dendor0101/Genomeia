@@ -36,6 +36,24 @@ internal fun CudaDriver.uploadBytes(a: ByteArray, count: Int = a.size): Long {
     return ptr
 }
 
+internal fun CudaDriver.uploadDoubles(a: DoubleArray, count: Int = a.size): Long {
+    val ptr = alloc(8L * count)
+    val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
+    try {
+        buf.asDoubleBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 8L * count)
+    } finally { MemoryUtil.memFree(buf) }
+    return ptr
+}
+
+internal fun CudaDriver.readDoubles(ptr: Long, out: DoubleArray, count: Int = out.size) {
+    val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
+    try {
+        download(buf, ptr, 8L * count)
+        buf.asDoubleBuffer().get(out, 0, count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
 /** Перезаписать уже выделенный массив карты [ptr] первыми [count] значениями [a]. */
 internal fun CudaDriver.writeFloats(ptr: Long, a: FloatArray, count: Int = a.size) {
     val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))

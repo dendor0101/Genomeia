@@ -11,7 +11,8 @@ import java.nio.ByteOrder
  * Мир лежит на карте; адреса его массивов и константы — одна структура DeviceWorld в памяти констант модуля
  * ([writeWorld], после каждой заливки). Ядра берут всё оттуда, у запуска — только направление обхода и признаки.
  * - [stage] — одна стадия по всем блокам или по всем наборам швов (для сверки по стадиям);
- * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины.
+ * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины;
+ * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а).
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -19,6 +20,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val blockKernel = cu.function(module, "block_pass")
     private val seamKernel = cu.function(module, "seam_pass")
     private val probeKernel = cu.function(module, "world_probe")
+    private val velBeginKernel = cu.function(module, "velocity_begin")
+    private val velEndKernel = cu.function(module, "velocity_end")
+    private val viscKernel = cu.function(module, "viscosity_pass")
     private val worldAddress: Long
     private val worldBytes: Long
     init { val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b }
@@ -37,6 +41,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dPx = 0L; private var dPy = 0L; private var dPrevX = 0L; private var dPrevY = 0L; private var dVy = 0L
     private var dInContact = 0L; private var dBlocked = 0L; private var dBoneHit = 0L
     private var dNearItems = 0L; private var dNearCount = 0L; private var dErr = 0L; private var dEventAt = 0L; private var dCapHits = 0L
+    private var dVx = 0L; private var dBeforeX = 0L; private var dBeforeY = 0L
+    private var dTargetX = 0L; private var dTargetY = 0L; private var dTargetL = 0L; private var dSpeedCaps = 0L; private var dPeak = 0L
 
     /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
@@ -50,9 +56,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         fun f(a: FloatArray) = keep(cu.uploadFloats(a)).also { p.add(it) }
         fun i(a: IntArray) = keep(cu.uploadInts(a)).also { p.add(it) }
         fun b(a: ByteArray) = keep(cu.uploadBytes(a)).also { p.add(it) }
+        fun d(a: DoubleArray) = keep(cu.uploadDoubles(a)).also { p.add(it) }
         // Порядок — как поля DeviceWorld в substep.cu.
         // частицы
-        dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); f(e.vx); dVy = f(e.vy)
+        dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); dVx = f(e.vx); dVy = f(e.vy)
         f(e.invMass); f(e.radius); dInContact = b(e.inContact); i(e.boneOf); f(e.contactRadius)
         dBlocked = b(ByteArray(e.n) { if (blocked != null && blocked[it]) 1 else 0 })
         dBoneHit = b(ByteArray(e.memberStart.size - 1)); b(ByteArray(e.n))
@@ -82,6 +89,13 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(e.limStart); i(e.limItems); dNearItems = i(IntArray(e.limItems.size)); dNearCount = i(IntArray(e.bucketCount))
         // результаты
         dErr = i(IntArray(1)); dEventAt = i(IntArray(e.bucketCount) { -1 }); dCapHits = i(IntArray(1))
+        // скорости и среда
+        val v = e.vel
+        b(v.awake); f(v.dragScale)
+        f(v.cellGrip); f(v.cellHomeCompliance); f(v.cellHomeX); f(v.cellHomeY)
+        dBeforeX = f(v.beforeX); dBeforeY = f(v.beforeY); dTargetX = d(v.targetX); dTargetY = d(v.targetY); dTargetL = d(v.targetL)
+        dSpeedCaps = i(IntArray(1)); dPeak = i(IntArray(1))
+        i(v.viscosity.bucketGroup); i(v.viscosity.groupStart); i(v.viscosity.items)
         writeWorld(p)
     }
 
@@ -92,6 +106,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             e.linkKind, e.conFiberC2.size, e.conGrowTarget.size, e.triFiberById.size, areaFlags(),
             e.cellScalesOn.i(), e.fibersOn.i(), e.areasOn.i(), e.bendOn.i(), e.rampOn.i(), e.bonesRigid.i(),
             e.tearingOn.i(), e.membranePassTear.i(), e.boundsOn.i(), e.cancelSpinOn.i(), e.maxlenEarly.i(),
+            e.vel.gripOn.i(), e.vel.clampOn.i(), e.vel.mediumOn.i(), e.vel.gravityOn.i(),
         )
         val floats = floatArrayOf(
             e.h, e.linkAlpha, e.fiberK, e.areaAlpha, e.areaAlphaInverted, e.areaMaxStep, SubstepExport.AREA_PULL_CAP,
@@ -100,6 +115,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             SubstepExport.CRUSH_RATIO, SubstepExport.NEAR_HI2, SubstepExport.NEAR_LO2, e.tear, e.tendonTear, e.membraneTear, e.sealMinR2,
             e.linkStep, SubstepExport.GRAVITY_VALUE, SubstepExport.GROUND_Y_VALUE, SubstepExport.GROUND_FRICTION_VALUE,
             e.minX, e.maxX, e.minY, e.maxY,
+            e.vel.invH, e.vel.maxV, e.vel.maxV2, e.vel.gravityDv, e.vel.keep, e.vel.dragHTick, e.vel.viscK,
+            SubstepExport.GROUND_RESTITUTION_VALUE,
         )
         val size = (8L * pointers.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
         check(size == worldBytes) { "DeviceWorld: на карте $worldBytes байт, а у хоста $size — поля разошлись с substep.cu" }
@@ -162,6 +179,38 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         }
     }
 
+    /** Начало скоростей подшага (velocity_begin): восстановление с хваткой и гравитацией, или быстрый проход ([fast]). */
+    fun velocityBegin(fast: Boolean) = perParticle(velBeginKernel, fast.i())
+
+    /** Конец скоростей подшага (velocity_end): проход после редких стадий; [last] — последний подшаг (среда). */
+    fun velocityEnd(last: Boolean) = perParticle(velEndKernel, last.i())
+
+    /** Вязкость последнего подшага: блоки, затем швы. */
+    fun viscosity() {
+        MemoryStack.stackPush().use { stack -> cu.launch(viscKernel, e.blockCount, threads, 0, KernelArgs(stack, 1).int(0).done()) }
+        if (e.bucketCount > e.seam) MemoryStack.stackPush().use { stack ->
+            cu.launch(viscKernel, e.bucketCount - e.seam, threads, 0, KernelArgs(stack, 1).int(1).done())
+        }
+    }
+
+    private fun perParticle(kernel: Long, arg: Int) = MemoryStack.stackPush().use { stack ->
+        cu.launch(kernel, (e.n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 1).int(arg).done())
+    }
+
+    fun readVelocities(vx: FloatArray, vy: FloatArray) { cu.readFloats(dVx, vx, e.n); cu.readFloats(dVy, vy, e.n) }
+
+    /** Учёт импульса за тик на карте: снимок скоростей и накопленный внешний импульс. */
+    fun readMomentum(beforeX: FloatArray, beforeY: FloatArray, targetX: DoubleArray, targetY: DoubleArray, targetL: DoubleArray) {
+        cu.readFloats(dBeforeX, beforeX, e.n); cu.readFloats(dBeforeY, beforeY, e.n)
+        cu.readDoubles(dTargetX, targetX, e.n); cu.readDoubles(dTargetY, targetY, e.n); cu.readDoubles(dTargetL, targetL, e.n)
+    }
+
+    /** Упоров в потолок скорости с заливки и наибольший квадрат скорости (биты float). */
+    fun speedStats(): Pair<Int, Float> {
+        val a = IntArray(1); val b = IntArray(1); cu.readInts(dSpeedCaps, a); cu.readInts(dPeak, b)
+        return a[0] to Float.fromBits(b[0])
+    }
+
     fun readPositions(px: FloatArray, py: FloatArray) { cu.readFloats(dPx, px, e.n); cu.readFloats(dPy, py, e.n) }
     fun readPrev(prevX: FloatArray, prevY: FloatArray) { cu.readFloats(dPrevX, prevX, e.n); cu.readFloats(dPrevY, prevY, e.n) }
     fun readVy(vy: FloatArray) = cu.readFloats(dVy, vy, e.n)
@@ -210,4 +259,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private fun freeAll() { for (ptr in owned) cu.free(ptr); owned.clear() }
 
     override fun close() { freeAll(); cu.unload(module) }
+
+    companion object {
+        /** Нитей на блок у поштучных проходов (по частице на нить). */
+        const val PARTICLE_THREADS = 256
+    }
 }

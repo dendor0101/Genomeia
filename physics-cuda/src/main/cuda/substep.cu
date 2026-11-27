@@ -11,7 +11,11 @@
 //   seam_pass   - every seam bucket (constraints between blocks of a body), the same stages without integration;
 //   limits      - the global limit pass: blocks, then seams.
 // Blocks share no particle, seams of different bodies neither, so each launch covers its buckets in any order.
+//
+// Velocities (piece 2, without contacts and the mouse pull): velocity_begin (velocityPassBefore with grip and gravity, or
+// velocityPassFast), viscosity_pass on the last substep (blocks, then seams), velocity_end (velocityPassAfter).
 #include "block.cuh"
+#include "velocity.cuh"
 
 // Field order is the layout the host writes (CudaSubstep.writeWorld): all pointers first (8 bytes each), then ints,
 // then floats (4 bytes each). Keep both in the same order; world_probe checks the ends of each group.
@@ -46,17 +50,25 @@ struct DeviceWorld {
     const int* limStart; const int* limItems; int* nearItems; int* nearCount;
     // results
     int* err; int* eventAt; int* capHits;
+    // velocities and medium (piece 2): awake particles, drag scale, grip, the momentum accounting of the tick, statistics
+    const unsigned char* awake; const float* dragScale;
+    const float* cellGrip; const float* cellHomeCompliance; const float* cellHomeX; const float* cellHomeY;
+    float* beforeX; float* beforeY; double* targetX; double* targetY; double* targetL;
+    int* speedCapHits; int* peakSpeed2;
+    const int* viscGroup; const int* viscGroupStart; const int* viscItems;
     // ---- ints
     int n; int blockCount; int seam; int bucketCount;
     int linkKind; int fiberSize; int growSize; int fiberByIdSize; int areaFlags;
     int cellScalesOn; int fibersOn; int areasOn; int bendOn; int rampOn; int bonesRigid;
     int tearingOn; int membranePassTear; int boundsOn; int cancelSpinOn; int maxlenEarly;
+    int gripOn; int clampOn; int mediumOn; int gravityOn;
     // ---- floats
     float h; float linkAlpha; float fiberK; float areaAlpha; float areaAlphaInverted; float areaMaxStep; float areaPullCap;
     float bendAlpha; float flapAlpha; float boneCap;
     float muscleMaxPull; float linkMaxStretch; float relaxedDelta;
     float crushRatio; float nearHi2; float nearLo2; float tear; float tendonTear; float membraneTear; float sealMinR2;
     float linkStep; float gravity; float groundY; float groundFriction; float minX; float maxX; float minY; float maxY;
+    float invH; float maxV; float maxV2; float gravityDv; float keep; float dragHTick; float viscK; float groundRestitution;
 };
 
 __constant__ DeviceWorld W;
@@ -314,13 +326,96 @@ extern "C" __global__ void seam_pass(int backwards, int slow) {
     bucketStages(v, b, backwards != 0, slow != 0, W.dirty, S);
 }
 
+// ---------------------------------------------------------------- velocities (piece 2)
+
+__device__ __forceinline__ VelData velData() {
+    VelData V;
+    V.px = W.px; V.py = W.py; V.prevX = W.prevX; V.prevY = W.prevY; V.vx = W.vx; V.vy = W.vy; V.invMass = W.invMass;
+    V.inContact = W.inContact; V.dragScale = W.dragScale;
+    V.cellGrip = W.cellGrip; V.cellHomeCompliance = W.cellHomeCompliance; V.cellHomeX = W.cellHomeX; V.cellHomeY = W.cellHomeY;
+    V.beforeX = W.beforeX; V.beforeY = W.beforeY; V.targetX = W.targetX; V.targetY = W.targetY; V.targetL = W.targetL;
+    V.blocked = W.blocked;
+    V.tmOn = W.cancelSpinOn; V.gripOn = W.gripOn; V.clampOn = W.clampOn; V.gravityOn = W.gravityOn;
+    V.h = W.h; V.invH = W.invH; V.maxV = W.maxV; V.maxV2 = W.maxV2; V.gravityDv = W.gravityDv;
+    V.groundRestitution = W.groundRestitution;
+    return V;
+}
+
+// Start of the velocities of a substep, one thread per awake particle (the per-particle passes skip sleeping ones):
+// fast = 0 - velocityPassBefore (with the snapshot for the momentum accounting), then applyGrip and applyGravity, which
+// touch only the particle's own values, so in one thread they keep their order; fast = 1 - velocityPassFast without
+// contacts (no particle of this substep's contacts to finish later).
+extern "C" __global__ void velocity_begin(int fast) {
+    const VelData V = velData();
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int peak = -1, hits = 0;
+    if (i < W.n && W.awake[i]) {
+        float nvx = 0.0f, nvy = 0.0f;
+        if (V.invMass[i] != 0.0f) {
+            nvx = __fmul_rn(__fsub_rn(V.px[i], V.prevX[i]), V.invH);
+            nvy = __fmul_rn(__fsub_rn(V.py[i], V.prevY[i]), V.invH);
+        }
+        V.vx[i] = nvx; V.vy[i] = nvy;
+        if (!fast) {
+            if (V.tmOn) { V.beforeX[i] = nvx; V.beforeY[i] = nvy; }
+            if (V.gripOn && (V.cellGrip[i] > 0.0f || V.cellHomeCompliance[i] > 0.0f)) gripOne(i, V);
+            if (V.gravityOn && V.invMass[i] > 0.0f) V.vy[i] = __fadd_rn(V.vy[i], V.gravityDv);
+        } else {
+            if (V.inContact[i]) {
+                if (V.tmOn) { V.beforeX[i] = V.vx[i]; V.beforeY[i] = V.vy[i]; }
+                if (V.vy[i] > 0.0f) V.vy[i] = __fmul_rn(V.vy[i], V.groundRestitution);
+                if (V.tmOn) momentumExternal(i, V);
+            }
+            if (V.clampOn) clampOne(i, V, &peak, &hits);
+        }
+    }
+    warpStats(peak, hits, W.peakSpeed2, W.speedCapHits);
+}
+
+// velocityPassAfter, one thread per awake particle: floor bounce, the isotropic medium on the last substep ([last]),
+// the external impulse for the momentum accounting, the speed cap - in this order.
+extern "C" __global__ void velocity_end(int last) {
+    const VelData V = velData();
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    int peak = -1, hits = 0;
+    if (i < W.n && W.awake[i]) {
+        if (V.inContact[i] && V.vy[i] > 0.0f) V.vy[i] = __fmul_rn(V.vy[i], V.groundRestitution);
+        if (last && W.mediumOn) {
+            const float d = W.dragScale[i];
+            float k = W.keep;
+            if (d != 1.0f) {   // mediumKeep: 1 - mediumDrag * hTick * d, not below 0
+                k = __fsub_rn(1.0f, __fmul_rn(W.dragHTick, d));
+                if (k < 0.0f) k = 0.0f;
+            }
+            V.vx[i] = __fmul_rn(V.vx[i], k); V.vy[i] = __fmul_rn(V.vy[i], k);
+        }
+        if (V.tmOn) momentumExternal(i, V);
+        if (V.clampOn) clampOne(i, V, &peak, &hits);
+    }
+    warpStats(peak, hits, W.peakSpeed2, W.speedCapHits);
+}
+
+// applyViscosity: the links of each awake bucket in the list order (not the colors: so goes viscousLinksOf), in steps of
+// that order; blocks ([seams] = 0), then seams. Velocities stay in global memory: once a tick.
+extern "C" __global__ void viscosity_pass(int seams) {
+    const int b = seams ? W.seam + blockIdx.x : blockIdx.x;
+    if (!W.active[b]) return;
+    ViscData D;
+    D.conA = W.conA; D.conB = W.conB; D.conDead = W.conDead; D.invMass = W.invMass; D.px = W.px; D.py = W.py;
+    D.vx = W.vx; D.vy = W.vy; D.k = W.viscK;
+    for (int g = W.viscGroup[b]; g < W.viscGroup[b + 1]; g++) {
+        viscStep(W.viscItems, W.viscGroupStart[g], W.viscGroupStart[g + 1], D);
+        __syncthreads();
+    }
+}
+
 // Layout check of DeviceWorld (CudaSubstep.writeWorld): the ends of each group of fields as the card reads them.
 extern "C" __global__ void world_probe(long long* out) {
     out[0] = (long long)W.px;
-    out[1] = (long long)W.capHits;
+    out[1] = (long long)W.viscItems;
     out[2] = W.n;
-    out[3] = W.maxlenEarly;
+    out[3] = W.gravityOn;
     out[4] = __float_as_int(W.h);
-    out[5] = __float_as_int(W.maxY);
+    out[5] = __float_as_int(W.groundRestitution);
     out[6] = (long long)sizeof(DeviceWorld);
 }
