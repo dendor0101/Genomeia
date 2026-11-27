@@ -1,0 +1,98 @@
+// ОПЫТ: ФИЗИКА НА CUDA (26.11.2026, CUDA_PORT.md). Только ПК (Windows x64). Драйверный API CUDA — через libffi ядра
+// LWJGL (nvcuda.dll ставится вместе с драйвером), ядра — файлы src/main/cuda/*.cu, собранные nvcc в PTX; PTX лежит в
+// ресурсах, поэтому запуск тулкита не требует — он нужен только задаче compileCudaKernels. Игра, :core и :physics о
+// модуле не знают; эталон — Kotlin (:physics), сверка побитовая.
+dependencies {
+  implementation project(':physics')
+  // Мир из тел настоящих геномов (StandWorld, GenomeBodies) — как у genomeBench.
+  implementation project(':physics-lab')
+  implementation "org.lwjgl:lwjgl:$lwjgl3Version"
+  runtimeOnly "org.lwjgl:lwjgl:$lwjgl3Version:natives-windows"
+  testImplementation "junit:junit:4.13.2"
+}
+
+def cudaJvmArgs = ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
+                   // Раскладка кучи одна и та же в каждом запуске — как у стендов :physics-lab (4K aliasing).
+                   '-XX:G1HeapRegionSize=32m']
+
+// ЭТАП 0: драйвер, карта, загрузка PTX, запуск, таймеры и арифметика IEEE на карте против JVM.
+// gradlew --no-daemon :physics-cuda:cudaSmoke
+tasks.register('cudaSmoke', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: имя карты и драйвер, запуск ядра из PTX, побитовая сверка умножения, сложения, корня и деления с JVM'
+  classpath = sourceSets.main.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaSmokeKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs
+}
+
+// ЭТАП 1: проход связей блоков на GPU против Kotlin — побитовая сверка и замер.
+// gradlew --no-daemon :physics-cuda:cudaLinkBench -Pcells=20000 -PmaxBody=1000 -Ppasses=20
+tasks.register('cudaLinkBench', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: проход связей блоков на GPU против Kotlin (один поток и воркеры) — биты и время'
+  classpath = sourceSets.main.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaLinkBenchKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  // mode (без links.ptx): plain — ручное ядро обычной связи, cells — ручное ядро связи игры (клетки, волокно).
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('passes') ?: '20', project.findProperty('workers') ?: '8',
+          project.findProperty('warm') ?: '30', project.findProperty('mode') ?: 'plain']
+  if (project.hasProperty('substeps')) systemProperty 'genomeia.substeps', project.property('substeps')
+  // Нитей на блок CUDA (по умолчанию 32 — CudaLinkPass.THREADS): -Pthreads=128.
+  if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
+}
+
+// Путь классов модуля в build/cuda/classpath.txt — для запуска java мимо Gradle (большие миры под сторожем памяти).
+tasks.register('writeCudaClasspath') {
+  group = 'build'
+  description = 'Пишет путь классов :physics-cuda в build/cuda/classpath.txt'
+  def out = layout.buildDirectory.file('cuda/classpath.txt')
+  inputs.files sourceSets.main.runtimeClasspath
+  outputs.file out
+  doLast { out.get().asFile.text = sourceSets.main.runtimeClasspath.asPath }
+}
+
+// СБОРКА ЯДЕР: nvcc → PTX в ресурсы. Нужен CUDA Toolkit (CUDA_PATH) и компилятор C++ из Visual Studio Build Tools.
+// gradlew --no-daemon :physics-cuda:compileCudaKernels
+//
+// Флаги ради побитового совпадения с JVM (CUDA_PORT.md, «Биты»): -fmad=false — умножение и сложение не сливаются в FMA
+// (в PTX они идут с пометкой .rn, и драйвер их тоже не сливает); -prec-div=true, -prec-sqrt=true, -ftz=false — деление
+// и корень по IEEE, денормали не обнуляются (это и так умолчания без --use_fast_math, но пусть будут видны). PTX — под
+// виртуальную архитектуру compute_61 (GTX 10xx и новее): драйвер сам переводит его под карту игрока.
+// После сборки задача проверяет, что в PTX нет ни одной инструкции fma — иначе биты разошлись бы молча.
+def cudaSources = fileTree('src/main/cuda') { include '*.cu' }
+def ptxDir = file('src/main/resources/cuda')
+tasks.register('compileCudaKernels') {
+  group = 'build'
+  description = 'nvcc: src/main/cuda/*.cu → src/main/resources/cuda/*.ptx (флаги точных битов)'
+  inputs.files cudaSources
+  outputs.dir ptxDir
+  doLast {
+    def cudaPath = System.getenv('CUDA_PATH')
+    if (cudaPath == null) throw new GradleException('Нет CUDA_PATH: поставьте CUDA Toolkit (см. CUDA_PORT.md)')
+    def nvcc = new File(cudaPath, 'bin/nvcc.exe')
+    // nvcc даже для PTX прогоняет исходник через препроцессор cl.exe, а тому нужны заголовки CRT и Windows SDK из
+    // окружения vcvars64: без него «cannot open include file». Путь — -Pvcvars=…, иначе Build Tools 2022 по умолчанию.
+    def vcvars = project.findProperty('vcvars') ?:
+      'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat'
+    if (!new File(vcvars.toString()).exists()) throw new GradleException("Нет ${vcvars}: нужен C++ из Visual Studio Build Tools")
+    ptxDir.mkdirs()
+    cudaSources.each { File cu ->
+      def ptx = new File(ptxDir, cu.name.replace('.cu', '.ptx'))
+      // Команда — через .bat: кавычки в аргументе cmd /c из Java на Windows ломаются.
+      def bat = project.layout.buildDirectory.file("tmp/nvcc-${cu.name}.bat").get().asFile
+      bat.parentFile.mkdirs()
+      bat.text = "@echo off\r\ncall \"${vcvars}\" >nul\r\n\"${nvcc.path}\" -ptx -arch=compute_61 -fmad=false " +
+                 "-prec-div=true -prec-sqrt=true -ftz=false -O3 -o \"${ptx.path}\" \"${cu.path}\"\r\n"
+      def proc = ['cmd', '/c', bat.path].execute(null, projectDir)
+      def out = new StringBuffer(); def err = new StringBuffer()
+      proc.waitForProcessOutput(out, err)
+      if (proc.exitValue() != 0) throw new GradleException("nvcc ${cu.name}: ${err}${out}")
+      def fused = ptx.readLines().findAll { it.trim().startsWith('fma.') }
+      if (!fused.isEmpty()) throw new GradleException("${ptx.name}: в PTX есть FMA (${fused.size()}), биты разошлись бы с JVM")
+      println "PTX: ${ptx.name} (${ptx.length()} байт)"
+    }
+  }
+}

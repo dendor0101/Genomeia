@@ -1,0 +1,66 @@
+package io.github.some_example_name.physics.cuda
+
+import org.lwjgl.system.MemoryUtil
+
+/**
+ * Массивы на карте: выделить и залить из массива JVM, прочитать обратно. Перекладка — через временный буфер вне кучи:
+ * драйвер читает и пишет только по адресу, а массивы JVM куча может двигать.
+ */
+internal fun CudaDriver.uploadFloats(a: FloatArray, count: Int = a.size): Long {
+    val ptr = alloc(4L * count)
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        buf.asFloatBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 4L * count)
+    } finally { MemoryUtil.memFree(buf) }
+    return ptr
+}
+
+internal fun CudaDriver.uploadInts(a: IntArray, count: Int = a.size): Long {
+    val ptr = alloc(4L * count)
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        buf.asIntBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 4L * count)
+    } finally { MemoryUtil.memFree(buf) }
+    return ptr
+}
+
+internal fun CudaDriver.uploadBytes(a: ByteArray, count: Int = a.size): Long {
+    val ptr = alloc(count.toLong())
+    val buf = MemoryUtil.memAlloc(maxOf(1, count))
+    try {
+        buf.put(a, 0, count).flip()
+        if (count > 0) upload(ptr, buf, count.toLong())
+    } finally { MemoryUtil.memFree(buf) }
+    return ptr
+}
+
+/** Перезаписать уже выделенный массив карты [ptr] первыми [count] значениями [a]. */
+internal fun CudaDriver.writeFloats(ptr: Long, a: FloatArray, count: Int = a.size) {
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        buf.asFloatBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 4L * count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+internal fun CudaDriver.readFloats(ptr: Long, out: FloatArray, count: Int = out.size) {
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        download(buf, ptr, 4L * count)
+        buf.asFloatBuffer().get(out, 0, count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+internal fun CudaDriver.readInts(ptr: Long, out: IntArray, count: Int = out.size) {
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        download(buf, ptr, 4L * count)
+        buf.asIntBuffer().get(out, 0, count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+/** Биты одинаковы, или оба значения — NaN (у карты NaN свой, 0x7FFFFFFF; у x86 — 0xFFC00000: это не расхождение закона). */
+internal fun sameBits(a: Float, b: Float): Boolean =
+    a.toRawBits() == b.toRawBits() || (a.isNaN() && b.isNaN())

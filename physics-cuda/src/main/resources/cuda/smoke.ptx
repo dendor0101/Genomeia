@@ -1,0 +1,84 @@
+//
+// Hand-written PTX for stage 0 checks (see CudaSmoke.kt and CUDA_PORT.md). Not produced by nvcc.
+// ASCII only: the driver's PTX parser is given this text as is.
+//
+.version 7.0
+.target sm_52
+.address_size 64
+
+.visible .entry add_one(
+	.param .u64 add_one_data,
+	.param .u32 add_one_n
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .f32 	%f<3>;
+	.reg .b32 	%r<6>;
+	.reg .b64 	%rd<5>;
+
+	ld.param.u64 	%rd1, [add_one_data];
+	ld.param.u32 	%r2, [add_one_n];
+	mov.u32 	%r3, %ctaid.x;
+	mov.u32 	%r4, %ntid.x;
+	mov.u32 	%r5, %tid.x;
+	mad.lo.s32 	%r1, %r3, %r4, %r5;
+	setp.ge.u32 	%p1, %r1, %r2;
+	@%p1 bra 	ADD_ONE_DONE;
+	cvta.to.global.u64 	%rd2, %rd1;
+	mul.wide.u32 	%rd3, %r1, 4;
+	add.s64 	%rd4, %rd2, %rd3;
+	ld.global.f32 	%f1, [%rd4];
+	add.rn.f32 	%f2, %f1, 0f3F800000;
+	st.global.f32 	[%rd4], %f2;
+ADD_ONE_DONE:
+	ret;
+}
+
+.visible .entry ieee_ops(
+	.param .u64 ieee_a,
+	.param .u64 ieee_b,
+	.param .u64 ieee_c,
+	.param .u64 ieee_out,
+	.param .u32 ieee_n
+)
+{
+	.reg .pred 	%p<2>;
+	.reg .f32 	%f<8>;
+	.reg .b32 	%r<6>;
+	.reg .b64 	%rd<16>;
+
+	ld.param.u64 	%rd1, [ieee_a];
+	ld.param.u64 	%rd2, [ieee_b];
+	ld.param.u64 	%rd3, [ieee_c];
+	ld.param.u64 	%rd4, [ieee_out];
+	ld.param.u32 	%r2, [ieee_n];
+	mov.u32 	%r3, %ctaid.x;
+	mov.u32 	%r4, %ntid.x;
+	mov.u32 	%r5, %tid.x;
+	mad.lo.s32 	%r1, %r3, %r4, %r5;
+	setp.ge.u32 	%p1, %r1, %r2;
+	@%p1 bra 	IEEE_DONE;
+	cvta.to.global.u64 	%rd5, %rd1;
+	cvta.to.global.u64 	%rd6, %rd2;
+	cvta.to.global.u64 	%rd7, %rd3;
+	cvta.to.global.u64 	%rd8, %rd4;
+	mul.wide.u32 	%rd9, %r1, 4;
+	add.s64 	%rd10, %rd5, %rd9;
+	add.s64 	%rd11, %rd6, %rd9;
+	add.s64 	%rd12, %rd7, %rd9;
+	ld.global.f32 	%f1, [%rd10];
+	ld.global.f32 	%f2, [%rd11];
+	ld.global.f32 	%f3, [%rd12];
+	mul.rn.f32 	%f4, %f1, %f2;
+	add.rn.f32 	%f5, %f4, %f3;
+	sqrt.rn.f32 	%f6, %f1;
+	div.rn.f32 	%f7, %f2, %f1;
+	mul.wide.u32 	%rd13, %r1, 16;
+	add.s64 	%rd14, %rd8, %rd13;
+	st.global.f32 	[%rd14], %f4;
+	st.global.f32 	[%rd14+4], %f5;
+	st.global.f32 	[%rd14+8], %f6;
+	st.global.f32 	[%rd14+12], %f7;
+IEEE_DONE:
+	ret;
+}
