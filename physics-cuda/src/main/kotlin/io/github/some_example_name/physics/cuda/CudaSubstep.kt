@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.cuda
 
+import io.github.some_example_name.physics.ContactExport
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
@@ -39,6 +40,21 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val momApplyKernel = cu.function(module, "momentum_apply")
     private val orientBlocksKernel = cu.function(module, "orient_blocks")
     private val orientSeamsKernel = cu.function(module, "orient_seams")
+    private val ctClearKernel = cu.function(module, "ct_clear")
+    private val ctBonesKernel = cu.function(module, "ct_bones")
+    private val ctBtClearKernel = cu.function(module, "ct_bt_clear")
+    private val ctBtCountKernel = cu.function(module, "ct_bt_count")
+    private val ctStartDeepKernel = cu.function(module, "ct_start_deep")
+    private val ctSolveKernel = cu.function(module, "ct_solve")
+    private val ctCountKernel = cu.function(module, "ct_count")
+    private val ctScanKernel = cu.function(module, "ct_scan")
+    private val ctFillKernel = cu.function(module, "ct_fill")
+    private val ctAccumulateKernel = cu.function(module, "ct_accumulate")
+    private val ctCapKernel = cu.function(module, "ct_cap")
+    private val ctApplyKernel = cu.function(module, "ct_apply")
+    private val ctRigidKernel = cu.function(module, "ct_rigid")
+    private val fdlibmProbeKernel = cu.function(module, "fdlibm_probe")
+    private val contactProbeKernel = cu.function(module, "contact_probe")
     private val tickInputKernel = cu.function(module, "tick_input")
     private val lerpsKernel = cu.function(module, "substep_lerps")
     private val tickProbeKernel = cu.function(module, "tick_probe")
@@ -46,9 +62,16 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val worldBytes: Long
     private val tickAddress: Long
     private val tickBytes: Long
+    private val contactAddress: Long
+    private val contactBytes: Long
     init {
         val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b
         val (c, d) = cu.global(module, "T"); tickAddress = c; tickBytes = d
+        val (f, g) = cu.global(module, "C"); contactAddress = f; contactBytes = g
+        // Виды касаний в contact.cuh записаны числами: сверка с законом.
+        check(SubstepExport.CONTACT_KIND_SOFT.toInt() == 0 && SubstepExport.CONTACT_KIND_FIXED.toInt() == 1 &&
+            SubstepExport.CONTACT_KIND_PUSHED.toInt() == 2 && SubstepExport.CONTACT_KIND_OWN.toInt() == 3 &&
+            SubstepExport.CONTACT_KIND_OWN_PUSHED.toInt() == 4) { "виды касаний разошлись с KIND_* в contact.cuh" }
     }
     val registers: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_NUM_REGS)
 
@@ -220,6 +243,119 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     }
 
     private var tickProbed = false
+
+    // --- касания: позиционный проход (кусок 5в) ---
+
+    private val contactOwned = ArrayList<Long>()
+    private var ce: ContactExport? = null
+    private var ctM = 0; private var ctNb = 0; private var ctTable = 0; private var ctBackwards = false
+    private var dCtNx = 0L; private var dCtNy = 0L; private var dCtLamTot = 0L; private var dCtLamInit = 0L; private var dCtLam = 0L
+    private var dCtKind = 0L; private var dCtKill = 0L; private var dCtPressure = 0L; private var dCtPressureN = 0L
+    private var dCtBoneM = 0L; private var dCtBoneCx = 0L; private var dCtBoneCy = 0L; private var dCtBoneI = 0L
+    private var contactProbed = false
+
+    /**
+     * Список касаний подшага (после подготовки у Kotlin) и всё, что читает позиционный проход: заливается рядом с миром
+     * (мир — [upload]). Направление обхода — уже переключённое, как в начале solveContacts.
+     */
+    fun contactUpload(x: ContactExport) {
+        for (ptr in contactOwned) cu.free(ptr)
+        contactOwned.clear()
+        ce = x
+        val m = x.count; val n = e.n; val nb = x.boneM.size
+        ctM = m; ctNb = nb
+        ctBackwards = if (x.sweepFlip) !x.backwards else x.backwards
+        var table = 64
+        while (table < 4 * maxOf(1, m)) table *= 2
+        ctTable = table
+        val p = ArrayList<Long>()
+        fun f(a: FloatArray) = cu.uploadFloats(a).also { contactOwned.add(it); p.add(it) }
+        fun i(a: IntArray) = cu.uploadInts(a).also { contactOwned.add(it); p.add(it) }
+        fun b(a: ByteArray) = cu.uploadBytes(a).also { contactOwned.add(it); p.add(it) }
+        fun raw(bytes: Long) = cu.alloc(bytes).also { contactOwned.add(it); p.add(it) }
+        // Порядок — как поля ContactWorld в substep.cu.
+        i(x.cI); i(x.cJ); dCtNx = f(x.nx); dCtNy = f(x.ny); f(x.rr); dCtLamTot = f(x.lamTot); dCtLamInit = f(x.lamInit)
+        dCtLam = f(FloatArray(m))
+        dCtKind = b(x.kind); b(x.bone); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); b(ByteArray(m))
+        f(x.contactRadius); i(x.orgKey); b(x.immune); dCtKill = b(ByteArray(n))
+        i(IntArray(n)); i(IntArray(n + 1)); i(IntArray(n)); i(IntArray(2 * maxOf(1, m)))
+        f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); i(IntArray(n))
+        dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
+        dCtBoneM = f(x.boneM); dCtBoneCx = f(x.boneCx); dCtBoneCy = f(x.boneCy); dCtBoneI = f(x.boneI)
+        raw(8L * table); i(IntArray(table))
+        i(x.startDeep)
+        val ints = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb)
+        val floats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h)
+        val size = (8L * p.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
+        check(size == contactBytes) { "ContactWorld: на карте $contactBytes байт, а у хоста $size — поля разошлись с substep.cu" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (ptr in p) buf.putLong(ptr)
+            for (v in ints) buf.putInt(v)
+            for (v in floats) buf.putFloat(v)
+            buf.flip()
+            cu.upload(contactAddress, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        if (!contactProbed) { probeOf(contactProbeKernel, p, ints, floats, contactBytes, "ContactWorld"); contactProbed = true }
+    }
+
+    /**
+     * Позиционный проход касаний (solveContacts без упоров в неподвижное): массы костей, счёт касаний «кость — сосед»,
+     * гибель глубоких с начала подшага, решение касаний, списки частиц, суммы с потолком, урезание множителей, приложение,
+     * кости целиком.
+     */
+    fun contactSolve() {
+        val x = ce ?: return
+        val n = e.n; val m = ctM; val nb = ctNb
+        fun grid(count: Int, threads: Int) = (count + threads - 1) / threads
+        fun run(kernel: Long, count: Int, threads: Int = PARTICLE_THREADS) {
+            if (count <= 0) return
+            MemoryStack.stackPush().use { stack -> cu.launch(kernel, grid(count, threads), threads, 0, KernelArgs(stack, 0).done()) }
+        }
+        run(ctClearKernel, n)
+        val bones = x.bonesOn && nb > 0
+        if (bones && (m > 0 || x.startDeep.isNotEmpty())) run(ctBonesKernel, nb, ORG_THREADS)
+        if (bones && m > 0) { run(ctBtClearKernel, ctTable); run(ctBtCountKernel, m) }
+        if (x.killOn) run(ctStartDeepKernel, x.startDeep.size)
+        if (m == 0) return
+        run(ctSolveKernel, m)
+        run(ctCountKernel, m)
+        MemoryStack.stackPush().use { stack -> cu.launch(ctScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+        run(ctFillKernel, m)
+        run(ctAccumulateKernel, n)
+        run(ctCapKernel, m)
+        run(ctApplyKernel, n)
+        if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+    }
+
+    /** Итог прохода касаний на карте: поля касаний, массы и центры костей, заявки на гибель, давление. */
+    class ContactResult(val nx: FloatArray, val ny: FloatArray, val lam: FloatArray, val lamTot: FloatArray, val lamInit: FloatArray,
+                        val kind: ByteArray, val boneM: FloatArray, val boneCx: FloatArray, val boneCy: FloatArray,
+                        val boneI: FloatArray, val kills: IntArray, val pressure: FloatArray, val pressureN: IntArray)
+
+    fun contactResult(): ContactResult {
+        val x = ce!!
+        val m = ctM; val nb = ctNb; val n = e.n
+        fun floats(ptr: Long, size: Int) = FloatArray(size).also { if (size > 0) cu.readFloats(ptr, it, size) }
+        val kill = readBytes(dCtKill, n)
+        return ContactResult(floats(dCtNx, m), floats(dCtNy, m), floats(dCtLam, m), floats(dCtLamTot, m), floats(dCtLamInit, m),
+            readBytes(dCtKind, m), floats(dCtBoneM, nb), floats(dCtBoneCx, nb), floats(dCtBoneCy, nb), floats(dCtBoneI, nb),
+            (0 until n).filter { kill[it].toInt() != 0 }.toIntArray(),
+            if (x.pressureOn) floats(dCtPressure, n) else FloatArray(0),
+            if (x.pressureOn) IntArray(n).also { cu.readInts(dCtPressureN, it, n) } else IntArray(0))
+    }
+
+    /** StrictMath sin и cos (fdlibm) на карте для углов [angles] (|x| ≤ π/4): по паре на угол. */
+    fun fdlibmProbe(angles: DoubleArray): DoubleArray {
+        val inp = cu.uploadDoubles(angles); val out = cu.alloc(16L * angles.size)
+        try {
+            MemoryStack.stackPush().use { stack ->
+                cu.launch(fdlibmProbeKernel, (angles.size + 255) / 256, 256, 0,
+                    KernelArgs(stack, 3).ptr(inp).ptr(out).int(angles.size).done())
+            }
+            return DoubleArray(2 * angles.size).also { cu.readDoubles(out, it) }
+        } finally { cu.free(inp); cu.free(out) }
+    }
 
     /** Множители и длины, которые ведёт вход тика: длина покоя связей, множитель клетки связей и треугольников, площадь покоя. */
     fun readConRest(out: FloatArray) = cu.readFloats(dConRest, out, e.conRest.size)
@@ -506,6 +642,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         freeAll()
         for (ptr in tickOwned) cu.free(ptr)
         tickOwned.clear()
+        for (ptr in contactOwned) cu.free(ptr)
+        contactOwned.clear()
         cu.unload(module)
     }
 

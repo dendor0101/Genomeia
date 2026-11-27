@@ -96,6 +96,13 @@ class SubstepExport(
         const val STAGE_BONES = 6
         const val STAGE_LIMITS_LATE = 7
         const val STAGE_LIMITS_GLOBAL = 8
+
+        // Виды касаний (BoundaryContacts.cFixed) — как KIND_* в contact.cuh; карта сверяет их при заливке.
+        const val CONTACT_KIND_SOFT: Byte = BoundaryContacts.KIND_SOFT
+        const val CONTACT_KIND_FIXED: Byte = BoundaryContacts.KIND_FIXED
+        const val CONTACT_KIND_PUSHED: Byte = BoundaryContacts.KIND_PUSHED
+        const val CONTACT_KIND_OWN: Byte = BoundaryContacts.KIND_OWN
+        const val CONTACT_KIND_OWN_PUSHED: Byte = BoundaryContacts.KIND_OWN_PUSHED
     }
 }
 
@@ -635,6 +642,84 @@ fun BodyState.structureStamp(): Int = structureVersion
 
 /** Касания подшага [step], как в solveSubsteps: та же функция решателя (solveContactStage). */
 fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
+
+/** Ловушка сверки решения касаний (BodyState.dbgContactHook): до и после solveContacts в стадии касаний подшага. */
+interface ContactSolveHook {
+    fun before(state: BodyState)
+    fun after(state: BodyState)
+}
+
+/**
+ * КАСАНИЯ ПОДШАГА ДЛЯ РЕШЕНИЯ НА КАРТЕ (кусок 5в): список после подготовки (prepareContactStage — пары, CCD, сборка, массы
+ * костей) и всё, что читает позиционный проход solveContacts. Без упоров в неподвижное (их проход — 5к): выгрузка их
+ * считает, сверка останавливается.
+ */
+class ContactExport(
+    val count: Int,
+    val cI: IntArray, val cJ: IntArray, val nx: FloatArray, val ny: FloatArray, val rr: FloatArray,
+    val lamTot: FloatArray, val lamInit: FloatArray, val kind: ByteArray, val bone: ByteArray,
+    /** Направление обхода до переключения в solveContacts и само переключение (CT_SWEEP_FLIP). */
+    val backwards: Boolean, val sweepFlip: Boolean,
+    /** Гибель от глубокого касания: включена, порог в долях радиуса касания; неуязвимые клетки; глубокие с начала подшага. */
+    val killOn: Boolean, val killDepth: Float, val immune: ByteArray, val startDeep: IntArray,
+    /** Радиус касания по частице; ключ организма частицы для счёта касаний кости (organismOf касаний или сама частица). */
+    val contactRadius: FloatArray, val orgKey: IntArray,
+    /** Кости касаний (bindBones): есть ли; массы, центры, моменты кластеров у Kotlin после updateBones. */
+    val bonesOn: Boolean, val boneM: FloatArray, val boneCx: FloatArray, val boneCy: FloatArray, val boneI: FloatArray,
+    val minBoneArm2: Float,
+    /** Потолок поправки за подшаг, частота пары и податливость (если частота не задана). */
+    val cap: Float, val omegaPair: Float, val compliance: Float,
+    /** Давление касаний по частице за тик (копится до конца тика) и число толчков; копить ли вообще. */
+    val pressureOn: Boolean, val pressure: FloatArray, val pressureN: IntArray,
+    /** Упоров в неподвижное в списке (KIND_FIXED): их проход на карту не перенесён. */
+    val fixedCount: Int,
+)
+
+/** Список касаний подшага для карты: звать из ловушки сверки (ContactSolveHook.before), до solveContacts. */
+fun BodyState.exportContacts(): ContactExport {
+    val ct = contacts ?: error("нет касаний")
+    check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
+    val m = ct.cN
+    val bo = ct.boneOf
+    val nb = rigidBones.size
+    fun bones(a: FloatArray) = FloatArray(nb) { if (it < a.size) a[it] else 0.0f }
+    val stamp = ct.immuneStamp
+    val pr = ct.pressure; val pn = ct.pressureN
+    val org = ct.organismOf
+    var fixed = 0
+    for (c in 0 until m) if (ct.cFixed[c] == BoundaryContacts.KIND_FIXED) fixed++
+    return ContactExport(
+        count = m, cI = ct.cI.copyOf(m), cJ = ct.cJ.copyOf(m), nx = ct.cNx.copyOf(m), ny = ct.cNy.copyOf(m),
+        rr = ct.cRR.copyOf(m), lamTot = ct.cLamTot.copyOf(m), lamInit = ct.cLamInit.copyOf(m), kind = ct.cFixed.copyOf(m),
+        bone = ByteArray(m) { if (ct.cBone[it]) 1 else 0 },
+        backwards = ct.ctBackwards, sweepFlip = ct.optionCtSweepFlip,
+        killOn = ct.killOnDeep, killDepth = ct.killDepth,
+        immune = ByteArray(n) { if (it < stamp.size && stamp[it] == ct.immuneNow) 1 else 0 },
+        startDeep = ct.startDeep.ids.copyOf(ct.startDeep.count),
+        contactRadius = FloatArray(n) { ct.contactRadiusOf(it) }, orgKey = IntArray(n) { org?.get(it) ?: it },
+        bonesOn = bo != null, boneM = bones(ct.boneM), boneCx = bones(ct.boneCx), boneCy = bones(ct.boneCy),
+        boneI = bones(ct.boneI), minBoneArm2 = ct.minBoneArm2,
+        cap = ct.forceCapPerSubstep, omegaPair = ct.optionContactOmegaPair, compliance = ct.optionContactCompliance,
+        pressureOn = pr != null, pressure = if (pr != null) pr.copyOf(n) else FloatArray(0),
+        pressureN = if (pn != null) pn.copyOf(n) else IntArray(0),
+        fixedCount = fixed,
+    )
+}
+
+/** Итог решения касаний у Kotlin для сверки с картой (копии). */
+class ContactSolveSnapshot(val nx: FloatArray, val ny: FloatArray, val lam: FloatArray, val lamTot: FloatArray,
+                           val lamInit: FloatArray, val kind: ByteArray, val boneCx: FloatArray, val boneCy: FloatArray,
+                           val kills: IntArray, val pressure: FloatArray, val pressureN: IntArray)
+
+fun BodyState.contactSolveSnapshot(): ContactSolveSnapshot {
+    val ct = contacts!!
+    val m = ct.cN
+    val nb = rigidBones.size
+    fun bones(a: FloatArray) = FloatArray(nb) { if (it < a.size) a[it] else 0.0f }
+    return ContactSolveSnapshot(ct.cNx.copyOf(m), ct.cNy.copyOf(m), ct.cLam.copyOf(m), ct.cLamTot.copyOf(m),
+        ct.cLamInit.copyOf(m), ct.cFixed.copyOf(m), bones(ct.boneCx), bones(ct.boneCy),
+        ct.killList.copyOf(ct.killN).sortedArray(), ct.pressure?.copyOf(n) ?: FloatArray(0), ct.pressureN?.copyOf(n) ?: IntArray(0))
+}
 
 /** Ориентация контура отдельно — последняя часть стадии касаний (solveBoundaryOrientationStage). */
 fun BodyState.orientationReference() = solveBoundaryOrientationStage()

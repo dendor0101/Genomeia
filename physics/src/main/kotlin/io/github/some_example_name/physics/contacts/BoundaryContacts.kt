@@ -97,7 +97,7 @@ class BoundaryContacts(
     private var contactRadius = contactRadius
     private val optionContactOmegaH = config.CONTACT_OMEGA_H
     private val optionBpMargin = config.BP_MARGIN
-    private val optionCtSweepFlip = config.CT_SWEEP_FLIP
+    internal val optionCtSweepFlip = config.CT_SWEEP_FLIP
     private val optionCcdAlways = config.CCD_ALWAYS
     private val optionCcdGate = config.CCD_GATE
     private val optionPierceTear = config.PIERCE_TEAR
@@ -106,8 +106,8 @@ class BoundaryContacts(
     private val optionBpCheck = config.BP_CHECK
     private val optionXpbdWarmStart = config.XPBD_WARM_START
     private var optionAblegacy = config.abLegacy
-    private val optionContactCompliance = config.CONTACT_COMPLIANCE
-    private val optionContactOmegaPair = config.CONTACT_OMEGA_PAIR
+    internal val optionContactCompliance = config.CONTACT_COMPLIANCE
+    internal val optionContactOmegaPair = config.CONTACT_OMEGA_PAIR
     private val optionContactSeal = config.CONTACT_SEAL
     var abLegacy: Boolean
         get() = optionAblegacy
@@ -180,12 +180,12 @@ class BoundaryContacts(
     internal var cJ = IntArray(4096)
     internal var cNx = FloatArray(4096)
     internal var cNy = FloatArray(4096)
-    private var cVn = FloatArray(4096)
+    internal var cVn = FloatArray(4096)
     internal var cLam = FloatArray(4096)
     /** Накопленный множитель контакта. См. optionXpbdWarmStart. */
     internal var cLamTot = FloatArray(4096)
     /** Перенесённая часть множителя после потолка; ниже неё множитель не опускается. -1 — ещё не считана. */
-    private var cLamInit = FloatArray(4096)
+    internal var cLamInit = FloatArray(4096)
     internal var cN = 0
 
     private var toi = FloatArray(n)
@@ -237,7 +237,7 @@ class BoundaryContacts(
     private var damage = ContactDamageCandidates(n)
     val killN: Int get() = damage.count
     val killList: IntArray get() = damage.ids
-    private var startDeep = ContactDamageCandidates(n)
+    internal var startDeep = ContactDamageCandidates(n)
 
     /**
      * ПРОБИТАЯ МЕМБРАНА: рёбра контура, сквозь которые ПРОШЁЛ центр чужой клетки.
@@ -705,7 +705,7 @@ class BoundaryContacts(
     // поверхность включается через updateSurface до следующего прохода решателя.
 
     /** Расстояние упора каждого контакта этого подшага. */
-    private var cRR = FloatArray(4096)
+    internal var cRR = FloatArray(4096)
 
     private fun restStateOf(i: Int, j: Int): Int {
         val rp = rest
@@ -747,11 +747,11 @@ class BoundaryContacts(
     }
 
     // --- жёсткие кластеры: масса, центр, момент инерции на подшаг ---
-    private var boneOf: IntArray? = null
-    private var boneM = FloatArray(0)
-    private var boneCx = FloatArray(0)
-    private var boneCy = FloatArray(0)
-    private var boneI = FloatArray(0)
+    internal var boneOf: IntArray? = null
+    internal var boneM = FloatArray(0)
+    internal var boneCx = FloatArray(0)
+    internal var boneCy = FloatArray(0)
+    internal var boneI = FloatArray(0)
     private var boneIds: Array<IntArray> = emptyArray()
 
     // --- буфер DDA ---
@@ -2516,7 +2516,7 @@ class BoundaryContacts(
     }
 
     /** Есть ли у контакта клетка кости (по составу костей на момент записи контакта). */
-    private var cBone = BooleanArray(4096)
+    internal var cBone = BooleanArray(4096)
 
     /**
      * КАСАНИЕ С НЕПОДВИЖНЫМ — ЖЁСТКОЕ, С ДЕЛЕНИЕМ МАССЫ И В НЕСКОЛЬКО ПРОХОДОВ (17.11.2026).
@@ -2630,7 +2630,7 @@ class BoundaryContacts(
      * толкал; 3 — пара клеток одного организма; 4 — такая пара, которую касание в этом подшаге
      * толкало. Байт на контакт, читается подряд по номеру контакта.
      */
-    private var cFixed = ByteArray(4096)
+    internal var cFixed = ByteArray(4096)
     /** Номера упоров этого подшага — по возрастанию номера контакта, и сколько их (до отскока; он список сжимает). */
     private var fixedList = IntArray(256)
     private var fixedN = 0
@@ -2721,7 +2721,7 @@ class BoundaryContacts(
 
     private var rigidBatch = RigidContactBatch(SPIN_MIN_ARM * meanLink)
     /** Квадрат наименьшего радиуса инерции кости, у которого есть поворот (SPIN_MIN_ARM). */
-    private val minBoneArm2 = (SPIN_MIN_ARM * meanLink) * (SPIN_MIN_ARM * meanLink)
+    internal val minBoneArm2 = (SPIN_MIN_ARM * meanLink) * (SPIN_MIN_ARM * meanLink)
 
     /**
      * КОНТАКТ КАК СИЛА: пружина, демпфер и трение. Один канал вместо трёх.
@@ -3543,10 +3543,10 @@ class BoundaryContacts(
         /** Вид контакта, см. cFixed: обычный; упор в неподвижное; упор, который в этом подшаге толкал; пара своего организма. */
         internal const val KIND_SOFT: Byte = 0
         internal const val KIND_FIXED: Byte = 1
-        private const val KIND_PUSHED: Byte = 2
-        private const val KIND_OWN: Byte = 3
-        private const val KIND_OWN_PUSHED: Byte = 4
-        private const val FIXED_CONTACT_OMEGA = 8.0f
+        internal const val KIND_PUSHED: Byte = 2
+        internal const val KIND_OWN: Byte = 3
+        internal const val KIND_OWN_PUSHED: Byte = 4
+        internal const val FIXED_CONTACT_OMEGA = 8.0f
 
         /**
          * Сколько раз за подшаг решаются упоры. Замер 17.11.2026 (удары о рельеф и мышцы, 1998 сцен):

@@ -1249,6 +1249,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     /** Разбор: зовётся в конце каждого подшага с его номером. */
     var dbgSubstepHook: ((Int) -> Unit)? = null
 
+    /** Сверка решения касаний на карте (опыт с CUDA, CUDA_PORT.md): зовётся до и после solveContacts. Острова при ней выключены. */
+    var dbgContactHook: ContactSolveHook? = null
+
     /** Диагностика: выключить и изотропное сопротивление среды. */
     var dbgIsoDragOff = false
 

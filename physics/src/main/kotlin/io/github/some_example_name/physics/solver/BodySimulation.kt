@@ -188,40 +188,55 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
  * контура. Отдельной функцией — чтобы сверка решателя на карте (опыт с CUDA, CUDA_PORT.md) звала тот же код, а не копию.
  */
 internal fun BodyState.solveContactStage(step: Int, h: Float) {
+    val finalContacts = prepareContactStage(step) ?: return
+    dbgContactHook?.before(this)
+    finalContacts.solveContacts(px, py, vx, vy, invMass, h)
+    dbgContactHook?.after(this)
+    tick1(7)
+    finishContactStage(finalContacts)
+}
+
+/**
+ * Стадия касаний до решения: контур, кости у рамки, подготовка пар, сон, учёт импульса, массы костей. Касания, если стадия
+ * идёт, иначе null. Части solveContactStage — отдельно, чтобы сверка на карте останавливала Kotlin прямо перед решением.
+ */
+internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
     refreshSurface()
     val finalContacts = contacts
     if (wallHits.size != 0) resolveBoneBounds(finalPass = false)
-    if (finalContacts != null && contactsOn) {
-        tick0()
-        // Пары обновляются на чётных подшагах и сразу после любого изменения контура.
-        finalContacts.skipCandidatesNow = (step and 1) == 1 && structureVersion == contactsVersion
-        contactsVersion = structureVersion
-        // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
-        finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
+    if (finalContacts == null || !contactsOn) return null
+    tick0()
+    // Пары обновляются на чётных подшагах и сразу после любого изменения контура.
+    finalContacts.skipCandidatesNow = (step and 1) == 1 && structureVersion == contactsVersion
+    contactsVersion = structureVersion
+    // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
+    finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
+    finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
+    // УДАР БУДИТ СПЯЩЕГО ДО РЕШЕНИЯ КОНТАКТА. Спящий заморожен (обратная масса 0): решённый
+    // так контакт — удар о стену, налетевшая частица отскакивает, импульс не передан, а
+    // проснувшийся в следующем подшаге стоит (ClientInputsCheck: импульс цели 0 против
+    // удара без сна). Проснувшемуся — свои массы, контакты готовятся заново; редко — только
+    // в подшаге, где касание кого-то будит.
+    if (noteSleepContacts(finalContacts)) {
+        applyWakeRequests()
         finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
-        // УДАР БУДИТ СПЯЩЕГО ДО РЕШЕНИЯ КОНТАКТА. Спящий заморожен (обратная масса 0): решённый
-        // так контакт — удар о стену, налетевшая частица отскакивает, импульс не передан, а
-        // проснувшийся в следующем подшаге стоит (ClientInputsCheck: импульс цели 0 против
-        // удара без сна). Проснувшемуся — свои массы, контакты готовятся заново; редко — только
-        // в подшаге, где касание кого-то будит.
-        if (noteSleepContacts(finalContacts)) {
-            applyWakeRequests()
-            finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
-        }
-        tick1(6); tick0()
-        if (cancelSpinOn) noteContactsMomentum(finalContacts)
-        finalContacts.updateBones(px, py, invMass, if (bonesRigid) boneOf else null, rigidBones)
-        tick1(13); tick0()
-        finalContacts.solveContacts(px, py, vx, vy, invMass, h)
-        tick1(7)
-        contactsStale = false
-        if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
-        if (finalContacts.pierceN > 0) applyPierce(finalContacts)
-        refreshSurface()
-        tick0()
-        solveBoundaryOrientationStage()
-        tick1(14)
     }
+    tick1(6); tick0()
+    if (cancelSpinOn) noteContactsMomentum(finalContacts)
+    finalContacts.updateBones(px, py, invMass, if (bonesRigid) boneOf else null, rigidBones)
+    tick1(13); tick0()
+    return finalContacts
+}
+
+/** Стадия касаний после решения: гибель и пробой (события топологии), контур, ориентация. */
+internal fun BodyState.finishContactStage(finalContacts: BoundaryContacts) {
+    contactsStale = false
+    if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
+    if (finalContacts.pierceN > 0) applyPierce(finalContacts)
+    refreshSurface()
+    tick0()
+    solveBoundaryOrientationStage()
+    tick1(14)
 }
 
 /** Единственная последовательность стадий, общая для окна и проверок.
