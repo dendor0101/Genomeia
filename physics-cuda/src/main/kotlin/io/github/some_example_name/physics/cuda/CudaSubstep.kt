@@ -12,7 +12,9 @@ import java.nio.ByteOrder
  * ([writeWorld], после каждой заливки). Ядра берут всё оттуда, у запуска — только направление обхода и признаки.
  * - [stage] — одна стадия по всем блокам или по всем наборам швов (для сверки по стадиям);
  * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины;
- * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а).
+ * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а);
+ * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
+ * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага.
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -23,6 +25,16 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val velBeginKernel = cu.function(module, "velocity_begin")
     private val velEndKernel = cu.function(module, "velocity_end")
     private val viscKernel = cu.function(module, "viscosity_pass")
+    private val dragParticleKernel = cu.function(module, "drag_particle")
+    private val dragPairsKernel = cu.function(module, "drag_pairs")
+    private val dragFlowKernel = cu.function(module, "drag_flow")
+    private val dragBlocksKernel = cu.function(module, "drag_edges_blocks")
+    private val dragSeamsKernel = cu.function(module, "drag_edges_seams")
+    private val momFirstKernel = cu.function(module, "momentum_first")
+    private val momBeginKernel = cu.function(module, "momentum_begin")
+    private val momPairsKernel = cu.function(module, "momentum_pairs")
+    private val momGroupsKernel = cu.function(module, "momentum_groups")
+    private val momApplyKernel = cu.function(module, "momentum_apply")
     private val worldAddress: Long
     private val worldBytes: Long
     init { val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b }
@@ -43,6 +55,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dNearItems = 0L; private var dNearCount = 0L; private var dErr = 0L; private var dEventAt = 0L; private var dCapHits = 0L
     private var dVx = 0L; private var dBeforeX = 0L; private var dBeforeY = 0L
     private var dTargetX = 0L; private var dTargetY = 0L; private var dTargetL = 0L; private var dSpeedCaps = 0L; private var dPeak = 0L
+    private var dJitterX = 0L; private var dJitterY = 0L; private var dAnchorX = 0L; private var dAnchorY = 0L
+    private var dFlowVX = 0L; private var dFlowVY = 0L; private var dComAccX = 0L; private var dComAccY = 0L; private var dOrgDrift2 = 0L
+    private var dParent = 0L
 
     /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
@@ -96,6 +111,21 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dBeforeX = f(v.beforeX); dBeforeY = f(v.beforeY); dTargetX = d(v.targetX); dTargetY = d(v.targetY); dTargetL = d(v.targetL)
         dSpeedCaps = i(IntArray(1)); dPeak = i(IntArray(1))
         i(v.viscosity.bucketGroup); i(v.viscosity.groupStart); i(v.viscosity.items)
+        // сопротивление среды раз в тик; суммы импульса организмов (comAcc) — рабочие: до первого прохода на карте нули
+        val g = e.drag
+        val orgs = g.organismCount; val pairs = g.pairOrg.size
+        i(g.organismOf); dJitterX = f(g.tickJitterX); dJitterY = f(g.tickJitterY); dAnchorX = f(g.sleepAnchorX); dAnchorY = f(g.sleepAnchorY)
+        f(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
+        dComAccX = f(FloatArray(orgs)); dComAccY = f(FloatArray(orgs)); b(g.calmZero)
+        dOrgDrift2 = f(FloatArray(orgs))
+        i(g.pairOrg); i(g.pairFrom); i(g.pairTo); i(g.orgPairStart)
+        d(DoubleArray(pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs)); f(FloatArray(pairs))
+        i(g.edges.bucketGroup); i(g.edges.groupStart); i(g.edges.items); i(g.boundA); i(g.boundB)
+        // учёт импульса за тик: суммы групп по корню (как у TickMomentum) и частичные суммы пар — рабочие, нули
+        val mo = e.momentum
+        b(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
+        repeat(7) { d(DoubleArray(e.n)) } // масса, центр x и y, импульс x и y, момент, инерция
+        d(doubleArrayOf(mo.minArm2)); d(DoubleArray(6 * pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs))
         writeWorld(p)
     }
 
@@ -107,6 +137,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             e.cellScalesOn.i(), e.fibersOn.i(), e.areasOn.i(), e.bendOn.i(), e.rampOn.i(), e.bonesRigid.i(),
             e.tearingOn.i(), e.membranePassTear.i(), e.boundsOn.i(), e.cancelSpinOn.i(), e.maxlenEarly.i(),
             e.vel.gripOn.i(), e.vel.clampOn.i(), e.vel.mediumOn.i(), e.vel.gravityOn.i(),
+            e.drag.organismCount, e.drag.pairOrg.size, e.drag.dragOn.i(), e.drag.flowOn.i(), e.drag.calmOn.i(),
         )
         val floats = floatArrayOf(
             e.h, e.linkAlpha, e.fiberK, e.areaAlpha, e.areaAlphaInverted, e.areaMaxStep, SubstepExport.AREA_PULL_CAP,
@@ -117,6 +148,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             e.minX, e.maxX, e.minY, e.maxY,
             e.vel.invH, e.vel.maxV, e.vel.maxV2, e.vel.gravityDv, e.vel.keep, e.vel.dragHTick, e.vel.viscK,
             SubstepExport.GROUND_RESTITUTION_VALUE,
+            e.drag.invDt, e.drag.hTick, e.drag.kf, e.drag.kd, e.drag.flowMass, e.drag.normalDrag, e.drag.normalDragQ,
+            e.drag.tangentDrag,
         )
         val size = (8L * pointers.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
         check(size == worldBytes) { "DeviceWorld: на карте $worldBytes байт, а у хоста $size — поля разошлись с substep.cu" }
@@ -197,6 +230,93 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         cu.launch(kernel, (e.n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 1).int(arg).done())
     }
 
+    /** Начало тика (beginTickMotion): положения бодрствующих частиц — для средней скорости за тик. */
+    fun tickBegin() = perParticle(dragParticleKernel, DRAG_TICK_BEGIN)
+
+    /**
+     * Сопротивление среды последнего подшага (после вязкости), как removeTickJitter + applyNormalDrag + restoreTickJitter:
+     * пары «кусок × организм» (дрожь в сторону, удаление от места покоя, суммы импульса в double), организмы (суммы во
+     * float по порядку кусков, шаг запаса среды), блоки (плата частиц и рёбра контура), рёбра швов, дрожь обратно.
+     */
+    fun normalDrag() { for ((_, part) in normalDragParts) part() }
+
+    /** Запуски сопротивления среды по порядку — для замера по частям. */
+    val normalDragParts: List<Pair<String, () -> Unit>> = listOf(
+        "пары" to {
+            val pairs = e.drag.pairOrg.size
+            if (pairs > 0) MemoryStack.stackPush().use { stack -> cu.launch(dragPairsKernel, pairs, PAIR_BLOCK, 0, KernelArgs(stack, 0).done()) }
+        },
+        "организмы" to {
+            val orgs = e.drag.organismCount
+            if (orgs > 0) MemoryStack.stackPush().use { stack ->
+                cu.launch(dragFlowKernel, (orgs + ORG_THREADS - 1) / ORG_THREADS, ORG_THREADS, 0, KernelArgs(stack, 0).done())
+            }
+        },
+        "плата и рёбра блоков" to {
+            MemoryStack.stackPush().use { stack -> cu.launch(dragBlocksKernel, e.blockCount, threads, 0, KernelArgs(stack, 0).done()) }
+        },
+        "рёбра швов" to {
+            if (e.bucketCount > e.seam) MemoryStack.stackPush().use { stack ->
+                cu.launch(dragSeamsKernel, e.bucketCount - e.seam, threads, 0, KernelArgs(stack, 0).done())
+            }
+        },
+        "дрожь обратно" to { perParticle(dragParticleKernel, DRAG_RESTORE) },
+    )
+
+    /** Начало учёта импульса за тик (после tickBegin): корни групп организмов, группы и цели частиц. */
+    fun momentumBegin() {
+        if (!e.cancelSpinOn) return
+        perOrganism(momFirstKernel, null)
+        perParticle0(momBeginKernel)
+    }
+
+    /** Снятие импульса в конце тика (после velocityEnd последнего подшага) и потолок скорости. */
+    fun momentumCancel() { if (e.cancelSpinOn) for ((_, part) in momentumCancelParts) part() }
+
+    /** Запуски снятия импульса по порядку — для замера по частям. */
+    val momentumCancelParts: List<Pair<String, () -> Unit>> = listOf(
+        "суммы импульса" to { momPairs(0) },
+        "центры групп" to { perOrganism(momGroupsKernel, 0) },
+        "суммы инерции" to { momPairs(1) },
+        "вращение групп" to { perOrganism(momGroupsKernel, 1) },
+        "поправка и потолок" to { perParticle0(momApplyKernel) },
+    )
+
+    private fun momPairs(phase: Int) {
+        val pairs = e.drag.pairOrg.size
+        if (pairs > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(momPairsKernel, pairs, MOM_THREADS, 0, KernelArgs(stack, 1).int(phase).done())
+        }
+    }
+
+    /** Нить на организм; [arg] — единственный аргумент ядра или null, если аргументов нет. */
+    private fun perOrganism(kernel: Long, arg: Int?) {
+        val orgs = e.drag.organismCount
+        if (orgs == 0) return
+        MemoryStack.stackPush().use { stack ->
+            val args = if (arg == null) KernelArgs(stack, 0) else KernelArgs(stack, 1).int(arg)
+            cu.launch(kernel, (orgs + ORG_THREADS - 1) / ORG_THREADS, ORG_THREADS, 0, args.done())
+        }
+    }
+
+    private fun perParticle0(kernel: Long) = MemoryStack.stackPush().use { stack ->
+        cu.launch(kernel, (e.n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+    }
+
+    /** Корни групп учёта импульса на карте. */
+    fun readParent(out: IntArray) = cu.readInts(dParent, out, e.n)
+
+    /** Сопротивление среды на карте: по частице — дрожь тика и место покоя, по организму — удаление, запас, суммы. */
+    fun readDrag(jitterX: FloatArray, jitterY: FloatArray, anchorX: FloatArray, anchorY: FloatArray, drift2: FloatArray,
+                 flowVX: FloatArray, flowVY: FloatArray, comAccX: FloatArray, comAccY: FloatArray) {
+        cu.readFloats(dJitterX, jitterX, e.n); cu.readFloats(dJitterY, jitterY, e.n)
+        cu.readFloats(dAnchorX, anchorX, e.n); cu.readFloats(dAnchorY, anchorY, e.n)
+        val m = e.drag.organismCount
+        if (m == 0) return
+        cu.readFloats(dOrgDrift2, drift2, m); cu.readFloats(dFlowVX, flowVX, m); cu.readFloats(dFlowVY, flowVY, m)
+        cu.readFloats(dComAccX, comAccX, m); cu.readFloats(dComAccY, comAccY, m)
+    }
+
     fun readVelocities(vx: FloatArray, vy: FloatArray) { cu.readFloats(dVx, vx, e.n); cu.readFloats(dVy, vy, e.n) }
 
     /** Учёт импульса за тик на карте: снимок скоростей и накопленный внешний импульс. */
@@ -232,7 +352,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         return all to counts
     }
 
-    /** Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии. */
+    /**
+     * Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии,
+     * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — мёртвая клетка с массой (своя группа учёта импульса не перенесена).
+     */
     fun errors(): Int { val a = IntArray(1); cu.readInts(dErr, a); return a[0] }
     fun capHits(): Int { val a = IntArray(1); cu.readInts(dCapHits, a); return a[0] }
     fun eventAt(): IntArray { val a = IntArray(e.bucketCount); cu.readInts(dEventAt, a); return a }
@@ -263,5 +386,14 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     companion object {
         /** Нитей на блок у поштучных проходов (по частице на нить). */
         const val PARTICLE_THREADS = 256
+        /** Нитей у пары «кусок × организм» (блок CUDA на пару): готовят слагаемые её частиц, складывает одна. */
+        const val PAIR_BLOCK = 128
+        /** Нитей на блок у прохода по организмам: по варпу — организмов сотни, так они расходятся по многим SM. */
+        const val ORG_THREADS = 32
+        /** Нитей у пары в суммах учёта импульса (momentum_pairs): готовят слагаемые, цепочки сумм ведут нити первого варпа. */
+        const val MOM_THREADS = 192
+        // drag_particle — как DRAG_* в substep.cu.
+        const val DRAG_TICK_BEGIN = 0
+        const val DRAG_RESTORE = 1
     }
 }

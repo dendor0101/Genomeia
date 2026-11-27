@@ -55,10 +55,13 @@ class TickMomentum(internal val n: Int, minSpinArm: Float) : Cloneable {
     /** Дерево групп частиц и организмов — для отката острова (IslandRun.kt). */
     internal val parentArray: IntArray get() = parent
     internal val orgParentArray: IntArray get() = orgParent
+    /** Корни групп организмов этого тика (first) — для выгрузки на карту (SubstepExport.MomentumExport). */
+    internal val firstArray: IntArray get() = first
 
     override fun clone(): Any = super.clone()
 
-    private val minArm2 = minSpinArm.toDouble() * minSpinArm
+    // internal — его читает выгрузка для карты (SubstepExport.MomentumExport).
+    internal val minArm2 = minSpinArm.toDouble() * minSpinArm
     private val parent = IntArray(n)
     private val first = IntArray(n)
     /**

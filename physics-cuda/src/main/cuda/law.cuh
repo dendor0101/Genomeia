@@ -13,6 +13,8 @@
 #define ERR_BLOCK_TOO_BIG 1   // solver block larger than MAX_BLOCK particles: nothing done for it
 #define ERR_FIBER_POW 2       // fiber thickening other than 0, 0.5 and 1 (StrictMath.pow is not ported)
 #define ERR_EVENT 4           // a length limit violation would be a topology event (tear, crush): the block stopped
+#define ERR_PAIR_TOO_LONG 8   // a pair "chunk x organism" longer than PAIR_MAX (PASS_CHUNK): its sums are not made
+#define ERR_SINGLETON 16      // a dead cell with mass (a momentum group of its own with sums): not ported
 
 struct LawConst {
     float muscleMaxPull;   // MUSCLE_MAX_PULL

@@ -63,6 +63,10 @@ class SubstepExport(
     val minX: Float, val maxX: Float, val minY: Float, val maxY: Float,
     /** Скорости и среда подшага (кусок 2). */
     val vel: VelocityExport,
+    /** Сопротивление среды раз в тик (кусок 2б). */
+    val drag: DragExport,
+    /** Учёт импульса за тик (кусок 3). */
+    val momentum: MomentumExport,
 ) {
     companion object {
         // Константы закона — значения, которые видит решатель (const val сворачиваются компилятором).
@@ -110,6 +114,60 @@ class VelocityExport(
     val keep: Float, val dragHTick: Float,
     /** Вязкость за тик: VISCOSITY · hTick, не больше 0.5. */
     val viscK: Float,
+)
+
+/**
+ * СОПРОТИВЛЕНИЕ СРЕДЫ РАЗ В ТИК (кусок 2б этапа 2): что читают beginTickMotion (начало тика) и последний подшаг —
+ * removeTickJitter (средняя скорость за тик и удаление от места покоя), applyNormalDrag (запас среды организмов и рёбра
+ * контура), restoreTickJitter.
+ *
+ * СУММЫ ИМПУЛЬСА ОРГАНИЗМОВ для запаса среды Kotlin копит кусками (PassChunks, comSumsSerial): у куска своя частичная сумма
+ * организма в double — по частицам куска в порядке номеров, частичные складываются во float в порядке кусков. Карта
+ * повторяет это ПАРАМИ «кусок × организм»: пара — организм в одном куске, её отрезок [pairFrom, pairTo) — от первой до
+ * последней частицы организма в куске (внутри сверяется organismOf: после разрыва старый организм может накрывать частицы
+ * отделившегося). Пары одного организма лежат подряд, в порядке кусков: [orgPairStart[o], orgPairStart[o + 1]). Пару
+ * считает одна нить — сложение в прежнем порядке, цепочка не длиннее PASS_CHUNK; свои пары складывает нить организма.
+ * Пары собраны по всем бодрствующим частицам: та же нить снимает дрожь и меряет удаление от места покоя у каждой.
+ *
+ * РЁБРА КОНТУРА — по наборам (ConstraintBlocks.edges, порядок dense, как у edgesByBlocksSerial), шаги — уровни этого
+ * порядка, как у вязкости. Ребро пишет скорости двух своих частиц, у контура это цепочка.
+ */
+class DragExport(
+    /** applyNormalDrag работает (!dbgDragOff); запас среды включён (FLOW_ENTRAIN > 0 и FLOW_MASS > 0); счёт покоя ведётся. */
+    val dragOn: Boolean, val flowOn: Boolean, val calmOn: Boolean,
+    val organismCount: Int,
+    /** По частице: организм, дрожь тика (в начале тика — положение), место начала серии покоя. */
+    val organismOf: IntArray, val tickJitterX: FloatArray, val tickJitterY: FloatArray,
+    val sleepAnchorX: FloatArray, val sleepAnchorY: FloatArray,
+    /** По организму: масса, запас среды, «серия покоя ещё не началась» (calmTicks == 0). */
+    val organismMass: FloatArray, val flowVX: FloatArray, val flowVY: FloatArray, val calmZero: ByteArray,
+    val pairOrg: IntArray, val pairFrom: IntArray, val pairTo: IntArray, val orgPairStart: IntArray,
+    val edges: StageSteps, val boundA: IntArray, val boundB: IntArray,
+    /** 1/DT (removeJitterRange), hTick = h · SUBSTEPS, доли запаса за тик (kf — догон, kd — рассеяние), FLOW_MASS. */
+    val invDt: Float, val hTick: Float, val kf: Float, val kd: Float, val flowMass: Float,
+    /** Сопротивление среды мира (WorldEnvironment) и трение вдоль ребра. */
+    val normalDrag: Float, val normalDragQ: Float, val tangentDrag: Float,
+)
+
+/**
+ * УЧЁТ ИМПУЛЬСА ЗА ТИК (кусок 3 этапа 2): TickMomentum — начало тика (beginGroups, beginTargets: группы и цели импульса в
+ * double) и снятие в конце тика (momentumRange/mergeMomentum, centreRange, inertiaRange/mergeInertia, spinRange,
+ * applyRange), затем потолок скорости (clampSpeed).
+ *
+ * ГРУППЫ без касаний и липучек — организмы: живые бодрствующие частицы организма, корень — наименьшая из них (first);
+ * мёртвая клетка — группа сама по себе. Суммы групп Kotlin копит кусками (GroupSums куска), и пары «кусок × организм»
+ * запаса среды (DragExport) дают ровно их: пара складывает частицы своей группы (parent == корень) в порядке номеров.
+ * Касаний и липучек (слияний групп) на карте пока нет — сверка их выключает.
+ */
+class MomentumExport(
+    /** Мёртвые клетки (cellDead): в группу организма не входят. */
+    val outside: ByteArray,
+    /** Корни групп у учёта сейчас (TickMomentum.parent): с этого карта начинает, у спящих он не меняется. */
+    val parent: IntArray,
+    /** Корень группы организма в этом тике (TickMomentum.first; −1 — у организма нет живых бодрствующих частиц). */
+    val orgFirst: IntArray,
+    /** Порог вращения: квадрат наименьшего радиуса инерции группы, у которой есть вращение (TickMomentum.minArm2). */
+    val minArm2: Double,
 )
 
 /** Выгрузка обхода блоков на шаге [h] (см. SubstepExport). */
@@ -201,6 +259,58 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
         vel = exportVelocity(h, layout),
+        drag = exportDrag(h, layout),
+        momentum = MomentumExport(
+            outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.parentArray.copyOf(n),
+            orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
+        ),
+    )
+}
+
+private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport {
+    // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
+    val pc = passChunks()
+    val pairs = ArrayList<IntArray>() // (организм, от, до), в порядке кусков
+    for (k in 0 until pc.count) {
+        check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "кусок из нескольких частей (острова): выгрузка — только мира целиком" }
+        val p = pc.partStart[k]
+        val seen = LinkedHashMap<Int, IntArray>()
+        for (i in pc.partFrom[p] until pc.partTo[p]) {
+            val o = organismOf[i]
+            check(o in 0 until organismCount) { "бодрствующая частица $i без организма ($o)" }
+            seen.getOrPut(o) { intArrayOf(o, i, i + 1) }[2] = i + 1
+        }
+        pairs.addAll(seen.values)
+    }
+    val sorted = pairs.sortedBy { it[0] } // устойчиво: у организма — в порядке кусков
+    val orgPairStart = IntArray(organismCount + 1)
+    for (q in sorted) orgPairStart[q[0] + 1]++
+    for (o in 0 until organismCount) orgPairStart[o + 1] += orgPairStart[o]
+    val hTick = h * SUBSTEPS // как в solveSubsteps: applyNormalDrag(h * SUBSTEPS)
+    // Доли запаса — те же выражения, что в applyNormalDrag.
+    var kd = FLOW_DECAY * hTick
+    if (kd > 1.0f) kd = 1.0f
+    var kf = FLOW_ENTRAIN * hTick
+    val limit = 0.9f / (1.0f + FLOW_MASS)
+    if (kf > limit) kf = limit
+    val ba = boundA; val bb = boundB
+    val edges = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
+        .build { e, out -> out[0] = ba[e]; out[1] = bb[e]; 2 }
+    fun perParticle(a: FloatArray) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else 0.0f }
+    val calm = sleep.calmTicks
+    return DragExport(
+        dragOn = !dbgDragOff, flowOn = FLOW_ENTRAIN > 0.0f && FLOW_MASS > 0.0f, calmOn = calm.isNotEmpty(),
+        organismCount = organismCount,
+        organismOf = organismOf.copyOf(n), tickJitterX = perParticle(tickJitterX), tickJitterY = perParticle(tickJitterY),
+        sleepAnchorX = perParticle(sleepAnchorX), sleepAnchorY = perParticle(sleepAnchorY),
+        organismMass = organismMass.copyOf(organismCount), flowVX = flowVX.copyOf(organismCount),
+        flowVY = flowVY.copyOf(organismCount),
+        calmZero = ByteArray(organismCount) { if (calm.isNotEmpty() && calm[it] == 0) 1 else 0 },
+        pairOrg = IntArray(sorted.size) { sorted[it][0] }, pairFrom = IntArray(sorted.size) { sorted[it][1] },
+        pairTo = IntArray(sorted.size) { sorted[it][2] }, orgPairStart = orgPairStart,
+        edges = edges, boundA = boundA.copyOf(boundCount), boundB = boundB.copyOf(boundCount),
+        invDt = 1.0f / DT, hTick = hTick, kf = kf, kd = kd, flowMass = FLOW_MASS,
+        normalDrag = environment.normalDrag, normalDragQ = environment.normalDragQuadratic, tangentDrag = tangentDrag,
     )
 }
 
@@ -362,14 +472,45 @@ fun BodyState.velocityEndReference(h: Float, fast: Boolean, lastStep: Boolean) {
 /** Вязкость последнего подшага (раз в тик), как в solveSubsteps. */
 fun BodyState.viscosityReference(h: Float) = applyViscosity(h * SUBSTEPS)
 
+/** Начало тика: положения бодрствующих частиц для средней скорости за тик (beginTickMotion), как в solveTick. */
+fun BodyState.tickMotionReference() = beginTickMotion()
+
+/** Сопротивление среды последнего подшага, как в solveSubsteps: дрожь снята, applyNormalDrag(h · SUBSTEPS), дрожь возвращена. */
+fun BodyState.normalDragReference(h: Float) { removeTickJitter(); applyNormalDrag(h * SUBSTEPS); restoreTickJitter() }
+
+/** Состояние сопротивления среды для сверки с картой (копии): по частице и по организму. */
+class DragSnapshot(val tickJitterX: FloatArray, val tickJitterY: FloatArray, val sleepAnchorX: FloatArray,
+                   val sleepAnchorY: FloatArray, val orgSleepDrift2: FloatArray, val flowVX: FloatArray, val flowVY: FloatArray,
+                   val comAccX: FloatArray, val comAccY: FloatArray)
+
+fun BodyState.dragSnapshot(): DragSnapshot {
+    fun take(a: FloatArray, size: Int) = if (a.size >= size) a.copyOf(size) else FloatArray(size) { if (it < a.size) a[it] else 0.0f }
+    val m = organismCount
+    return DragSnapshot(take(tickJitterX, n), take(tickJitterY, n), take(sleepAnchorX, n), take(sleepAnchorY, n),
+        take(orgSleepDrift2, m), flowVX.copyOf(m), flowVY.copyOf(m), comAccX.copyOf(m), comAccY.copyOf(m))
+}
+
 /** Учёт импульса за тик для сверки с картой (копии). */
 class MomentumSnapshot(val beforeX: FloatArray, val beforeY: FloatArray, val targetX: DoubleArray, val targetY: DoubleArray,
-                       val targetL: DoubleArray, val blocked: BooleanArray)
+                       val targetL: DoubleArray, val blocked: BooleanArray, val parent: IntArray)
 
 fun BodyState.momentumSnapshot(): MomentumSnapshot {
     val tm = tickMomentum
     return MomentumSnapshot(tm.beforeX.copyOf(n), tm.beforeY.copyOf(n), tm.targetX.copyOf(n), tm.targetY.copyOf(n),
-        tm.targetL.copyOf(n), tm.blocked.copyOf(n))
+        tm.targetL.copyOf(n), tm.blocked.copyOf(n), tm.parentArray.copyOf(n))
+}
+
+/** Начало учёта импульса за тик, как в solveTick (после beginTickMotion). Липучек на карте нет — эталон требует их отсутствия. */
+fun BodyState.momentumBeginReference() {
+    if (!cancelSpinOn) return
+    check(jointActiveN == 0) { "в мире есть временные связи — их учёт импульса на карту не перенесён" }
+    prepareAwakeSpans(); momentumBegin()
+}
+
+/** Снятие импульса в конце тика и потолок скорости, как в solveSubsteps на последнем подшаге (после velocityPassAfter). */
+fun BodyState.momentumCancelReference() {
+    if (!cancelSpinOn) return
+    momentumCancel(); clampSpeed()
 }
 
 /** Список у порога набора [b] (ConstraintBlocks.nearItems) — для сверки с картой. */
