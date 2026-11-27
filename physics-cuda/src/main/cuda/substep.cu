@@ -155,11 +155,17 @@ struct ContactWorld {
     const int* nearA; const int* nearB; const int* nearRestSlot;
     const int* restStart; const int* restOther; const float* restDist; const unsigned char* restSpacing;
     int* cbFlag; float* cbRR; int* cbStart; int* cbCount;
+    // CCD (piece 5g): the contour cells in their order; per cell - the time of impact, the island tree, the mark "deep from
+    // the start"; the hit cells in contour order; per bone - its time of impact, its representative cell, the order of
+    // the hit bones; the island sums; the state (any impact, clamped cells, hit cells, hit bones)
+    const int* verts; float* toi; int* ccdParent; unsigned char* deep; int* hitList; float* boneT; int* boneRep;
+    int* boneHit; float* islM; float* islX; float* islY; int* ccdState;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
-    int nearN; int restOn; int orgOn; int rampOn;
+    int nearN; int restOn; int orgOn; int rampOn; int vertCount;
     // ---- floats
     float killDepth; float minBoneArm2; float cap; float omegaPair; float compliance; float h; float restitution;
+    float ccdCore; float ccdGate;
 };
 
 __constant__ ContactWorld C;
@@ -1342,12 +1348,193 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.cbCount;
+    out[1] = (long long)C.ccdState;
     out[2] = C.m;
-    out[3] = C.rampOn;
+    out[3] = C.vertCount;
     out[4] = __float_as_int(C.killDepth);
-    out[5] = __float_as_int(C.restitution);
+    out[5] = __float_as_int(C.ccdGate);
     out[6] = (long long)sizeof(ContactWorld);
+}
+
+// ---------------------------------------------------------------- contacts: CCD (piece 5g)
+//
+// BoundaryContacts.ccdClamp, before the build of the list. Every near pair in parallel (ccd_pairs): the mark "deep in the
+// other one from the start of the substep" (startDeep: the position pass kills such a cell) and the time of the first
+// impact along the relative path of the substep (from the start positions prevX, prevY); a pair with an impact unites its
+// cells into an island (lock-free, as momentum_note: the islands do not depend on the order) and lowers their times. When
+// there was an impact, the clamp (finishCcd) goes in one thread over the hit cells in contour order (ccd_list, ccd_finish):
+// the hit bones (each clamped whole at its first impact), every cell back to its time of impact, the momentum taken from
+// an island given back evenly per mass. Its float sums go in the order of Kotlin - the soft cells in contour order, then
+// the cells of the hit bones - and one thread keeps that order for free: impacts are rare (3 substeps of 3200 on 34
+// worms, 10.11) and touch a few cells.
+
+// A new CCD pass, one thread per contour cell and per bone: no impact, an island of its own, no mark, the bone not hit;
+// thread 0 zeroes the state.
+extern "C" __global__ void ccd_reset() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k == 0) { C.ccdState[0] = 0; C.ccdState[1] = 0; C.ccdState[2] = 0; C.ccdState[3] = 0; }
+    if (k < C.vertCount) {
+        const int v = C.verts[k];
+        C.toi[v] = 1.0f; C.ccdParent[v] = v; C.deep[v] = 0;
+    }
+    if (k < C.nb) C.boneRep[k] = -1;
+}
+
+// ccdPair for near pair p, the tests and the arithmetic of Kotlin in its order: the mark of a deep start, the skip of a
+// pair too far for its path, the core already reached (the solver's job), parting pairs, the earlier root of the
+// quadratic equation within the substep.
+extern "C" __global__ void ccd_pairs() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= C.nearN) return;
+    const int a = C.nearA[p], j = C.nearB[p];
+    const float qax = W.prevX[a], qay = W.prevY[a], qjx = W.prevX[j], qjy = W.prevY[j];
+    const float d0x = __fsub_rn(qax, qjx), d0y = __fsub_rn(qay, qjy);
+    const float dvx = __fsub_rn(__fsub_rn(W.px[a], qax), __fsub_rn(W.px[j], qjx));
+    const float dvy = __fsub_rn(__fsub_rn(W.py[a], qay), __fsub_rn(W.py[j], qjy));
+    const float ra = C.radius[a], rj = C.radius[j];
+    const float rc = __fmul_rn(C.ccdCore, __fadd_rn(ra, rj));
+    const float d02 = __fadd_rn(__fmul_rn(d0x, d0x), __fmul_rn(d0y, d0y));
+    if (C.killOn) {
+        const float depth = __fmul_rn(C.killDepth, jmax(ra, rj));
+        if (d02 < __fmul_rn(depth, depth) && __fadd_rn(W.invMass[a], W.invMass[j]) > 0.0f && !(C.immune[a] || C.immune[j])) {
+            C.deep[a] = 1; C.deep[j] = 1;
+        }
+    }
+    const float move2 = __fadd_rn(__fmul_rn(dvx, dvx), __fmul_rn(dvy, dvy));
+    const float gate = __fmul_rn(C.ccdGate, __fadd_rn(ra, rj));
+    if (move2 <= __fmul_rn(gate, gate)) {
+        if (d02 > __fmul_rn(4.0f, __fadd_rn(__fmul_rn(rc, rc), move2))) return;
+        const float reach = __fadd_rn(rc, __fsqrt_rn(move2));
+        if (d02 >= __fmul_rn(reach, reach)) return;
+    }
+    const float c = __fsub_rn(d02, __fmul_rn(rc, rc));
+    if (c <= 0.0f) return;
+    const float aa = __fadd_rn(__fmul_rn(dvx, dvx), __fmul_rn(dvy, dvy));
+    if (aa < 1e-18f) return;
+    const float bb = __fmul_rn(2.0f, __fadd_rn(__fmul_rn(d0x, dvx), __fmul_rn(d0y, dvy)));
+    if (bb >= 0.0f) return;
+    const float disc = __fsub_rn(__fmul_rn(bb, bb), __fmul_rn(__fmul_rn(4.0f, aa), c));
+    if (disc < 0.0f) return;
+    const float t = __fdiv_rn(__fsub_rn(-bb, __fsqrt_rn(disc)), __fmul_rn(2.0f, aa));
+    if (t < 0.0f || t >= 1.0f) return;
+    // A time in [0, 1) lowers the times of both cells: non-negative floats order as their bits. A NaN time (from a NaN
+    // path) lowers nothing, as "t < toi" in Kotlin, but the pair still makes an island and starts the clamp.
+    if (t < 1.0f) {
+        atomicMin(reinterpret_cast<int*>(C.toi) + a, __float_as_int(t));
+        atomicMin(reinterpret_cast<int*>(C.toi) + j, __float_as_int(t));
+    }
+    momUnite(C.ccdParent, a, j);
+    C.ccdState[0] = 1;
+}
+
+// The hit cells (time of impact below 1) in contour order into hitList, their number into ccdState[2]: one block of 1024
+// threads, as ct_scan.
+extern "C" __global__ void ccd_list() {
+    __shared__ int part[1024];
+    const int n = C.vertCount, t = threadIdx.x, T = blockDim.x;
+    const int per = (n + T - 1) / T;
+    const int from = min(t * per, n), to = min(from + per, n);
+    int s = 0;
+    for (int k = from; k < to; k++) s += C.toi[C.verts[k]] < 1.0f ? 1 : 0;
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int run = t > 0 ? part[t - 1] : 0;
+    for (int k = from; k < to; k++) { const int v = C.verts[k]; if (C.toi[v] < 1.0f) C.hitList[run++] = v; }
+    if (t == T - 1) C.ccdState[2] = part[T - 1];
+}
+
+__device__ __forceinline__ int ccdRoot(int v) {
+    while (C.ccdParent[v] != v) v = C.ccdParent[v];
+    return v;
+}
+
+// The cell back by [back] of its path of the substep, the move added to the sums of its island [r] (a cell without mass
+// moves, but adds nothing).
+__device__ __forceinline__ void ccdBack(int v, float back, int r) {
+    const float ex = __fmul_rn(__fsub_rn(W.px[v], W.prevX[v]), back);
+    const float ey = __fmul_rn(__fsub_rn(W.py[v], W.prevY[v]), back);
+    W.px[v] = __fsub_rn(W.px[v], ex); W.py[v] = __fsub_rn(W.py[v], ey);
+    const float w = W.invMass[v];
+    if (w <= 0.0f) return;
+    const float m = __fdiv_rn(1.0f, w);
+    C.islM[r] = __fadd_rn(C.islM[r], m);
+    C.islX[r] = __fadd_rn(C.islX[r], __fmul_rn(m, ex));
+    C.islY[r] = __fadd_rn(C.islY[r], __fmul_rn(m, ey));
+}
+
+// finishCcd with gatherCcdBones, one thread over the hit cells in contour order: the hit bones (in the order of their
+// first hit cell: its time the smallest of the bone, its cells in the island of that first cell), the island sums from
+// zero, the soft cells back to their times, the bones back whole to their times (all their cells, interior ones too), and,
+// when anything was clamped, the island momentum back evenly per mass. The clamped cells into ccdState[1], the hit bones
+// into ccdState[3].
+extern "C" __global__ void ccd_finish() {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    const int hits = C.ccdState[2];
+    int clamps = 0, bonesHit = 0;
+    if (C.bonesOn && C.nb > 0) {
+        for (int k = 0; k < hits; k++) {
+            const int v = C.hitList[k];
+            const int b = W.boneOf[v];
+            if (b < 0 || b >= C.nb) continue;
+            const float tt = C.toi[v];
+            if (C.boneRep[b] < 0) { C.boneRep[b] = v; C.boneT[b] = tt; C.boneHit[bonesHit++] = b; continue; }
+            if (tt < C.boneT[b]) C.boneT[b] = tt;
+            const int r1 = ccdRoot(v), r2 = ccdRoot(C.boneRep[b]);
+            if (r1 != r2) C.ccdParent[r1] = r2;
+        }
+    }
+    for (int k = 0; k < hits; k++) {
+        const int r = ccdRoot(C.hitList[k]);
+        C.islM[r] = 0.0f; C.islX[r] = 0.0f; C.islY[r] = 0.0f;
+    }
+    for (int k = 0; k < hits; k++) {
+        const int v = C.hitList[k];
+        if (bonesHit > 0 && W.boneOf[v] >= 0) continue;
+        ccdBack(v, __fsub_rn(1.0f, C.toi[v]), ccdRoot(v));
+        clamps++;
+    }
+    for (int k = 0; k < bonesHit; k++) {
+        const int b = C.boneHit[k];
+        const float cut = __fsub_rn(1.0f, C.boneT[b]);
+        const int r = ccdRoot(C.boneRep[b]);
+        for (int s = W.memberStart[b]; s < W.memberStart[b + 1]; s++) {
+            const int i = W.members[s];
+            if (W.boneOf[i] != b) continue;
+            ccdBack(i, cut, r);
+            clamps++;
+        }
+    }
+    if (clamps > 0) {
+        for (int k = 0; k < hits; k++) {
+            const int v = C.hitList[k];
+            if (W.invMass[v] <= 0.0f) continue;
+            if (bonesHit > 0 && W.boneOf[v] >= 0) continue;
+            const int r = ccdRoot(v);
+            const float mm = C.islM[r];
+            if (mm <= 0.0f) continue;
+            W.px[v] = __fadd_rn(W.px[v], __fdiv_rn(C.islX[r], mm));
+            W.py[v] = __fadd_rn(W.py[v], __fdiv_rn(C.islY[r], mm));
+        }
+        for (int k = 0; k < bonesHit; k++) {
+            const int b = C.boneHit[k];
+            const int r = ccdRoot(C.boneRep[b]);
+            const float mm = C.islM[r];
+            if (mm <= 0.0f) continue;
+            const float sx = __fdiv_rn(C.islX[r], mm), sy = __fdiv_rn(C.islY[r], mm);
+            for (int s = W.memberStart[b]; s < W.memberStart[b + 1]; s++) {
+                const int i = W.members[s];
+                if (W.boneOf[i] == b && W.invMass[i] > 0.0f) { W.px[i] = __fadd_rn(W.px[i], sx); W.py[i] = __fadd_rn(W.py[i], sy); }
+            }
+        }
+    }
+    C.ccdState[1] = clamps;
+    C.ccdState[3] = bonesHit;
 }
 
 // ---------------------------------------------------------------- contacts: the build of the list (piece 5f)

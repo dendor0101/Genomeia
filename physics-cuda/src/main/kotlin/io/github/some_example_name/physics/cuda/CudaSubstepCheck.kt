@@ -14,7 +14,9 @@ import io.github.some_example_name.physics.contactActivity
 import io.github.some_example_name.physics.contactStageReference
 import io.github.some_example_name.physics.contactSolveSnapshot
 import io.github.some_example_name.physics.contactStats
-import io.github.some_example_name.physics.exportContactBuild
+import io.github.some_example_name.physics.ContactPrepareExport
+import io.github.some_example_name.physics.ccdResult
+import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
 import io.github.some_example_name.physics.dragSnapshot
 import io.github.some_example_name.physics.drainIntegrateMarks
@@ -66,9 +68,12 @@ import kotlin.system.exitProcess
  * 7. fdlibm (StrictMath sin и cos на карте) и касания на сцене со столкновением (contactWorld): Kotlin идёт настоящими
  *    тиками, ловушка перед solveContacts решает те же касания на карте и сверяет итог; затем карта ведёт подшаг сама
  *    (ориентация, скорости с частицами касаний, отскок, на последнем подшаге вязкость и среда) до конца скоростей, где
- *    ловушка сверяет положения, скорости, учёт импульса и среду. До того в каждом подшаге карта сама собирает список касаний
- *    из ближних пар Kotlin (кусок 5е) и на нём отмечает касания в учёте импульса (5д); в конце тика — снятие импульса.
- *    7б. Сборка касаний на растущих телах: плавный старт новорождённых клеток.
+ *    ловушка сверяет положения, скорости, учёт импульса и среду. До того в каждом подшаге карта сама делает CCD из мира
+ *    Kotlin до CCD (кусок 5ж), собирает список касаний из ближних пар Kotlin (5е) и на нём отмечает касания в учёте
+ *    импульса (5д); в конце тика — снятие импульса.
+ *    7б. Подготовка касаний (CCD и сборка) на растущих телах: плавный старт новорождённых клеток.
+ *    7в. Подготовка касаний на быстром столкновении (-Dcuda.ccdSpeed, по умолчанию 10 связей за тик): обрезка CCD мягких
+ *    клеток и костей целиком.
  * 8. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
  *    воркерах, карта.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
@@ -79,7 +84,7 @@ import kotlin.system.exitProcess
  * -Dcuda.soft=1 — мягкость у каждой третьей клетки: мягкие ядра и мягкость во входе тика.
  * -Dcuda.contacts=1 — подшаги со стадией касаний (у карты из неё — ориентация); на мире сверки у Kotlin касания, и сверка
  *   остановится на первом (ждёт сцены с касаниями).
- * -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б), без большого мира; -Dcuda.contactSpeed=3 — сближение
+ * -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в), без большого мира; -Dcuda.contactSpeed=3 — сближение
  *   тел быстрее (гибель).
  * -Dcuda.contactScene=N — разбор сцены со столкновением: N тиков Kotlin, касания по видам.
  */
@@ -94,13 +99,13 @@ fun main(args: Array<String>) {
         ?: run { println("CUDA_SUBSTEP нет substep.ptx: сначала compileCudaKernels"); exitProcess(2) }
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
     System.getProperty("cuda.contactScene")?.toIntOrNull()?.let { contactSceneReport(pool, it); exitProcess(0) }
-    // -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б), без большого мира: быстрая сверка куска 5.
+    // -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в), без большого мира: быстрая сверка куска 5.
     if (System.getProperty("cuda.only") == "contacts") {
         val ok = CudaDriver.open().use { cu ->
             cu.usePrimaryContext(cu.device(0))
             CudaSubstep(cu, ptx).use { gpu ->
                 fdlibmCheck(gpu) && contactSolveCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
-                    growthBuildCheck(pool, gpu, DT / SUBSTEPS, GROW_BUILD_TICKS)
+                    growthBuildCheck(pool, gpu, DT / SUBSTEPS, GROW_BUILD_TICKS) && ccdCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS)
             }
         }
         println("CUDA_SUBSTEP ИТОГ: " + if (ok) "всё побитово" else "РАСХОЖДЕНИЯ")
@@ -163,6 +168,7 @@ fun main(args: Array<String>) {
             if (allOk && !fdlibmCheck(gpu)) allOk = false
             if (allOk && !contactSolveCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
             if (allOk && !growthBuildCheck(pool, gpu, h, GROW_BUILD_TICKS)) allOk = false
+            if (allOk && !ccdCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
             // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
             st.contactsOn = false
             times(st, gpu, h, pool)
@@ -573,14 +579,16 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     // со слитыми группами и с залитым заново миром (подшаг перед снятием карта не вела).
     var notes = 0; var notesMerged = 0; var cancels = 0; var cancelsMerged = 0; var cancelsFresh = 0
     var notePending = false; var cancelPending = false
-    val build = BuildCheck()
+    val build = PrepareCheck()
     st.dbgContactHook = object : ContactSolveHook {
-        // Карта получает мир до отметки касаний: собирает список касаний из ближних пар Kotlin (сверка — сразу: у Kotlin
-        // подготовка уже прошла) и на нём отмечает касания в учёте импульса (сверка — в before, после отметки у Kotlin).
+        // Карта получает мир до CCD и делает CCD сама (кусок 5ж); после подготовки у Kotlin — сверка CCD, сборка списка из
+        // положений карты и его сверка (5е), отметка касаний в учёте импульса на этом списке (сверка — в before, 5д).
+        override fun beforeCcd(state: BodyState, step: Int) { if (failed == null) build.beforeCcd(state, gpu, h) }
+
         override fun beforeNote(state: BodyState, step: Int) {
             notePending = false
             if (failed != null) return
-            val m = build.run(state, gpu, h, "сборка касаний, подшаг ${checked + 1}") ?: run { failed = "сборка касаний"; return }
+            val m = build.afterPrepare(state, gpu, "подготовка касаний, подшаг ${checked + 1}") ?: run { failed = "подготовка касаний"; return }
             if (m <= 0 || !state.cancelSpinOn) return
             gpu.momentumNote()
             notePending = true
@@ -822,8 +830,13 @@ private fun sameRoots(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
     return true
 }
 
-/** Сверка сборки касаний на карте (кусок 5е) и счёт того, что она покрыла. */
-private class BuildCheck {
+/**
+ * Сверка подготовки касаний на карте — CCD (кусок 5ж) и сборки списка (кусок 5е) — и счёт того, что она покрыла. В
+ * ловушке beforeCcd ([beforeCcd]) карта получает мир Kotlin до CCD и делает CCD сама; в beforeNote ([afterPrepare]) —
+ * сверка CCD с Kotlin (положения всех частиц, метки «глубоко с начала подшага», число обрезок), затем сборка списка на
+ * карте из её же положений и сверка списка.
+ */
+private class PrepareCheck {
     var builds = 0; var nearPairs = 0L; var built = 0L
     /**
      * Ближних пар ближе суммы радиусов, у которых упор урезан (расстояние покоя бывших соседей или плавный старт): касаются
@@ -834,17 +847,40 @@ private class BuildCheck {
     var restSteps = 0; var rampSteps = 0
     val kinds = IntArray(5)
     val cut: Int get() = cutTouching + cutExcluded
+    /** CCD: подшагов с ударом, обрезанных клеток, задетых клеток и костей, меток «глубоко с начала подшага». */
+    var ccdSteps = 0; var clamped = 0L; var hitCells = 0L; var hitBones = 0; var deepMarks = 0L
+    private var pending: ContactPrepareExport? = null
+    private var ccdState = IntArray(3)
+
+    /** Ловушка beforeCcd: мир и подготовка Kotlin до CCD — на карту, CCD на карте. Без ближних пар — ничего. */
+    fun beforeCcd(state: BodyState, gpu: CudaSubstep, h: Float) {
+        pending = null
+        val bx = state.exportContactPrepare()
+        if (bx.nearN == 0) return
+        gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
+        gpu.contactUpload(state.exportContacts(), bx)
+        ccdState = gpu.contactCcd()
+        pending = bx
+    }
 
     /**
-     * Мир и касания Kotlin после подготовки пар — на карту, сборка списка на карте из ближних пар Kotlin, сверка со списком
-     * Kotlin. Число касаний карты; −1 — ближних пар нет (сборки не было); null — расхождение.
+     * Ловушка beforeNote (подготовка у Kotlin прошла): сверка CCD, сборка на карте, сверка списка. Число касаний карты;
+     * −1 — подготовки на карте не было (нет ближних пар); null — расхождение.
      */
-    fun run(state: BodyState, gpu: CudaSubstep, h: Float, name: String): Int? {
+    fun afterPrepare(state: BodyState, gpu: CudaSubstep, name: String): Int? {
+        val bx = pending ?: return -1
+        pending = null
+        if (!noErrors(gpu, "$name, CCD", state, deadLinks(state)) || !samePositions(state, gpu, "$name, CCD")) return null
+        val (deep, clamps) = state.ccdResult()
+        val gDeep = gpu.ccdDeep()
+        val gSet = (0 until state.n).filter { gDeep[it].toInt() != 0 }.toSet()
+        if (gSet != deep.toSet()) {
+            println("CUDA_SUBSTEP $name: глубоких с начала подшага на карте ${gSet.sorted()}, у Kotlin ${deep.sorted()}"); return null
+        }
+        if (ccdState[0] != clamps) { println("CUDA_SUBSTEP $name: обрезок CCD на карте ${ccdState[0]}, у Kotlin $clamps"); return null }
+        if (clamps > 0) ccdSteps++
+        clamped += clamps; hitCells += ccdState[1]; hitBones += ccdState[2]; deepMarks += deep.size
         val x = state.exportContacts()
-        val bx = state.exportContactBuild()
-        if (bx.nearN == 0) return -1
-        gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
-        gpu.contactUpload(x, bx)
         val m = gpu.contactBuild()
         if (!noErrors(gpu, name, state, deadLinks(state)) || !sameBuild(gpu.contactList(), x, name)) return null
         builds++; nearPairs += bx.nearN; built += m
@@ -858,11 +894,16 @@ private class BuildCheck {
         return m
     }
 
-    fun report(scene: String) = println("CUDA_SUBSTEP сборка касаний ($scene): подшагов $builds, ближних пар $nearPairs, " +
-        "касаний $built (обычных ${kinds[0]}, своего организма ${kinds[3]}, упоров ${kinds[1]}); упор урезан у $cut пар ближе " +
-        "суммы радиусов (касаются $cutTouching, исключены $cutExcluded), расстояние покоя бывших соседей в силе в $restSteps " +
-        "подшагах, плавный старт — в $rampSteps — побитово: длина списка, концы, нормали, расстояния, виды, кости, скорости " +
-        "сближения, множители")
+    fun report(scene: String) {
+        println("CUDA_SUBSTEP CCD ($scene): подшагов $builds, из них с обрезкой $ccdSteps — обрезано клеток $clamped (задетых " +
+            "$hitCells, костей целиком $hitBones), глубоких с начала подшага $deepMarks — побитово: положения всех частиц, " +
+            "глубокие с начала подшага, число обрезок")
+        println("CUDA_SUBSTEP сборка касаний ($scene): подшагов $builds, ближних пар $nearPairs, касаний $built (обычных " +
+            "${kinds[0]}, своего организма ${kinds[3]}, упоров ${kinds[1]}); упор урезан у $cut пар ближе суммы радиусов " +
+            "(касаются $cutTouching, исключены $cutExcluded), расстояние покоя бывших соседей в силе в $restSteps подшагах, " +
+            "плавный старт — в $rampSteps — побитово: длина списка, концы, нормали, расстояния, виды, кости, скорости сближения, " +
+            "множители")
+    }
 }
 
 /**
@@ -872,21 +913,7 @@ private class BuildCheck {
  */
 private fun growthBuildCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int): Boolean {
     val (world, _) = growthWorld(pool) ?: return false
-    val st = world.world.state
-    val build = BuildCheck()
-    var failed = false
-    st.dbgContactHook = object : ContactSolveHook {
-        override fun beforeNote(state: BodyState, step: Int) {
-            if (!failed && build.run(state, gpu, h, "сборка касаний роста, подшаг ${build.builds + 1}") == null) failed = true
-        }
-        override fun before(state: BodyState, step: Int) {}
-        override fun after(state: BodyState, step: Int) {}
-        override fun afterVelocities(state: BodyState, step: Int) {}
-        override fun afterCancel(state: BodyState, step: Int) {}
-    }
-    repeat(ticks) { world.step() }
-    st.dbgContactHook = null
-    if (failed) return false
+    val build = prepareOnly(world, gpu, h, ticks, "подготовка касаний роста") ?: return false
     // Без расстояния покоя (разрывов в росте нет) упор урезает только плавный старт.
     if (build.rampSteps == 0 || build.cut == 0 || build.restSteps != 0) {
         println("CUDA_SUBSTEP сборка касаний роста: плавный старт не проверен — подшагов с ним ${build.rampSteps}, урезанных " +
@@ -895,6 +922,48 @@ private fun growthBuildCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, 
     }
     build.report("растущие тела, $ticks тиков")
     return true
+}
+
+/**
+ * Часть 7в: CCD на быстром столкновении (кусок 5ж) — сцена части 7, тела пары сближаются на [speed] связи за тик
+ * (-Dcuda.ccdSpeed): удары внутри подшага, обрезка мягких клеток и костей целиком. Только подготовка касаний, как в 7б.
+ */
+private fun ccdCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int): Boolean {
+    val speed = System.getProperty("cuda.ccdSpeed")?.toDoubleOrNull() ?: CCD_SPEED
+    val (world, _) = contactWorld(pool, speed = speed)
+    val build = prepareOnly(world, gpu, h, ticks, "подготовка касаний, быстрое столкновение") ?: return false
+    if (build.ccdSteps == 0 || build.hitBones == 0) {
+        println("CUDA_SUBSTEP CCD: обрезка не проверена — подшагов с обрезкой ${build.ccdSteps}, костей целиком ${build.hitBones}")
+        return false
+    }
+    build.report("быстрое столкновение, сближение $speed связи за тик")
+    return true
+}
+
+/** Сближение тел в сцене CCD (часть 7в), связей за тик. */
+private const val CCD_SPEED = 10.0
+
+/**
+ * Только подготовка касаний на карте (CCD и сборка списка — [PrepareCheck]) в каждом подшаге [ticks] тиков мира [world]:
+ * дальше Kotlin идёт один. Счёт покрытия или null при расхождении.
+ */
+private fun prepareOnly(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, name: String): PrepareCheck? {
+    val st = world.world.state
+    val build = PrepareCheck()
+    var failed = false
+    st.dbgContactHook = object : ContactSolveHook {
+        override fun beforeCcd(state: BodyState, step: Int) { if (!failed) build.beforeCcd(state, gpu, h) }
+        override fun beforeNote(state: BodyState, step: Int) {
+            if (!failed && build.afterPrepare(state, gpu, "$name, подшаг ${build.builds + 1}") == null) failed = true
+        }
+        override fun before(state: BodyState, step: Int) {}
+        override fun after(state: BodyState, step: Int) {}
+        override fun afterVelocities(state: BodyState, step: Int) {}
+        override fun afterCancel(state: BodyState, step: Int) {}
+    }
+    repeat(ticks) { world.step() }
+    st.dbgContactHook = null
+    return if (failed) null else build
 }
 
 /**

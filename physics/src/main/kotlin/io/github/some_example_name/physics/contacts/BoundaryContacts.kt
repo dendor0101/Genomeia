@@ -43,7 +43,7 @@ import kotlin.math.sqrt
 class BoundaryContacts(
     n: Int,
     /** Индексы граничных клеток. Только они участвуют в контактах. */
-    private var verts: IntArray,
+    internal var verts: IntArray,
     /** Смежность в формате CSR: adjStart[i]..adjStart[i+1] — соседи клетки i. */
     private var adjStart: IntArray,
     private var adj: IntArray,
@@ -51,7 +51,7 @@ class BoundaryContacts(
     /** Сторона ячейки сетки. Должна быть не меньше наибольшего диаметра контакта. */
     private var cellSize: Float,
     private val contactScale: Float,
-    private val ccdCore: Float,
+    internal val ccdCore: Float,
     /**
      * Доля скорости сближения, возвращаемая отскоком. См. solveRestitution.
      */
@@ -99,7 +99,7 @@ class BoundaryContacts(
     private val optionBpMargin = config.BP_MARGIN
     internal val optionCtSweepFlip = config.CT_SWEEP_FLIP
     private val optionCcdAlways = config.CCD_ALWAYS
-    private val optionCcdGate = config.CCD_GATE
+    internal val optionCcdGate = config.CCD_GATE
     private val optionPierceTear = config.PIERCE_TEAR
     private val optionPierceDepth = config.PIERCE_DEPTH
     private val optionRestFull = config.REST_FULL
@@ -691,7 +691,7 @@ class BoundaryContacts(
     internal var restSpacingN = 0
     /** Клетка в контактах на этой топологии. */
     private var onBound = BooleanArray(n)
-    private var vertCount = verts.size
+    internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
     private var adjEnd = IntArray(n) { adjStart[it + 1] }
     private var bndEnd = IntArray(n)
@@ -1966,6 +1966,12 @@ class BoundaryContacts(
     /** Этот подшаг не обновляет список пар (ставит хозяин тела). */
     var skipCandidatesNow = false
 
+    /**
+     * Сверка на карте (опыт с CUDA, CUDA_PORT.md): точка подготовки после списка пар, до CCD. Ставит только сверка
+     * (BodyState.prepareContactStage при ловушке dbgContactHook); без неё — одна проверка на подшаг.
+     */
+    internal var dbgBeforeCcd: (() -> Unit)? = null
+
     /** Текущее направление обхода контактов. См. optionCtSweepFlip. */
     internal var ctBackwards = false
 
@@ -2336,6 +2342,7 @@ class BoundaryContacts(
                 }
             }
         }
+        dbgBeforeCcd?.invoke()
         if (fusedPrepareAllowed(continuing)) { prepareFused(px, py, qx, qy, vx, vy, invMass); return }
         ccdClamp(px, py, qx, qy, invMass)
         // Обновление контактов не должно повторять разрушение контура. Для

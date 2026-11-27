@@ -661,11 +661,13 @@ fun BodyState.structureStamp(): Int = structureVersion
 fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
 
 /**
- * Ловушка сверки касаний на карте (BodyState.dbgContactHook), точки подшага [step]: перед отметкой касаний в учёте
- * импульса (после подготовки пар), до и после solveContacts, в конце скоростей (после velocityPassAfter /
- * finishVelocityTouched, до снятия импульса) и после снятия импульса с потолком скорости (последний подшаг тика).
+ * Ловушка сверки касаний на карте (BodyState.dbgContactHook), точки подшага [step]: в подготовке касаний после списка пар
+ * и до CCD, перед отметкой касаний в учёте импульса (подготовка прошла), до и после solveContacts, в конце скоростей
+ * (после velocityPassAfter / finishVelocityTouched, до снятия импульса) и после снятия импульса с потолком скорости
+ * (последний подшаг тика).
  */
 interface ContactSolveHook {
+    fun beforeCcd(state: BodyState, step: Int)
     fun beforeNote(state: BodyState, step: Int)
     fun before(state: BodyState, step: Int)
     fun after(state: BodyState, step: Int)
@@ -675,6 +677,15 @@ interface ContactSolveHook {
 
 /** Корни групп учёта импульса, какими их сделает конец тика (TickMomentum.groupRoots) — для сверки посреди тика. */
 fun BodyState.momentumGroupRoots(): IntArray = tickMomentum.groupRoots()
+
+/**
+ * Итог CCD подшага у Kotlin (после подготовки касаний): клетки, глубокие уже с начала подшага (startDeep — множество, в
+ * порядке первой встречи), и число обрезанных клеток (lastToiClamps).
+ */
+fun BodyState.ccdResult(): Pair<IntArray, Int> {
+    val ct = contacts ?: error("нет касаний")
+    return ct.startDeep.ids.copyOf(ct.startDeep.count) to ct.lastToiClamps
+}
 
 /**
  * КАСАНИЯ ПОДШАГА ДЛЯ РЕШЕНИЯ НА КАРТЕ (кусок 5в): список после подготовки (prepareContactStage — пары, CCD, сборка, массы
@@ -739,12 +750,17 @@ fun BodyState.exportContacts(): ContactExport {
 }
 
 /**
- * СБОРКА КАСАНИЙ ПОДШАГА НА КАРТЕ (кусок 5е): buildContacts — ближние пары широкой фазы (после CCD и пробоя: тот же
- * список, что идёт в сборку) и что читает сборка сверх мира и касаний (ContactExport): записи покоя — бывшие соседи
- * упираются на расстоянии покоя (CONTACT_REST_SPACING), признаки организмов и плавного старта (сам contactRamp — в мире
- * карты). Перенос множителей (CT_WARM=1) не перенесён: выгрузка его не берёт.
+ * ПОДГОТОВКА КАСАНИЙ ПОДШАГА НА КАРТЕ: CCD (кусок 5ж) и сборка списка (кусок 5е) — ближние пары широкой фазы и что
+ * читают CCD и сборка сверх мира и касаний (ContactExport). CCD: вершины контура в их порядке (по нему копятся суммы
+ * островов обрезки), ядро и порог CCD. Сборка: записи покоя — бывшие соседи упираются на расстоянии покоя
+ * (CONTACT_REST_SPACING), признаки организмов и плавного старта (сам contactRamp — в мире карты). Перенос множителей
+ * (CT_WARM=1) не перенесён: выгрузка его не берёт.
  */
-class ContactBuildExport(
+class ContactPrepareExport(
+    /** Вершины контура (BoundaryContacts.verts) — в контактах только они. */
+    val verts: IntArray,
+    /** Ядро CCD (доля суммы радиусов, ccdCore) и порог пути, после которого пара проверяется всегда (CCD_GATE). */
+    val ccdCore: Float, val ccdGate: Float,
     val nearA: IntArray, val nearB: IntArray,
     /** Запись покоя пары (BoundaryContacts.nearRestSlot): −2 — ещё не искали (карта ищет сама), −1 — записи нет. */
     val nearRestSlot: IntArray,
@@ -762,8 +778,11 @@ class ContactBuildExport(
     val nearN: Int get() = nearA.size
 }
 
-/** Входы сборки касаний для карты: звать после подготовки пар (ContactSolveHook.beforeNote) — список ближних тот же. */
-fun BodyState.exportContactBuild(): ContactBuildExport {
+/**
+ * Входы CCD и сборки касаний для карты: звать после списка пар (ContactSolveHook.beforeCcd или позже — список ближних
+ * до конца подготовки тот же).
+ */
+fun BodyState.exportContactPrepare(): ContactPrepareExport {
     val ct = contacts ?: error("нет касаний")
     check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
     check(!ct.optionXpbdWarmStart) { "перенос множителей касаний (CT_WARM=1) на карту не перенесён" }
@@ -772,7 +791,8 @@ fun BodyState.exportContactBuild(): ContactBuildExport {
     // Записи покоя заводятся на клетки при сборке контура: у клетки без них пустой отрезок.
     val start = IntArray(n + 1) { rp.start[minOf(it, rp.start.size - 1)] }
     val state = ct.restState
-    return ContactBuildExport(
+    return ContactPrepareExport(
+        verts = ct.verts.copyOf(ct.vertCount), ccdCore = ct.ccdCore, ccdGate = ct.optionCcdGate,
         nearA = ct.nearA.copyOf(nn), nearB = ct.nearB.copyOf(nn), nearRestSlot = ct.nearRestSlot.copyOf(nn),
         restStart = start, restOther = rp.other.copyOf(), restDist = rp.dist.copyOf(),
         restSpacing = ByteArray(state.size) { if (state[it].toInt() == BoundaryContacts.REST_SPACING) 1 else 0 },

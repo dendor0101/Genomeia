@@ -1,6 +1,6 @@
 package io.github.some_example_name.physics.cuda
 
-import io.github.some_example_name.physics.ContactBuildExport
+import io.github.some_example_name.physics.ContactPrepareExport
 import io.github.some_example_name.physics.ContactExport
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
@@ -20,7 +20,8 @@ import java.nio.ByteOrder
  * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
  * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага;
  *   [momentumNote] — касания подшага в нём (кусок 5д): слияние групп и удержание;
- * - [contactUpload], [contactBuild], [contactSolve] — касания подшага: заливка, сборка списка (кусок 5е), позиционный проход.
+ * - [contactUpload], [contactCcd], [contactBuild], [contactSolve] — касания подшага: заливка, CCD (кусок 5ж), сборка
+ *   списка (5е), позиционный проход.
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -57,6 +58,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val ctCapKernel = cu.function(module, "ct_cap")
     private val ctApplyKernel = cu.function(module, "ct_apply")
     private val ctRigidKernel = cu.function(module, "ct_rigid")
+    private val ccdResetKernel = cu.function(module, "ccd_reset")
+    private val ccdPairsKernel = cu.function(module, "ccd_pairs")
+    private val ccdListKernel = cu.function(module, "ccd_list")
+    private val ccdFinishKernel = cu.function(module, "ccd_finish")
     private val cbFlagsKernel = cu.function(module, "cb_flags")
     private val cbScanKernel = cu.function(module, "cb_scan")
     private val cbWriteKernel = cu.function(module, "cb_write")
@@ -279,11 +284,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * Список касаний подшага (после подготовки у Kotlin) и всё, что читает позиционный проход: заливается рядом с миром
      * (мир — [upload]). Направление обхода — уже переключённое, как в начале solveContacts.
      *
-     * Со сборкой ([build], кусок 5е) список Kotlin не заливается: место под касания — по числу ближних пар (касаний не
-     * больше), сам список и его длину даёт [contactBuild]. Остальное из [x] (по частице, по кости, глубокие с начала подшага)
-     * — как без сборки.
+     * С подготовкой ([build]: CCD — кусок 5ж, сборка — 5е) список Kotlin не заливается: место под касания — по числу
+     * ближних пар (касаний не больше), CCD делает [contactCcd], сам список и его длину даёт [contactBuild]. Остальное из [x]
+     * (по частице, по кости, глубокие с начала подшага для позиционного прохода) — как без подготовки.
      */
-    fun contactUpload(x: ContactExport, build: ContactBuildExport? = null) {
+    fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null) {
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
         ce = x; cb = build
@@ -328,14 +333,51 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(build?.restStart ?: IntArray(0)); i(build?.restOther ?: IntArray(0)); f(build?.restDist ?: FloatArray(0))
         b(build?.restSpacing ?: ByteArray(0))
         dCbFlag = i(IntArray(near)); dCbRR = f(FloatArray(near)); i(IntArray(near)); dCbCount = i(IntArray(1))
+        // CCD (кусок 5ж): вершины контура; по клетке — время удара, дерево островов, метка; задетые клетки; по кости — время,
+        // представитель, порядок задетых; суммы островов; состояние
+        val verts = build?.verts ?: IntArray(0)
+        i(verts); f(FloatArray(n)); i(IntArray(n)); dCcdDeep = b(ByteArray(n)); i(IntArray(maxOf(1, verts.size)))
+        f(FloatArray(nb)); i(IntArray(nb)); i(IntArray(nb)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n))
+        dCcdState = i(IntArray(4))
         ctPointers = p
         ctInts = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb,
-            near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i())
-        ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution)
+            near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i(), verts.size)
+        ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution,
+            build?.ccdCore ?: 0.0f, build?.ccdGate ?: 0.0f)
         writeContactWorld()
     }
 
-    private var cb: ContactBuildExport? = null
+    private var dCcdDeep = 0L; private var dCcdState = 0L
+
+    /**
+     * CCD подшага на карте (ccdClamp, кусок 5ж; касания залиты [contactUpload] с подготовкой, до сборки [contactBuild]):
+     * по ближней паре — метка «глубоко с начала подшага», время удара и остров; при ударе — обрезка одной нитью по
+     * задетым клеткам в порядке контура. Признак удара читается с карты (без удара обрезки нет). Возвращает состояние:
+     * обрезанных клеток, задетых клеток, задетых костей.
+     */
+    fun contactCcd(): IntArray {
+        val b = cb ?: error("касания залиты без подготовки")
+        val state = IntArray(4)
+        val cells = maxOf(b.verts.size, ctNb)
+        if (cells > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(ccdResetKernel, (cells + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+        if (b.nearN > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(ccdPairsKernel, (b.nearN + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+        cu.readInts(dCcdState, state)
+        if (state[0] != 0) {
+            MemoryStack.stackPush().use { stack -> cu.launch(ccdListKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+            MemoryStack.stackPush().use { stack -> cu.launch(ccdFinishKernel, 1, 1, 0, KernelArgs(stack, 0).done()) }
+            cu.readInts(dCcdState, state)
+        }
+        return intArrayOf(state[1], state[2], state[3])
+    }
+
+    /** Метки «глубоко с начала подшага» после [contactCcd], по частице. */
+    fun ccdDeep(): ByteArray = readBytes(dCcdDeep, e.n)
+
+    private var cb: ContactPrepareExport? = null
     private var ctPointers: List<Long> = emptyList()
     private var ctInts = IntArray(0)
     private var ctFloats = FloatArray(0)
