@@ -53,6 +53,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val ctCapKernel = cu.function(module, "ct_cap")
     private val ctApplyKernel = cu.function(module, "ct_apply")
     private val ctRigidKernel = cu.function(module, "ct_rigid")
+    private val rsTouchedKernel = cu.function(module, "rs_touched")
+    private val rsTouchedBonesKernel = cu.function(module, "rs_touched_bones")
+    private val rsSolveKernel = cu.function(module, "rs_solve")
     private val fdlibmProbeKernel = cu.function(module, "fdlibm_probe")
     private val contactProbeKernel = cu.function(module, "contact_probe")
     private val tickInputKernel = cu.function(module, "tick_input")
@@ -168,6 +171,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val o = e.orient
         i(o.steps.bucketGroup); i(o.steps.groupStart); i(o.steps.items); i(o.boundOpp); b(o.orientation)
         dOrientHits = i(IntArray(1))
+        // частицы касаний для скоростей (кусок 5г): помечает markTouched, до того — никто
+        b(ByteArray(e.n))
         writeWorld(p)
         // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
         tickInput(e.tick)
@@ -253,6 +258,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dCtKind = 0L; private var dCtKill = 0L; private var dCtPressure = 0L; private var dCtPressureN = 0L
     private var dCtBoneM = 0L; private var dCtBoneCx = 0L; private var dCtBoneCy = 0L; private var dCtBoneI = 0L
     private var contactProbed = false
+    private var dRsHits = 0L
+
+    /** Сколько касаний отскок толкнул с заливки касаний. */
+    fun restitutionHits(): Int { val a = IntArray(1); if (dRsHits != 0L) cu.readInts(dRsHits, a); return a[0] }
 
     /**
      * Список касаний подшага (после подготовки у Kotlin) и всё, что читает позиционный проход: заливается рядом с миром
@@ -284,8 +293,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dCtBoneM = f(x.boneM); dCtBoneCx = f(x.boneCx); dCtBoneCy = f(x.boneCy); dCtBoneI = f(x.boneI)
         raw(8L * table); i(IntArray(table))
         i(x.startDeep)
+        // отскок (кусок 5г)
+        f(x.vn); i(IntArray(n)); b(ByteArray(m)); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); b(ByteArray(m))
+        i(IntArray(2 * maxOf(1, m))); f(FloatArray(nb)); f(FloatArray(nb)); f(FloatArray(nb)); b(ByteArray(nb))
+        dRsHits = i(IntArray(1))
         val ints = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb)
-        val floats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h)
+        val floats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution)
         val size = (8L * p.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
         check(size == contactBytes) { "ContactWorld: на карте $contactBytes байт, а у хоста $size — поля разошлись с substep.cu" }
         val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
@@ -326,6 +339,31 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         run(ctCapKernel, m)
         run(ctApplyKernel, n)
         if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+    }
+
+    /**
+     * Частицы касаний для быстрого прохода скоростей (markVelocityTouched): концы касаний подшага и, при жёстких костях,
+     * целиком их кости. Зовётся только перед быстрым проходом, как в Kotlin; до того пометок нет (ct_clear).
+     */
+    fun markTouched() {
+        val m = ctM
+        if (ce == null || m == 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(rsTouchedKernel, (m + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+        if (ctNb > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(rsTouchedBonesKernel, (ctNb + ORG_THREADS - 1) / ORG_THREADS, ORG_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+    }
+
+    /**
+     * Отскок касаний (solveRestitution, без упоров в неподвижное): одним блоком, волнами (rs_solve). Нитей 256: на 1024
+     * ядру (тело касания, деление массы кости, поиск в таблице) не хватает регистров SM — CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES.
+     */
+    fun restitution() {
+        val x = ce ?: return
+        if (ctM == 0 || x.restitution <= 0.0f) return
+        MemoryStack.stackPush().use { stack -> cu.launch(rsSolveKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done()) }
     }
 
     /** Итог прохода касаний на карте: поля касаний, массы и центры костей, заявки на гибель, давление. */
@@ -455,8 +493,14 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Начало скоростей подшага (velocity_begin): восстановление с хваткой и гравитацией, или быстрый проход ([fast]). */
     fun velocityBegin(fast: Boolean) = perParticle(velBeginKernel, fast.i())
 
-    /** Конец скоростей подшага (velocity_end): проход после редких стадий; [last] — последний подшаг (среда). */
-    fun velocityEnd(last: Boolean) = perParticle(velEndKernel, last.i())
+    /**
+     * Конец скоростей подшага (velocity_end): проход после редких стадий; [last] — последний подшаг (среда). [onlyTouched] —
+     * после быстрого прохода: только частицы касаний (finishVelocityTouched).
+     */
+    fun velocityEnd(last: Boolean, onlyTouched: Boolean = false) = MemoryStack.stackPush().use { stack ->
+        cu.launch(velEndKernel, (e.n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
+            KernelArgs(stack, 2).int(last.i()).int(onlyTouched.i()).done())
+    }
 
     /** Вязкость последнего подшага: блоки, затем швы. */
     fun viscosity() {
@@ -656,6 +700,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val ORG_THREADS = 32
         /** Нитей у пары в суммах учёта импульса (momentum_pairs): готовят слагаемые, цепочки сумм ведут нити первого варпа. */
         const val MOM_THREADS = 192
+        /** Нитей у отскока (rs_solve, один блок). */
+        const val RS_THREADS = 256
         // drag_particle — как DRAG_* в substep.cu.
         const val DRAG_TICK_BEGIN = 0
         const val DRAG_RESTORE = 1

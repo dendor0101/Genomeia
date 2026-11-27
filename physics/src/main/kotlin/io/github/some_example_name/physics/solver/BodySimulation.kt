@@ -169,6 +169,7 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
         // импульса — один проход. Учёт внешнего импульса теперь в таймере «скорости и
         // среда», а не «учёт импульса». См. FusedPasses.
         if (fastVelocity) finishVelocityTouched() else velocityPassAfter(step == SUBSTEPS - 1, h * SUBSTEPS)
+        dbgContactHook?.afterVelocities(this, step)
         dbgMeasureV(11); tick1(9)
         if (cancelSpinOn && step == SUBSTEPS - 1) {
             tick0()
@@ -189,9 +190,9 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
  */
 internal fun BodyState.solveContactStage(step: Int, h: Float) {
     val finalContacts = prepareContactStage(step) ?: return
-    dbgContactHook?.before(this)
+    dbgContactHook?.before(this, step)
     finalContacts.solveContacts(px, py, vx, vy, invMass, h)
-    dbgContactHook?.after(this)
+    dbgContactHook?.after(this, step)
     tick1(7)
     finishContactStage(finalContacts)
 }

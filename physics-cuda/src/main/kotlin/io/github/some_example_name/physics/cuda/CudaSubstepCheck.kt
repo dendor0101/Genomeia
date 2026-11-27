@@ -61,8 +61,10 @@ import kotlin.system.exitProcess
  * 5. Тики со входами на дышащем мире (-Dcuda.ticks, по умолчанию 3): у Kotlin — входы тика (дыхание, шаг мышц клеток), у
  *    карты — только вход тика, её мир живёт через тики; затем подшаги тика.
  * 6. Рост: небольшой мир растущих тел геномов, 8 тиков; в тике с рождением клетки мир заливается целиком.
- * 7. fdlibm (StrictMath sin и cos на карте) и позиционный проход касаний на сцене со столкновением (contactWorld): Kotlin
- *    идёт настоящими тиками, ловушка перед solveContacts решает те же касания на карте и сверяет итог.
+ * 7. fdlibm (StrictMath sin и cos на карте) и касания на сцене со столкновением (contactWorld): Kotlin идёт настоящими
+ *    тиками, ловушка перед solveContacts решает те же касания на карте и сверяет итог; затем карта ведёт подшаг сама
+ *    (ориентация, скорости с частицами касаний, отскок, на последнем подшаге вязкость и среда) до конца скоростей, где
+ *    ловушка сверяет положения, скорости, учёт импульса и среду.
  * 8. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
  *    воркерах, карта.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
@@ -541,22 +543,37 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     val (world, _) = contactWorld(pool, speed = speed)
     val st = world.world.state
     var checked = 0; var total = 0; var withBone = 0; var own = 0; var between = 0; var kills = 0; var turned = 0
+    var velFast = 0; var velRegular = 0; var velSkipped = 0; var pushed = 0
     var failed: String? = null
     var current: ContactExport? = null
+    var velocityPending = false
     st.dbgContactHook = object : ContactSolveHook {
-        override fun before(state: BodyState) {
+        override fun before(state: BodyState, step: Int) {
             current = null
+            velocityPending = false
             if (failed != null) return
             val x = state.exportContacts()
             if (x.count == 0) return
             if (x.fixedCount > 0) { failed = "упоров в неподвижное ${x.fixedCount} — их проход на карту не перенесён"; return }
-            gpu.upload(state.exportSubstep(h))
+            gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
             gpu.contactUpload(x)
             gpu.contactSolve()
             current = x
         }
 
-        override fun after(state: BodyState) {
+        override fun afterVelocities(state: BodyState, step: Int) {
+            if (!velocityPending || failed != null) return
+            velocityPending = false
+            val name = "скорости с касаниями, подшаг ${checked}"
+            val last = step == SUBSTEPS - 1
+            if (!noErrors(gpu, name, state, deadLinks(state)) || !samePositions(state, gpu, name) ||
+                !sameVelocities(state, gpu, name) || !sameMomentum(state, gpu, name) ||
+                !sameDrag(state, gpu, name, organisms = last)) { failed = "скорости"; return }
+            if (state.velocityFastNow(step)) velFast++ else velRegular++
+            pushed += gpu.restitutionHits()
+        }
+
+        override fun after(state: BodyState, step: Int) {
             val x = current ?: return
             val name = "касания, подшаг ${checked + 1}"
             if (!noErrors(gpu, name, state, deadLinks(state)) || !samePositions(state, gpu, name)) { failed = "положения"; return }
@@ -583,6 +600,18 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
                 if (state.organismOf[i] == state.organismOf[j]) own++ else between++
             }
             for (b in g.boneCx.indices) if (g.boneCx[b] != x.boneCx[b] || g.boneCy[b] != x.boneCy[b]) turned++
+            // Дальше карта ведёт подшаг сама (кусок 5г): ориентация контура, скорости с частицами касаний (быстрый проход
+            // их откладывает), отскок, на последнем подшаге — вязкость и сопротивление среды; Kotlin сверится в конце своих
+            // скоростей (afterVelocities). Гибель и пробой — события топологии: такой подшаг дальше не сверяется.
+            if (k.kills.isNotEmpty() || x.pierceN > 0) { velSkipped++; return }
+            val last = step == SUBSTEPS - 1
+            val fast = state.velocityFastNow(step)
+            gpu.contactStage()
+            if (fast) { gpu.markTouched(); gpu.velocityBegin(true) } else gpu.velocityBegin(false)
+            gpu.restitution()
+            if (last) { gpu.viscosity(); gpu.normalDrag() }
+            if (fast) gpu.velocityEnd(false, onlyTouched = true) else gpu.velocityEnd(last)
+            velocityPending = true
         }
     }
     repeat(ticks) { world.step() }
@@ -592,6 +621,10 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     println("CUDA_SUBSTEP касания (позиционный проход, сближение $speed связи за тик): $checked подшагов с касаниями, касаний $total (своего организма $own, " +
         "между организмами $between, с клеткой кости $withBone), сдвигов костей $turned, заявок на гибель $kills — побитово: " +
         "положения, нормали, множители, виды, кости, давление")
+    if (velFast + velRegular == 0 || pushed == 0) { println("CUDA_SUBSTEP скорости с касаниями: отскок ни разу не толкал — не проверен"); return false }
+    println("CUDA_SUBSTEP скорости с касаниями (ориентация, отскок, частицы касаний): подшагов $velFast с быстрым проходом и " +
+        "$velRegular с обычным (последний в тике: вязкость и среда), толчков отскока $pushed — побитово: положения, скорости, " +
+        "учёт импульса, среда; пропущено из-за гибели или пробоя $velSkipped")
     return true
 }
 

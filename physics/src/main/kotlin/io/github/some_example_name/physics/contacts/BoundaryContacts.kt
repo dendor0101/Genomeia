@@ -56,7 +56,7 @@ class BoundaryContacts(
      * Доля скорости сближения, возвращаемая отскоком. См. solveRestitution.
      */
     @Suppress("unused")
-    private val restitution: Float,
+    internal val restitution: Float,
     /** Трение касания; клиент меняет его на ходу (WorldEnvironment.contactFriction, PhysicsWorld.setEnvironment). */
     internal var friction: Float,
     /** Средняя длина связи — масштаб, в котором задан потолок поправки. */

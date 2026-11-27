@@ -84,6 +84,9 @@ struct DeviceWorld {
     // orientation of the contour (piece 5a): edges with their inner vertex by buckets, in steps; turned triangles counted
     const int* orientGroup; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
     const signed char* orientation; int* orientHits;
+    // particles of the contacts of this substep and their whole bones (markVelocityTouched, piece 5d): the fast velocity
+    // pass finishes them after the restitution
+    unsigned char* touched;
     // ---- ints
     int n; int blockCount; int seam; int bucketCount;
     int linkKind; int fiberSize; int growSize; int fiberByIdSize; int areaFlags;
@@ -136,10 +139,13 @@ struct ContactWorld {
     float* boneM; float* boneCx; float* boneCy; float* boneI;
     unsigned long long* btKeys; int* btVals;
     const int* startDeep;
+    // restitution (piece 5d): approach speeds of the build, the rounds, the impulses of the contacts, the bone sums
+    const float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
+    int* rsList; float* rsX; float* rsY; float* rsT; unsigned char* boneTouched; int* rsHits;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
     // ---- floats
-    float killDepth; float minBoneArm2; float cap; float omegaPair; float compliance; float h;
+    float killDepth; float minBoneArm2; float cap; float omegaPair; float compliance; float h; float restitution;
 };
 
 __constant__ ContactWorld C;
@@ -431,6 +437,9 @@ extern "C" __global__ void velocity_begin(int fast) {
             if (V.tmOn) { V.beforeX[i] = nvx; V.beforeY[i] = nvy; }
             if (V.gripOn && (V.cellGrip[i] > 0.0f || V.cellHomeCompliance[i] > 0.0f)) gripOne(i, V);
             if (V.gravityOn && V.invMass[i] > 0.0f) V.vy[i] = __fadd_rn(V.vy[i], V.gravityDv);
+        } else if (W.touched[i]) {
+            // A particle of the contacts: only the snapshot now, the rest after the restitution (finishVelocityTouched).
+            if (V.tmOn) { V.beforeX[i] = V.vx[i]; V.beforeY[i] = V.vy[i]; }
         } else {
             if (V.inContact[i]) {
                 if (V.tmOn) { V.beforeX[i] = V.vx[i]; V.beforeY[i] = V.vy[i]; }
@@ -444,12 +453,13 @@ extern "C" __global__ void velocity_begin(int fast) {
 }
 
 // velocityPassAfter, one thread per awake particle: floor bounce, the isotropic medium on the last substep ([last]),
-// the external impulse for the momentum accounting, the speed cap - in this order.
-extern "C" __global__ void velocity_end(int last) {
+// the external impulse for the momentum accounting, the speed cap - in this order. [onlyTouched] - finishVelocityTouched
+// after the fast pass: the same for the particles of the contacts only (never on the last substep - no medium).
+extern "C" __global__ void velocity_end(int last, int onlyTouched) {
     const VelData V = velData();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     int peak = -1, hits = 0;
-    if (i < W.n && W.awake[i]) {
+    if (i < W.n && W.awake[i] && (!onlyTouched || W.touched[i])) {
         if (V.inContact[i] && V.vy[i] > 0.0f) V.vy[i] = __fmul_rn(V.vy[i], V.groundRestitution);
         if (last && W.mediumOn) {
             const float d = W.dragScale[i];
@@ -902,11 +912,11 @@ __device__ __forceinline__ void ctKill(int i, int j) {
     if (ctBoneIdx(j) < 0) C.kill[j] = 1;
 }
 
-// Per particle: the lists of this pass are empty, nobody is killed yet.
+// Per particle: the lists of this pass are empty, nobody is killed yet, nobody touched by the contacts of the velocities.
 extern "C" __global__ void ct_clear() {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= W.n) return;
-    C.cnt[i] = 0; C.fill[i] = 0; C.kill[i] = 0;
+    C.cnt[i] = 0; C.fill[i] = 0; C.kill[i] = 0; W.touched[i] = 0;
 }
 
 // updateBone for every bone: mass, centre and moment of its enabled cells, sums in member order (a bone without mass keeps
@@ -1176,12 +1186,161 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.startDeep;
+    out[1] = (long long)C.rsHits;
     out[2] = C.m;
     out[3] = C.nb;
     out[4] = __float_as_int(C.killDepth);
-    out[5] = __float_as_int(C.h);
+    out[5] = __float_as_int(C.restitution);
     out[6] = (long long)sizeof(ContactWorld);
+}
+
+// ---------------------------------------------------------------- contacts: restitution and the touched (piece 5d)
+
+// markVelocityTouched: the ends of every contact of the substep and, with rigid bones, every cell of a bone one of them
+// belongs to (BodyState.boneOf - any bone, as markTouched). Flags: the order does not matter.
+extern "C" __global__ void rs_touched() {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= C.m) return;
+    const int i = C.cI[c], j = C.cJ[c];
+    W.touched[i] = 1; W.touched[j] = 1;
+    if (!W.bonesRigid) return;
+    if (W.boneOf[i] >= 0) C.boneTouched[W.boneOf[i]] = 1;
+    if (W.boneOf[j] >= 0) C.boneTouched[W.boneOf[j]] = 1;
+}
+
+extern "C" __global__ void rs_touched_bones() {
+    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= C.nb || !C.boneTouched[b]) return;
+    for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) W.touched[W.members[q]] = 1;
+    C.boneTouched[b] = 0;
+}
+
+// One contact of solveRestitution: the normal along the present centres while it stays within 60 degrees of the remembered
+// one, the masses split as in the position pass, the separation speed due - a share of the approach, or the old one; a soft
+// end takes the impulse at once, a bone end leaves it to the bone sum (flags: 2 - end i, 4 - end j).
+__device__ __forceinline__ void rsContact(int c) {
+    const int i = C.cI[c], j = C.cJ[c];
+    const float approach = C.vn[c];
+    const bool own = C.kind[c] == KIND_OWN_PUSHED;
+    float nx = __fsub_rn(W.px[i], W.px[j]), ny = __fsub_rn(W.py[i], W.py[j]);
+    const float nl = __fsqrt_rn(__fadd_rn(__fmul_rn(nx, nx), __fmul_rn(ny, ny)));
+    if (nl > 1e-12f && __fadd_rn(__fmul_rn(nx, C.nx[c]), __fmul_rn(ny, C.ny[c])) > __fmul_rn(0.5f, nl)) {
+        nx = __fdiv_rn(nx, nl); ny = __fdiv_rn(ny, nl);
+    } else { nx = C.nx[c]; ny = C.ny[c]; }
+    const float wi = ctInvMassSplit(i, j, nx, ny), wj = ctInvMassSplit(j, i, nx, ny);
+    const float w = __fadd_rn(wi, wj);
+    if (w <= 0.0f) return;
+    const float vn = __fadd_rn(__fmul_rn(__fsub_rn(W.vx[i], W.vx[j]), nx), __fmul_rn(__fsub_rn(W.vy[i], W.vy[j]), ny));
+    const float due = approach < 0.0f ? __fmul_rn(-C.restitution, approach) : approach;
+    const float dvn = __fsub_rn(due, vn);
+    if (own ? dvn == 0.0f : dvn <= 0.0f) return;
+    const float p = __fdiv_rn(dvn, w);
+    const float jx = __fmul_rn(p, nx), jy = __fmul_rn(p, ny);
+    atomicAdd(C.rsHits, 1); // for the check: how many contacts the restitution pushed
+    unsigned char flag = 0;
+    if (ctBoneIdx(i) >= 0) flag |= 2;
+    else { W.vx[i] = __fadd_rn(W.vx[i], __fmul_rn(jx, W.invMass[i])); W.vy[i] = __fadd_rn(W.vy[i], __fmul_rn(jy, W.invMass[i])); }
+    if (ctBoneIdx(j) >= 0) flag |= 4;
+    else { W.vx[j] = __fsub_rn(W.vx[j], __fmul_rn(jx, W.invMass[j])); W.vy[j] = __fsub_rn(W.vy[j], __fmul_rn(jy, W.invMass[j])); }
+    C.rsP[c] = p; C.rsNx[c] = nx; C.rsNy[c] = ny; C.rsFlag[c] = flag;
+}
+
+// solveRestitution in one CUDA block. The contacts go in rounds: a pending contact is solved once none of its soft ends has
+// an earlier pending contact (the smallest pending number at each soft end - atomicMin); so every soft particle meets its
+// contacts in the list order, as in the one-thread pass, and the contacts of one round share no soft particle. A bone end
+// takes nothing during the pass (its cells keep the velocity they entered with): its impulses are summed afterwards in the
+// list order (end i before end j), then every bone answers once (RigidContactBatch with velocities: shift and turn).
+extern "C" __global__ void rs_solve() {
+    __shared__ int left;
+    __shared__ int part[1024];
+    const int m = C.m, t = threadIdx.x, T = blockDim.x;
+    for (int b = t; b < C.nb; b += T) { C.rsX[b] = 0.0f; C.rsY[b] = 0.0f; C.rsT[b] = 0.0f; }
+    // Pending - what the pass looks at: approaching, or an own contact that pushed; never a fixed contact that pushed.
+    for (int c = t; c < m; c += T) {
+        const unsigned char kind = C.kind[c];
+        C.pending[c] = (kind != KIND_PUSHED && (C.vn[c] < 0.0f || kind == KIND_OWN_PUSHED)) ? 1 : 0;
+        C.rsFlag[c] = 0;
+    }
+    __syncthreads();
+    while (true) {
+        if (t == 0) left = 0;
+        for (int c = t; c < m; c += T) if (C.pending[c]) {
+            const int i = C.cI[c], j = C.cJ[c];
+            if (ctBoneIdx(i) < 0) C.minPending[i] = 0x7fffffff;
+            if (ctBoneIdx(j) < 0) C.minPending[j] = 0x7fffffff;
+        }
+        __syncthreads();
+        for (int c = t; c < m; c += T) if (C.pending[c]) {
+            const int i = C.cI[c], j = C.cJ[c];
+            if (ctBoneIdx(i) < 0) atomicMin(&C.minPending[i], c);
+            if (ctBoneIdx(j) < 0) atomicMin(&C.minPending[j], c);
+        }
+        __syncthreads();
+        int waiting = 0;
+        for (int c = t; c < m; c += T) if (C.pending[c]) {
+            const int i = C.cI[c], j = C.cJ[c];
+            if ((ctBoneIdx(i) < 0 && C.minPending[i] != c) || (ctBoneIdx(j) < 0 && C.minPending[j] != c)) { waiting++; continue; }
+            rsContact(c);
+            C.pending[c] = 0;
+        }
+        if (waiting) atomicAdd(&left, waiting);
+        __syncthreads();
+        const bool done = left == 0;
+        __syncthreads(); // everyone has read [left] before it is reset
+        if (done) break;
+    }
+    // The bone impulses in the list order: each thread takes a contiguous stretch, the stretches are laid out by a prefix sum.
+    const int per = (m + T - 1) / T;
+    const int from = min(t * per, m), to = min(from + per, m);
+    int count = 0;
+    for (int c = from; c < to; c++) count += ((C.rsFlag[c] & 2) ? 1 : 0) + ((C.rsFlag[c] & 4) ? 1 : 0);
+    part[t] = count;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int at = t > 0 ? part[t - 1] : 0;
+    for (int c = from; c < to; c++) {
+        if (C.rsFlag[c] & 2) C.rsList[at++] = 2 * c;
+        if (C.rsFlag[c] & 4) C.rsList[at++] = 2 * c + 1;
+    }
+    __syncthreads();
+    const int entries = part[T - 1];
+    if (t == 0) {
+        for (int e = 0; e < entries; e++) {
+            const int c = C.rsList[e] >> 1;
+            const bool second = (C.rsList[e] & 1) != 0;
+            const int k = second ? C.cJ[c] : C.cI[c];
+            const int b = ctBoneIdx(k);
+            const float p = second ? -C.rsP[c] : C.rsP[c];
+            const float jx = __fmul_rn(p, C.rsNx[c]), jy = __fmul_rn(p, C.rsNy[c]);
+            const float rx = __fsub_rn(W.px[k], C.boneCx[b]), ry = __fsub_rn(W.py[k], C.boneCy[b]);
+            C.rsX[b] = __fadd_rn(C.rsX[b], jx); C.rsY[b] = __fadd_rn(C.rsY[b], jy);
+            C.rsT[b] = __fadd_rn(C.rsT[b], __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx)));
+        }
+    }
+    __syncthreads();
+    // Every bone answers once: the impulse as a rigid velocity (positions = false: the turn is the angle itself).
+    for (int b = t; b < C.nb; b += T) {
+        const float mass = C.boneM[b];
+        const float x = C.rsX[b], y = C.rsY[b], torque = C.rsT[b];
+        if (mass <= 0.0f || (x == 0.0f && y == 0.0f && torque == 0.0f)) continue;
+        const float tx = __fdiv_rn(x, mass), ty = __fdiv_rn(y, mass);
+        const float inertia = C.boneI[b];
+        const float sn = inertia > __fmul_rn(mass, C.minBoneArm2) ? __fdiv_rn(torque, inertia) : 0.0f;
+        const float cm1 = 0.0f;
+        const float cx = C.boneCx[b], cy = C.boneCy[b];
+        for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
+            const int i = W.members[q];
+            if (W.invMass[i] <= 0.0f) continue;
+            const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);
+            W.vx[i] = __fadd_rn(W.vx[i], __fsub_rn(__fadd_rn(tx, __fmul_rn(cm1, rx)), __fmul_rn(sn, ry)));
+            W.vy[i] = __fadd_rn(W.vy[i], __fadd_rn(__fadd_rn(ty, __fmul_rn(sn, rx)), __fmul_rn(cm1, ry)));
+        }
+    }
 }
 
 // Layout check of TickInput (CudaSubstep.writeTick), as world_probe.
@@ -1198,7 +1357,7 @@ extern "C" __global__ void tick_probe(long long* out) {
 // Layout check of DeviceWorld (CudaSubstep.writeWorld): the ends of each group of fields as the card reads them.
 extern "C" __global__ void world_probe(long long* out) {
     out[0] = (long long)W.px;
-    out[1] = (long long)W.orientHits;
+    out[1] = (long long)W.touched;
     out[2] = W.n;
     out[3] = W.orientBones;
     out[4] = __float_as_int(W.h);

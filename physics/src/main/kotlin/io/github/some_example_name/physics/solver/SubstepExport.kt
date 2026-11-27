@@ -643,10 +643,14 @@ fun BodyState.structureStamp(): Int = structureVersion
 /** Касания подшага [step], как в solveSubsteps: та же функция решателя (solveContactStage). */
 fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
 
-/** Ловушка сверки решения касаний (BodyState.dbgContactHook): до и после solveContacts в стадии касаний подшага. */
+/**
+ * Ловушка сверки касаний на карте (BodyState.dbgContactHook): до и после solveContacts в стадии касаний подшага [step] и
+ * в конце скоростей подшага (после velocityPassAfter / finishVelocityTouched, до снятия импульса).
+ */
 interface ContactSolveHook {
-    fun before(state: BodyState)
-    fun after(state: BodyState)
+    fun before(state: BodyState, step: Int)
+    fun after(state: BodyState, step: Int)
+    fun afterVelocities(state: BodyState, step: Int)
 }
 
 /**
@@ -673,6 +677,10 @@ class ContactExport(
     val pressureOn: Boolean, val pressure: FloatArray, val pressureN: IntArray,
     /** Упоров в неподвижное в списке (KIND_FIXED): их проход на карту не перенесён. */
     val fixedCount: Int,
+    /** Скорость сближения пары, снятая при сборке (cVn), и доля отскока (restitution) — для отскока (кусок 5г). */
+    val vn: FloatArray, val restitution: Float,
+    /** Пробитых рёбер этого подшага (подготовка нашла): их разрыв — событие топологии. */
+    val pierceN: Int,
 )
 
 /** Список касаний подшага для карты: звать из ловушки сверки (ContactSolveHook.before), до solveContacts. */
@@ -703,6 +711,7 @@ fun BodyState.exportContacts(): ContactExport {
         pressureOn = pr != null, pressure = if (pr != null) pr.copyOf(n) else FloatArray(0),
         pressureN = if (pn != null) pn.copyOf(n) else IntArray(0),
         fixedCount = fixed,
+        vn = ct.cVn.copyOf(m), restitution = ct.restitution, pierceN = ct.pierceN,
     )
 }
 
