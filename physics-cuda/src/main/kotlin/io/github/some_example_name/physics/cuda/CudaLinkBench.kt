@@ -140,7 +140,7 @@ private fun colorOrder(st: BodyState, h: Float, cu: CudaDriver, kernel: String, 
 }
 
 /** Мир тел настоящих геномов, как у genomeBench (тот же отбор и та же раскладка рядами); второе — тела с мышцами. */
-private fun genomeWorld(cells: Int, maxBody: Int, pool: PhysicsWorkers?): Pair<StandWorld, List<StandBody>> {
+internal fun genomeWorld(cells: Int, maxBody: Int, pool: PhysicsWorkers?): Pair<StandWorld, List<StandBody>> {
     val picked = pick(cells, 20, maxBody)
     require(picked.isNotEmpty()) { "нет тел от 20 до $maxBody клеток" }
     val shapes = picked.map { GenomeBodies.shape(it.slug) }
@@ -172,7 +172,7 @@ private fun pick(cells: Int, minBody: Int, maxBody: Int): List<GenomeEntry> {
 }
 
 /** Встряска положений (детерминированная): без мышечных команд тела лежат в покое, и проход связей ничего бы не двигал. */
-private fun jitter(st: BodyState) {
+internal fun jitter(st: BodyState) {
     for (i in 0 until st.n) {
         st.px[i] += ((i * 37) % 11 - 5) * 0.004f
         st.py[i] += ((i * 53) % 13 - 6) * 0.004f
@@ -180,7 +180,7 @@ private fun jitter(st: BodyState) {
 }
 
 /** «Дыхание» мышц, как у genomeBench: команда 0.85…1.0, у каждого тела своя фаза. */
-private fun breathe(world: StandWorld, bodies: List<StandBody>, tick: Int) {
+internal fun breathe(world: StandWorld, bodies: List<StandBody>, tick: Int) {
     for ((k, b) in bodies.withIndex()) {
         if (b.shape.muscleGroups == 0) continue
         val phase = 2 * Math.PI * tick / BREATH_TICKS + 0.7 * k

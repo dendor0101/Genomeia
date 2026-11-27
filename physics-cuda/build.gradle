@@ -44,6 +44,30 @@ tasks.register('cudaLinkBench', JavaExec) {
   if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
 }
 
+// Все варианты ядра связей links.cu (мышцы-кластеры, scaled, soft, утолщение волокна 0.5 и 1) против Kotlin, в обоих порядках.
+// gradlew --no-daemon :physics-cuda:cudaKernelCheck   (нужен links.ptx — задача compileCudaKernels)
+tasks.register('cudaKernelCheck', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: все варианты ядра связей links.cu против Kotlin побитово, в порядке по цветам и по номерам'
+  classpath = sourceSets.main.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaKernelCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs
+}
+
+// Этап 2, кусок 1: площади, изгибы и створки на карте против Kotlin побитово и время (нужен stages.ptx).
+// gradlew --no-daemon :physics-cuda:cudaStageCheck -Pcells=20000 -PmaxBody=1000
+tasks.register('cudaStageCheck', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: площади, изгибы и створки блока на карте против Kotlin — биты и время'
+  classpath = sourceSets.main.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaStageCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
+}
+
 // Путь классов модуля в build/cuda/classpath.txt — для запуска java мимо Gradle (большие миры под сторожем памяти).
 tasks.register('writeCudaClasspath') {
   group = 'build'
@@ -64,6 +88,9 @@ tasks.register('writeCudaClasspath') {
 // После сборки задача проверяет, что в PTX нет ни одной инструкции fma — иначе биты разошлись бы молча.
 def cudaSources = fileTree('src/main/cuda') { include '*.cu' }
 def ptxDir = file('src/main/resources/cuda')
+// PTX пишется в ресурсы, а их забирает processResources: в одной сборке — сначала ядра. mustRunAfter, а не dependsOn:
+// обычная сборка тулкита не требует и берёт PTX из ресурсов как есть.
+tasks.named('processResources') { mustRunAfter 'compileCudaKernels' }
 tasks.register('compileCudaKernels') {
   group = 'build'
   description = 'nvcc: src/main/cuda/*.cu → src/main/resources/cuda/*.ptx (флаги точных битов)'
