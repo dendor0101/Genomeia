@@ -88,6 +88,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuModuleLoadDataEx = fn("cuModuleLoadDataEx", T_PTR, T_PTR, T_U32, T_PTR, T_PTR)
     private val cuModuleUnload = fn("cuModuleUnload", T_PTR)
     private val cuModuleGetFunction = fn("cuModuleGetFunction", T_PTR, T_PTR, T_PTR)
+    private val cuModuleGetGlobal = fn("cuModuleGetGlobal_v2", T_PTR, T_PTR, T_PTR, T_PTR)
     private val cuFuncGetAttribute = fn("cuFuncGetAttribute", T_PTR, T_S32, T_PTR)
     private val cuMemAlloc = fn("cuMemAlloc_v2", T_PTR, T_U64)
     private val cuMemFree = fn("cuMemFree_v2", T_U64)
@@ -175,6 +176,14 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
         val f = stack.callocLong(1)
         call(cuModuleGetFunction, MemoryUtil.memAddress(f), module, MemoryUtil.memAddress(stack.ASCII(name, true)))
         f.get(0)
+    }
+
+    /** Переменная модуля [name] (__constant__ или __device__): адрес на карте и размер в байтах. */
+    fun global(module: Long, name: String): Pair<Long, Long> = MemoryStack.stackPush().use { stack ->
+        val ptr = stack.callocLong(1); val bytes = stack.callocLong(1)
+        call(cuModuleGetGlobal, MemoryUtil.memAddress(ptr), MemoryUtil.memAddress(bytes), module,
+            MemoryUtil.memAddress(stack.ASCII(name, true)))
+        ptr.get(0) to bytes.get(0)
     }
 
     fun functionAttribute(function: Long, attribute: Int): Int = MemoryStack.stackPush().use { stack ->

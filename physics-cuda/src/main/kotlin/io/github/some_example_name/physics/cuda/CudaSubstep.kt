@@ -1,0 +1,213 @@
+package io.github.some_example_name.physics.cuda
+
+import io.github.some_example_name.physics.SubstepExport
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
+import java.nio.ByteOrder
+
+/**
+ * ОБХОД БЛОКОВ ПОДШАГА НА КАРТЕ (этап 2, CUDA_PORT.md): ядра substep.cu над копией выгрузки (SubstepExport).
+ *
+ * Мир лежит на карте; адреса его массивов и константы — одна структура DeviceWorld в памяти констант модуля
+ * ([writeWorld], после каждой заливки). Ядра берут всё оттуда, у запуска — только направление обхода и признаки.
+ * - [stage] — одна стадия по всем блокам или по всем наборам швов (для сверки по стадиям);
+ * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины.
+ */
+class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
+    private val module = cu.loadPtx(ptx)
+    private val stageKernel = cu.function(module, "bucket_stage")
+    private val blockKernel = cu.function(module, "block_pass")
+    private val seamKernel = cu.function(module, "seam_pass")
+    private val probeKernel = cu.function(module, "world_probe")
+    private val worldAddress: Long
+    private val worldBytes: Long
+    init { val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b }
+    val registers: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_NUM_REGS)
+
+    private val owned = ArrayList<Long>()
+    private fun keep(ptr: Long): Long { owned.add(ptr); return ptr }
+
+    lateinit var e: SubstepExport
+        private set
+    /** Нитей на блок CUDA: по самому широкому шагу стадий, как у связей (CudaLinkPass.autoThreads). -Dcuda.threads — руками. */
+    var threads = 32
+        private set
+
+    // Адреса массивов на карте — то, что нужно читать обратно.
+    private var dPx = 0L; private var dPy = 0L; private var dPrevX = 0L; private var dPrevY = 0L; private var dVy = 0L
+    private var dInContact = 0L; private var dBlocked = 0L; private var dBoneHit = 0L
+    private var dNearItems = 0L; private var dNearCount = 0L; private var dErr = 0L; private var dEventAt = 0L; private var dCapHits = 0L
+
+    /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
+    fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
+        freeAll()
+        e = export
+        val widest = maxOf(e.links.widest, e.areas.widest, e.bends.widest, e.flaps.widest)
+        threads = System.getProperty("cuda.threads")?.toIntOrNull() ?: if (widest > 64) 128 else 32
+        // Пределы длины кусками по числу нитей: их общая память в ядре — на MAX_THREADS (block.cuh), не меньше варпа.
+        require(threads in 32..256 && threads % 32 == 0) { "нитей на блок $threads: нужно кратное 32 от 32 до 256" }
+        val p = ArrayList<Long>()
+        fun f(a: FloatArray) = keep(cu.uploadFloats(a)).also { p.add(it) }
+        fun i(a: IntArray) = keep(cu.uploadInts(a)).also { p.add(it) }
+        fun b(a: ByteArray) = keep(cu.uploadBytes(a)).also { p.add(it) }
+        // Порядок — как поля DeviceWorld в substep.cu.
+        // частицы
+        dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); f(e.vx); dVy = f(e.vy)
+        f(e.invMass); f(e.radius); dInContact = b(e.inContact); i(e.boneOf); f(e.contactRadius)
+        dBlocked = b(ByteArray(e.n) { if (blocked != null && blocked[it]) 1 else 0 })
+        dBoneHit = b(ByteArray(e.memberStart.size - 1)); b(ByteArray(e.n))
+        // наборы
+        i(e.firstParticle); b(e.active)
+        // связи
+        i(e.conA); i(e.conB); f(e.conRest); i(e.conMuscle); b(e.conDead)
+        b(e.conBoundary); f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
+        f(e.muscleScaleOf); f(e.conGrowTarget); b(e.conTendon)
+        i(e.links.bucketGroup); i(e.links.groupStart); i(e.links.items)
+        // площади
+        i(e.triA); i(e.triB); i(e.triC); f(e.triRest2); i(e.triMuscle)
+        f(e.triCellScale); f(e.triSoftness); b(e.triAliveById); i(e.triId)
+        b(e.triFiberById)
+        i(e.areas.bucketGroup); i(e.areas.groupStart); i(e.areas.items)
+        // изгибы
+        i(e.bendA); i(e.bendB); f(e.bendRest)
+        i(e.bends.bucketGroup); i(e.bends.groupStart); i(e.bends.items)
+        // створки
+        i(e.flapA); i(e.flapB); i(e.flapV); f(e.flapRest); f(e.contactRamp)
+        f(e.bodyX); f(e.bodyY)
+        i(e.flaps.bucketGroup); i(e.flaps.groupStart); i(e.flaps.items)
+        // кости
+        i(e.boneStart); i(e.boneList); i(e.memberStart); i(e.members)
+        f(e.boneQx); f(e.boneQy); f(e.matchWeight); f(FloatArray(e.members.size)); f(FloatArray(e.members.size))
+        // пределы длины
+        i(e.limStart); i(e.limItems); dNearItems = i(IntArray(e.limItems.size)); dNearCount = i(IntArray(e.bucketCount))
+        // результаты
+        dErr = i(IntArray(1)); dEventAt = i(IntArray(e.bucketCount) { -1 }); dCapHits = i(IntArray(1))
+        writeWorld(p)
+    }
+
+    /** DeviceWorld: указатели по 8 байт, затем int и float по 4 — тот же порядок, что в substep.cu; проверка — world_probe. */
+    private fun writeWorld(pointers: List<Long>) {
+        val ints = intArrayOf(
+            e.n, e.blockCount, e.seam, e.bucketCount,
+            e.linkKind, e.conFiberC2.size, e.conGrowTarget.size, e.triFiberById.size, areaFlags(),
+            e.cellScalesOn.i(), e.fibersOn.i(), e.areasOn.i(), e.bendOn.i(), e.rampOn.i(), e.bonesRigid.i(),
+            e.tearingOn.i(), e.membranePassTear.i(), e.boundsOn.i(), e.cancelSpinOn.i(), e.maxlenEarly.i(),
+        )
+        val floats = floatArrayOf(
+            e.h, e.linkAlpha, e.fiberK, e.areaAlpha, e.areaAlphaInverted, e.areaMaxStep, SubstepExport.AREA_PULL_CAP,
+            e.bendAlpha, e.flapAlpha, e.boneCap,
+            SubstepExport.MUSCLE_MAX_PULL_VALUE, SubstepExport.LINK_MAX_STRETCH_VALUE, SubstepExport.RELAXED_STRETCH_DELTA,
+            SubstepExport.CRUSH_RATIO, SubstepExport.NEAR_HI2, SubstepExport.NEAR_LO2, e.tear, e.tendonTear, e.membraneTear, e.sealMinR2,
+            e.linkStep, SubstepExport.GRAVITY_VALUE, SubstepExport.GROUND_Y_VALUE, SubstepExport.GROUND_FRICTION_VALUE,
+            e.minX, e.maxX, e.minY, e.maxY,
+        )
+        val size = (8L * pointers.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
+        check(size == worldBytes) { "DeviceWorld: на карте $worldBytes байт, а у хоста $size — поля разошлись с substep.cu" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (ptr in pointers) buf.putLong(ptr)
+            for (v in ints) buf.putInt(v)
+            for (v in floats) buf.putFloat(v)
+            buf.flip()
+            cu.upload(worldAddress, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        probe(pointers, ints, floats)
+    }
+
+    /** Концы каждой группы полей так, как их читает карта: разойдись порядок — расхождение видно сразу, а не по битам. */
+    private fun probe(pointers: List<Long>, ints: IntArray, floats: FloatArray) {
+        val out = keep(cu.alloc(8L * 7))
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(probeKernel, 1, 1, 0, KernelArgs(stack, 1).ptr(out).done())
+        }
+        val got = IntArray(14)
+        cu.readInts(out, got)
+        fun long(k: Int) = (got[2 * k].toLong() and 0xFFFFFFFFL) or (got[2 * k + 1].toLong() shl 32)
+        val want = longArrayOf(pointers.first(), pointers.last(), ints.first().toLong(), ints.last().toLong(),
+            floats.first().toRawBits().toLong(), floats.last().toRawBits().toLong(), worldBytes)
+        for (k in want.indices) check(long(k) == want[k]) { "DeviceWorld: поле $k на карте ${long(k)}, у хоста ${want[k]}" }
+    }
+
+    private fun areaFlags(): Int =
+        (if (e.cellScalesOn) 1 else 0) or (if (e.softnessOn) 2 else 0) or (if (e.fibersOn) 4 else 0)
+
+    private fun Boolean.i() = if (this) 1 else 0
+
+    /** Одна стадия (SubstepExport.STAGE_*) по всем блокам ([seams] = false) или по всем наборам швов. */
+    fun stage(which: Int, backwards: Boolean, seams: Boolean) = MemoryStack.stackPush().use { stack ->
+        val grid = if (seams) e.bucketCount - e.seam else e.blockCount
+        if (grid <= 0) return@use
+        cu.launch(stageKernel, grid, threads, 0,
+            KernelArgs(stack, 3).int(which).int(backwards.i()).int(seams.i()).done())
+    }
+
+    /** Обход блоков подшага: блоки (интегрирование и все стадии), швы, общий предел — блоки, затем швы. */
+    fun iteration(backwards: Boolean, slow: Boolean) {
+        blockPass(backwards, slow)
+        seamPass(backwards, slow)
+        stage(SubstepExport.STAGE_LIMITS_GLOBAL, backwards, seams = false)
+        stage(SubstepExport.STAGE_LIMITS_GLOBAL, backwards, seams = true)
+    }
+
+    /** Блоки: интегрирование и все стадии одним запуском. */
+    fun blockPass(backwards: Boolean, slow: Boolean) = MemoryStack.stackPush().use { stack ->
+        cu.launch(blockKernel, e.blockCount, threads, 0, KernelArgs(stack, 3).int(backwards.i()).int(slow.i()).int(1).done())
+    }
+
+    /** Наборы швов: все стадии одним запуском. */
+    fun seamPass(backwards: Boolean, slow: Boolean) {
+        if (e.bucketCount <= e.seam) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(seamKernel, e.bucketCount - e.seam, threads, 0, KernelArgs(stack, 2).int(backwards.i()).int(slow.i()).done())
+        }
+    }
+
+    fun readPositions(px: FloatArray, py: FloatArray) { cu.readFloats(dPx, px, e.n); cu.readFloats(dPy, py, e.n) }
+    fun readPrev(prevX: FloatArray, prevY: FloatArray) { cu.readFloats(dPrevX, prevX, e.n); cu.readFloats(dPrevY, prevY, e.n) }
+    fun readVy(vy: FloatArray) = cu.readFloats(dVy, vy, e.n)
+    fun readInContact(): ByteArray = readBytes(dInContact, e.n)
+    fun readBlocked(): ByteArray = readBytes(dBlocked, e.n)
+    fun readBoneHits(): ByteArray = readBytes(dBoneHit, e.memberStart.size - 1)
+
+    /** Список у порога набора [b] на карте. */
+    fun nearList(b: Int): IntArray {
+        val counts = IntArray(e.bucketCount); cu.readInts(dNearCount, counts)
+        val all = IntArray(e.limItems.size); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
+        return all.copyOfRange(e.limStart[b], e.limStart[b] + counts[b])
+    }
+
+    /** Списки у порога всех наборов разом: [первый, второй) — по limStart, счётчики — отдельно. */
+    fun nearLists(): Pair<IntArray, IntArray> {
+        val counts = IntArray(e.bucketCount); cu.readInts(dNearCount, counts)
+        val all = IntArray(e.limItems.size); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
+        return all to counts
+    }
+
+    /** Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии. */
+    fun errors(): Int { val a = IntArray(1); cu.readInts(dErr, a); return a[0] }
+    fun capHits(): Int { val a = IntArray(1); cu.readInts(dCapHits, a); return a[0] }
+    fun eventAt(): IntArray { val a = IntArray(e.bucketCount); cu.readInts(dEventAt, a); return a }
+
+    private fun readBytes(ptr: Long, count: Int): ByteArray {
+        val buf = MemoryUtil.memAlloc(maxOf(1, count))
+        try {
+            if (count > 0) cu.download(buf, ptr, count.toLong())
+            val out = ByteArray(count); buf.get(out, 0, count); return out
+        } finally { MemoryUtil.memFree(buf) }
+    }
+
+    /** [reps] запусков [run] подряд; время карты на запуск, мс (события CUDA). */
+    fun timed(reps: Int, run: () -> Unit): Double {
+        val start = cu.event(); val end = cu.event()
+        try {
+            cu.record(start)
+            repeat(reps) { run() }
+            cu.record(end); cu.waitEvent(end)
+            return cu.elapsedMs(start, end).toDouble() / reps
+        } finally { cu.destroyEvent(start); cu.destroyEvent(end) }
+    }
+
+    private fun freeAll() { for (ptr in owned) cu.free(ptr); owned.clear() }
+
+    override fun close() { freeAll(); cu.unload(module) }
+}
