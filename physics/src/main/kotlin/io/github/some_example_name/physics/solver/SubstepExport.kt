@@ -738,6 +738,49 @@ fun BodyState.exportContacts(): ContactExport {
     )
 }
 
+/**
+ * СБОРКА КАСАНИЙ ПОДШАГА НА КАРТЕ (кусок 5е): buildContacts — ближние пары широкой фазы (после CCD и пробоя: тот же
+ * список, что идёт в сборку) и что читает сборка сверх мира и касаний (ContactExport): записи покоя — бывшие соседи
+ * упираются на расстоянии покоя (CONTACT_REST_SPACING), признаки организмов и плавного старта (сам contactRamp — в мире
+ * карты). Перенос множителей (CT_WARM=1) не перенесён: выгрузка его не берёт.
+ */
+class ContactBuildExport(
+    val nearA: IntArray, val nearB: IntArray,
+    /** Запись покоя пары (BoundaryContacts.nearRestSlot): −2 — ещё не искали (карта ищет сама), −1 — записи нет. */
+    val nearRestSlot: IntArray,
+    /** Записи покоя по клетке: [restStart[i], restStart[i + 1]) в restOther/restDist (RestPairs). */
+    val restStart: IntArray, val restOther: IntArray, val restDist: FloatArray,
+    /** Запись покоя — упор на расстоянии покоя (restState == REST_SPACING). */
+    val restSpacing: ByteArray,
+    /** Расстояние покоя в силе: CONTACT_REST_SPACING, не старый закон, и хоть одна запись — упор на расстоянии покоя. */
+    val restOn: Boolean,
+    /** Организмы известны (BoundaryContacts.organismOf): иначе вид касания обычный, а плавный старт — без проверки организма. */
+    val orgOn: Boolean,
+    /** Плавный старт в силе (BoundaryContacts.contactRamp не null). */
+    val rampOn: Boolean,
+) {
+    val nearN: Int get() = nearA.size
+}
+
+/** Входы сборки касаний для карты: звать после подготовки пар (ContactSolveHook.beforeNote) — список ближних тот же. */
+fun BodyState.exportContactBuild(): ContactBuildExport {
+    val ct = contacts ?: error("нет касаний")
+    check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
+    check(!ct.optionXpbdWarmStart) { "перенос множителей касаний (CT_WARM=1) на карту не перенесён" }
+    val nn = ct.nearN
+    val rp = ct.rest
+    // Записи покоя заводятся на клетки при сборке контура: у клетки без них пустой отрезок.
+    val start = IntArray(n + 1) { rp.start[minOf(it, rp.start.size - 1)] }
+    val state = ct.restState
+    return ContactBuildExport(
+        nearA = ct.nearA.copyOf(nn), nearB = ct.nearB.copyOf(nn), nearRestSlot = ct.nearRestSlot.copyOf(nn),
+        restStart = start, restOther = rp.other.copyOf(), restDist = rp.dist.copyOf(),
+        restSpacing = ByteArray(state.size) { if (state[it].toInt() == BoundaryContacts.REST_SPACING) 1 else 0 },
+        restOn = BoundaryContacts.CONTACT_REST_SPACING && !ct.abLegacy && ct.restSpacingN > 0,
+        orgOn = ct.organismOf != null, rampOn = ct.contactRamp != null,
+    )
+}
+
 /** Итог решения касаний у Kotlin для сверки с картой (копии). */
 class ContactSolveSnapshot(val nx: FloatArray, val ny: FloatArray, val lam: FloatArray, val lamTot: FloatArray,
                            val lamInit: FloatArray, val kind: ByteArray, val boneCx: FloatArray, val boneCy: FloatArray,

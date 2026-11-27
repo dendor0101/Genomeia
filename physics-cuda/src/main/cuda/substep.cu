@@ -135,10 +135,11 @@ __constant__ TickInput T;
 
 // The contacts of a substep for the position pass (piece 5c, SubstepExport.ContactExport): written by
 // CudaSubstep.contactUpload, the same way as DeviceWorld. Per contact, per particle, per bone; the table "bone -
-// neighbour" (countBoneContacts) by open addressing.
+// neighbour" (countBoneContacts) by open addressing. The list of the contacts comes from Kotlin or from the build on the
+// card (piece 5f, cb_*: then the arrays per contact have the room of the near pairs).
 struct ContactWorld {
-    const int* cI; const int* cJ; float* nx; float* ny; const float* rr; float* lamTot; float* lamInit; float* lam;
-    unsigned char* kind; const unsigned char* bone; float* ax; float* ay; float* wi; float* wj; unsigned char* moved;
+    int* cI; int* cJ; float* nx; float* ny; float* rr; float* lamTot; float* lamInit; float* lam;
+    unsigned char* kind; unsigned char* bone; float* ax; float* ay; float* wi; float* wj; unsigned char* moved;
     const float* radius; const int* orgKey; const unsigned char* immune; unsigned char* kill;
     int* cnt; int* start; int* fill; int* list; float* frcX; float* frcY; float* frcW; float* frcS; int* rank;
     float* pressure; int* pressureN;
@@ -146,10 +147,17 @@ struct ContactWorld {
     unsigned long long* btKeys; int* btVals;
     const int* startDeep;
     // restitution (piece 5d): approach speeds of the build, the rounds, the impulses of the contacts, the bone sums
-    const float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
+    float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
     int* rsList; float* rsX; float* rsY; float* rsT; unsigned char* boneTouched; int* rsHits;
+    // build of the list (piece 5f): the near pairs of the broad phase, the rest records of the cells (RestPairs; spacing -
+    // the pair stops at the rest distance), per pair - touching, its contact distance and the place of its contact, the
+    // number of contacts
+    const int* nearA; const int* nearB; const int* nearRestSlot;
+    const int* restStart; const int* restOther; const float* restDist; const unsigned char* restSpacing;
+    int* cbFlag; float* cbRR; int* cbStart; int* cbCount;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
+    int nearN; int restOn; int orgOn; int rampOn;
     // ---- floats
     float killDepth; float minBoneArm2; float cap; float omegaPair; float compliance; float h; float restitution;
 };
@@ -1334,12 +1342,114 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.rsHits;
+    out[1] = (long long)C.cbCount;
     out[2] = C.m;
-    out[3] = C.nb;
+    out[3] = C.rampOn;
     out[4] = __float_as_int(C.killDepth);
     out[5] = __float_as_int(C.restitution);
     out[6] = (long long)sizeof(ContactWorld);
+}
+
+// ---------------------------------------------------------------- contacts: the build of the list (piece 5f)
+//
+// BoundaryContacts.buildContacts over the near pairs of the broad phase (after CCD and the pierce search - the list that
+// goes into the build): a pair touches when it is closer than the sum of the contact radii and than its contact distance
+// (contactTouches: the rest distance of former neighbours, the soft start of the newborn); its contact (writeContact) goes
+// to the place of the pair among the touching ones, so the list keeps the pair order, as the one-thread Kotlin and its
+// ParallelBuild: cb_flags (per pair), cb_scan (the places, one block), cb_write (per touching pair). The carried
+// multipliers (CT_WARM=1) are not ported: a new contact starts from zero.
+
+// pairRestDistance: former neighbours stop at the rest distance when it is the closer one. The rest record of the pair is
+// looked up here when the broad phase left it for later (slot -2: Kotlin finds it on the first touch and keeps it).
+__device__ __forceinline__ float cbRestDistance(int p, int i, int j, float rr) {
+    if (!C.restOn) return rr;
+    int s = C.nearRestSlot[p];
+    if (s == -2) {
+        s = -1;
+        for (int k = C.restStart[i]; k < C.restStart[i + 1]; k++) if (C.restOther[k] == j) { s = k; break; }
+    }
+    if (s < 0 || !C.restSpacing[s]) return rr;
+    const float d = C.restDist[s];
+    return d < rr ? d : rr;
+}
+
+// ramped: the soft start of a newborn cell (the smaller ramp of the two), only against its own organism and not against an
+// immovable cell.
+__device__ __forceinline__ float cbRamped(int i, int j, float rr) {
+    if (!C.rampOn) return rr;
+    if (W.invMass[i] <= 0.0f || W.invMass[j] <= 0.0f) return rr;
+    if (C.orgOn && C.orgKey[i] != C.orgKey[j]) return rr;
+    const float f = jmin(W.contactRamp[i], W.contactRamp[j]);
+    return f < 1.0f ? __fmul_rn(rr, f) : rr;
+}
+
+// contactKind: immune to death - plain; an immovable end - a stop; one organism - own; else plain.
+__device__ __forceinline__ unsigned char cbKind(int i, int j) {
+    if (C.immune[i] || C.immune[j]) return KIND_SOFT;
+    if (W.invMass[i] <= 0.0f || W.invMass[j] <= 0.0f) return KIND_FIXED;
+    if (!C.orgOn) return KIND_SOFT;
+    return C.orgKey[i] == C.orgKey[j] ? KIND_OWN : KIND_SOFT;
+}
+
+// contactTouches, one thread per near pair: the flag of the pair and its contact distance for cb_write. The first test
+// is written as Kotlin writes it ("not >=", then "<"): a NaN distance fails both the same way.
+extern "C" __global__ void cb_flags() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= C.nearN) return;
+    const int i = C.nearA[p], j = C.nearB[p];
+    const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+    const float d2 = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy));
+    const float rr0 = __fadd_rn(C.radius[i], C.radius[j]);
+    int touches = 0;
+    float rr = rr0;
+    if (!(d2 >= __fmul_rn(rr0, rr0))) {
+        rr = cbRamped(i, j, cbRestDistance(p, i, j, rr0));
+        touches = d2 < __fmul_rn(rr, rr) ? 1 : 0;
+    }
+    C.cbFlag[p] = touches;
+    C.cbRR[p] = rr;
+}
+
+// Exclusive prefix sum of the flags into cbStart (the place of the contact of each touching pair), the number of contacts
+// into cbCount: one block of 1024 threads, as ct_scan.
+extern "C" __global__ void cb_scan() {
+    __shared__ int part[1024];
+    const int n = C.nearN, t = threadIdx.x, T = blockDim.x;
+    const int per = (n + T - 1) / T;
+    const int from = min(t * per, n), to = min(from + per, n);
+    int s = 0;
+    for (int p = from; p < to; p++) s += C.cbFlag[p];
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int run = t > 0 ? part[t - 1] : 0;
+    for (int p = from; p < to; p++) { C.cbStart[p] = run; run += C.cbFlag[p]; }
+    if (t == T - 1) *C.cbCount = part[T - 1];
+}
+
+// writeContact, one thread per touching near pair: the normal (along x for pairs in one point), the contact distance, the
+// bone and kind marks, the approach speed - taken before the position pass, it sets the restitution - and the multipliers
+// of a new contact.
+extern "C" __global__ void cb_write() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= C.nearN || !C.cbFlag[p]) return;
+    const int c = C.cbStart[p];
+    const int i = C.nearA[p], j = C.nearB[p];
+    const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+    const float d2 = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy));
+    const float d = __fsqrt_rn(d2);
+    float nx = 1.0f, ny = 0.0f;
+    if (d > 1e-12f) { nx = __fdiv_rn(dx, d); ny = __fdiv_rn(dy, d); }
+    C.cI[c] = i; C.cJ[c] = j; C.nx[c] = nx; C.ny[c] = ny; C.rr[c] = C.cbRR[p];
+    C.bone[c] = C.bonesOn && (W.boneOf[i] >= 0 || W.boneOf[j] >= 0) ? 1 : 0;
+    C.kind[c] = cbKind(i, j);
+    C.vn[c] = __fadd_rn(__fmul_rn(__fsub_rn(W.vx[i], W.vx[j]), nx), __fmul_rn(__fsub_rn(W.vy[i], W.vy[j]), ny));
+    C.lam[c] = 0.0f; C.lamTot[c] = 0.0f; C.lamInit[c] = -1.0f;
 }
 
 // ---------------------------------------------------------------- contacts: restitution and the touched (piece 5d)

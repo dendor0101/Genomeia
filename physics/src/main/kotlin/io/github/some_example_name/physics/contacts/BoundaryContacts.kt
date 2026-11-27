@@ -104,7 +104,7 @@ class BoundaryContacts(
     private val optionPierceDepth = config.PIERCE_DEPTH
     private val optionRestFull = config.REST_FULL
     private val optionBpCheck = config.BP_CHECK
-    private val optionXpbdWarmStart = config.XPBD_WARM_START
+    internal val optionXpbdWarmStart = config.XPBD_WARM_START
     private var optionAblegacy = config.abLegacy
     internal val optionContactCompliance = config.CONTACT_COMPLIANCE
     internal val optionContactOmegaPair = config.CONTACT_OMEGA_PAIR
@@ -135,14 +135,14 @@ class BoundaryContacts(
      * ни гибели от перекрытия, а поиску пробоя после отсева по расстоянию тоже не нужны. Замер 10.11,
      * 34 червя: 119 тысяч пар на 3.4 тысячи контактов, и каждый подшаг все они проходили слияние и отбор.
      */
-    private var nearA = IntArray(4096)
-    private var nearB = IntArray(4096)
+    internal var nearA = IntArray(4096)
+    internal var nearB = IntArray(4096)
     // Номер записи покоя стабилен между перестройками широкой фазы. JFR 13.10:
     // повторный поиск по строке rest занимал 5.4% CPU на записи из 5620 тиков.
     // Добавлено 4 байта на кандидата: 4096 пар = 16 КБ (часть L1), 100k пар = 0.4 МБ (часть L2).
     // Массив читается потоком вместе с nearA/B, без новой хеш-таблицы и обхода клеток.
-    private var nearRestSlot = IntArray(4096)
-    private var nearN = 0
+    internal var nearRestSlot = IntArray(4096)
+    internal var nearN = 0
 
     /**
      * СПИСОК ПАР ЖИВЁТ ДОЛЬШЕ ОДНОГО ПОДШАГА.
@@ -680,15 +680,15 @@ class BoundaryContacts(
     private var lam = ContactLambdaCache()
 
     /** Пары, которые могут касаться в позе покоя, — запечены на тело. См. RestPairs. */
-    private var rest = RestPairs.EMPTY
+    internal var rest = RestPairs.EMPTY
     /**
      * Что сейчас с каждой записью rest: REST_NONE; REST_TOUCH — перекрыта в покое и из
      * контактов исключена (см. bonded); REST_SPACING — бывшие соседи, упор на расстоянии
      * покоя вместо суммы радиусов (см. CONTACT_REST_SPACING).
      */
-    private var restState = ByteArray(0)
+    internal var restState = ByteArray(0)
     private var restTouchN = 0
-    private var restSpacingN = 0
+    internal var restSpacingN = 0
     /** Клетка в контактах на этой топологии. */
     private var onBound = BooleanArray(n)
     private var vertCount = verts.size
@@ -3814,7 +3814,7 @@ class BoundaryContacts(
 
         private const val REST_NONE = 0
         private const val REST_TOUCH = 1
-        private const val REST_SPACING = 2
+        internal const val REST_SPACING = 2
 
         /**
          * Наибольший контактный радиус, какой клетка может получить при ЛЮБОМ контуре:

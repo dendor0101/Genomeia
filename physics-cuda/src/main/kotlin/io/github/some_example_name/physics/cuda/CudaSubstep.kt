@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.cuda
 
+import io.github.some_example_name.physics.ContactBuildExport
 import io.github.some_example_name.physics.ContactExport
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
@@ -18,7 +19,8 @@ import java.nio.ByteOrder
  * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а);
  * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
  * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага;
- *   [momentumNote] — касания подшага в нём (кусок 5д): слияние групп и удержание.
+ *   [momentumNote] — касания подшага в нём (кусок 5д): слияние групп и удержание;
+ * - [contactUpload], [contactBuild], [contactSolve] — касания подшага: заливка, сборка списка (кусок 5е), позиционный проход.
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -55,6 +57,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val ctCapKernel = cu.function(module, "ct_cap")
     private val ctApplyKernel = cu.function(module, "ct_apply")
     private val ctRigidKernel = cu.function(module, "ct_rigid")
+    private val cbFlagsKernel = cu.function(module, "cb_flags")
+    private val cbScanKernel = cu.function(module, "cb_scan")
+    private val cbWriteKernel = cu.function(module, "cb_write")
     private val rsTouchedKernel = cu.function(module, "rs_touched")
     private val rsTouchedBonesKernel = cu.function(module, "rs_touched_bones")
     private val rsSolveKernel = cu.function(module, "rs_solve")
@@ -273,39 +278,73 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /**
      * Список касаний подшага (после подготовки у Kotlin) и всё, что читает позиционный проход: заливается рядом с миром
      * (мир — [upload]). Направление обхода — уже переключённое, как в начале solveContacts.
+     *
+     * Со сборкой ([build], кусок 5е) список Kotlin не заливается: место под касания — по числу ближних пар (касаний не
+     * больше), сам список и его длину даёт [contactBuild]. Остальное из [x] (по частице, по кости, глубокие с начала подшага)
+     * — как без сборки.
      */
-    fun contactUpload(x: ContactExport) {
+    fun contactUpload(x: ContactExport, build: ContactBuildExport? = null) {
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
-        ce = x
-        val m = x.count; val n = e.n; val nb = x.boneM.size
+        ce = x; cb = build
+        val m = if (build != null) 0 else x.count
+        val cap = if (build != null) maxOf(1, build.nearN) else m
+        val n = e.n; val nb = x.boneM.size
         ctM = m; ctNb = nb
         ctBackwards = if (x.sweepFlip) !x.backwards else x.backwards
         var table = 64
-        while (table < 4 * maxOf(1, m)) table *= 2
+        while (table < 4 * maxOf(1, cap)) table *= 2
         ctTable = table
         val p = ArrayList<Long>()
         fun f(a: FloatArray) = cu.uploadFloats(a).also { contactOwned.add(it); p.add(it) }
         fun i(a: IntArray) = cu.uploadInts(a).also { contactOwned.add(it); p.add(it) }
         fun b(a: ByteArray) = cu.uploadBytes(a).also { contactOwned.add(it); p.add(it) }
         fun raw(bytes: Long) = cu.alloc(bytes).also { contactOwned.add(it); p.add(it) }
+        // Список касаний: от Kotlin или пустое место под сборку.
+        fun listI(a: IntArray) = i(if (build != null) IntArray(cap) else a)
+        fun listF(a: FloatArray) = f(if (build != null) FloatArray(cap) else a)
+        fun listB(a: ByteArray) = b(if (build != null) ByteArray(cap) else a)
         // Порядок — как поля ContactWorld в substep.cu.
-        i(x.cI); i(x.cJ); dCtNx = f(x.nx); dCtNy = f(x.ny); f(x.rr); dCtLamTot = f(x.lamTot); dCtLamInit = f(x.lamInit)
-        dCtLam = f(FloatArray(m))
-        dCtKind = b(x.kind); b(x.bone); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); b(ByteArray(m))
+        dCtI = listI(x.cI); dCtJ = listI(x.cJ); dCtNx = listF(x.nx); dCtNy = listF(x.ny); dCtRR = listF(x.rr)
+        dCtLamTot = listF(x.lamTot); dCtLamInit = listF(x.lamInit)
+        dCtLam = f(FloatArray(cap))
+        dCtKind = listB(x.kind); dCtBone = listB(x.bone)
+        f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); b(ByteArray(cap))
         f(x.contactRadius); i(x.orgKey); b(x.immune); dCtKill = b(ByteArray(n))
-        i(IntArray(n)); i(IntArray(n + 1)); i(IntArray(n)); i(IntArray(2 * maxOf(1, m)))
+        i(IntArray(n)); i(IntArray(n + 1)); i(IntArray(n)); i(IntArray(2 * maxOf(1, cap)))
         f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); i(IntArray(n))
         dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
         dCtBoneM = f(x.boneM); dCtBoneCx = f(x.boneCx); dCtBoneCy = f(x.boneCy); dCtBoneI = f(x.boneI)
         raw(8L * table); i(IntArray(table))
         i(x.startDeep)
         // отскок (кусок 5г)
-        f(x.vn); i(IntArray(n)); b(ByteArray(m)); f(FloatArray(m)); f(FloatArray(m)); f(FloatArray(m)); b(ByteArray(m))
-        i(IntArray(2 * maxOf(1, m))); f(FloatArray(nb)); f(FloatArray(nb)); f(FloatArray(nb)); b(ByteArray(nb))
+        dCtVn = listF(x.vn); i(IntArray(n)); b(ByteArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap))
+        b(ByteArray(cap))
+        i(IntArray(2 * maxOf(1, cap))); f(FloatArray(nb)); f(FloatArray(nb)); f(FloatArray(nb)); b(ByteArray(nb))
         dRsHits = i(IntArray(1))
-        val ints = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb)
-        val floats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution)
+        // сборка (кусок 5е): ближние пары, записи покоя, по паре — флаг, расстояние касания и место; число касаний
+        val near = build?.nearN ?: 0
+        i(build?.nearA ?: IntArray(0)); i(build?.nearB ?: IntArray(0)); i(build?.nearRestSlot ?: IntArray(0))
+        i(build?.restStart ?: IntArray(0)); i(build?.restOther ?: IntArray(0)); f(build?.restDist ?: FloatArray(0))
+        b(build?.restSpacing ?: ByteArray(0))
+        dCbFlag = i(IntArray(near)); dCbRR = f(FloatArray(near)); i(IntArray(near)); dCbCount = i(IntArray(1))
+        ctPointers = p
+        ctInts = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb,
+            near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i())
+        ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution)
+        writeContactWorld()
+    }
+
+    private var cb: ContactBuildExport? = null
+    private var ctPointers: List<Long> = emptyList()
+    private var ctInts = IntArray(0)
+    private var ctFloats = FloatArray(0)
+    private var dCtI = 0L; private var dCtJ = 0L; private var dCtRR = 0L; private var dCtBone = 0L; private var dCtVn = 0L
+    private var dCbFlag = 0L; private var dCbRR = 0L; private var dCbCount = 0L
+
+    /** ContactWorld: тот же порядок, что в substep.cu (первое число — длина списка касаний); проверка — contact_probe. */
+    private fun writeContactWorld() {
+        val p = ctPointers; val ints = ctInts; val floats = ctFloats
         val size = (8L * p.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
         check(size == contactBytes) { "ContactWorld: на карте $contactBytes байт, а у хоста $size — поля разошлись с substep.cu" }
         val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
@@ -317,6 +356,48 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             cu.upload(contactAddress, buf, size)
         } finally { MemoryUtil.memFree(buf) }
         if (!contactProbed) { probeOf(contactProbeKernel, p, ints, floats, contactBytes, "ContactWorld"); contactProbed = true }
+    }
+
+    /**
+     * Сборка касаний подшага на карте (buildContacts, кусок 5е; касания залиты [contactUpload] со сборкой): флаг и
+     * расстояние касания на ближнюю пару, места касаний префиксной суммой, запись по местам — порядок пар. Число касаний
+     * читается с карты (по нему — размеры запусков касаний) и пишется в ContactWorld; его же функция и возвращает.
+     */
+    fun contactBuild(): Int {
+        val b = cb ?: error("касания залиты без сборки")
+        var count = 0
+        if (b.nearN > 0) {
+            val blocks = (b.nearN + PARTICLE_THREADS - 1) / PARTICLE_THREADS
+            MemoryStack.stackPush().use { stack -> cu.launch(cbFlagsKernel, blocks, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done()) }
+            MemoryStack.stackPush().use { stack -> cu.launch(cbScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+            MemoryStack.stackPush().use { stack -> cu.launch(cbWriteKernel, blocks, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done()) }
+            val a = IntArray(1); cu.readInts(dCbCount, a); count = a[0]
+        }
+        ctM = count
+        ctInts[0] = count
+        writeContactWorld()
+        return count
+    }
+
+    /** Список касаний на карте (после сборки или как залит): всё, что пишет writeContact. */
+    class ContactList(val cI: IntArray, val cJ: IntArray, val nx: FloatArray, val ny: FloatArray, val rr: FloatArray,
+                      val kind: ByteArray, val bone: ByteArray, val vn: FloatArray, val lam: FloatArray, val lamTot: FloatArray,
+                      val lamInit: FloatArray)
+
+    /** По ближней паре после сборки: касается ли и её расстояние упора (у пары дальше суммы радиусов — сама сумма). */
+    fun buildPairs(): Pair<IntArray, FloatArray> {
+        val near = cb?.nearN ?: 0
+        val flags = IntArray(near); val rr = FloatArray(near)
+        if (near > 0) { cu.readInts(dCbFlag, flags, near); cu.readFloats(dCbRR, rr, near) }
+        return flags to rr
+    }
+
+    fun contactList(): ContactList {
+        val m = ctM
+        fun floats(ptr: Long) = FloatArray(m).also { if (m > 0) cu.readFloats(ptr, it, m) }
+        fun ints(ptr: Long) = IntArray(m).also { if (m > 0) cu.readInts(ptr, it, m) }
+        return ContactList(ints(dCtI), ints(dCtJ), floats(dCtNx), floats(dCtNy), floats(dCtRR), readBytes(dCtKind, m),
+            readBytes(dCtBone, m), floats(dCtVn), floats(dCtLam), floats(dCtLamTot), floats(dCtLamInit))
     }
 
     /**
