@@ -61,7 +61,7 @@ tasks.register('cudaKernelCheck', JavaExec) {
 // gradlew --no-daemon :physics-cuda:cudaSubstepCheck -Pcells=20000 -PmaxBody=1000
 tasks.register('cudaSubstepCheck', JavaExec) {
   group = 'verification'
-  description = 'CUDA: подшаг без касаний (обход блоков, скорости, сопротивление среды, учёт импульса) против Kotlin — биты и время'
+  description = 'CUDA: подшаг без касаний (обход блоков, скорости, сопротивление среды, учёт импульса, мышцы и рост по подшагам) против Kotlin — биты и время'
   classpath = sourceSets.main.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaSubstepCheckKt'
   workingDir = rootProject.projectDir
@@ -69,6 +69,8 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('bounds')) systemProperty 'cuda.bounds', project.property('bounds')
   if (project.hasProperty('jitter')) systemProperty 'cuda.jitter', project.property('jitter')
   if (project.hasProperty('gravity')) systemProperty 'cuda.gravity', project.property('gravity')
+  if (project.hasProperty('ticks')) systemProperty 'cuda.ticks', project.property('ticks')
+  if (project.hasProperty('soft')) systemProperty 'cuda.soft', project.property('soft')
   if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']

@@ -67,6 +67,8 @@ class SubstepExport(
     val drag: DragExport,
     /** Учёт импульса за тик (кусок 3). */
     val momentum: MomentumExport,
+    /** Вход тика: плавность мышц и дорастания по подшагам (кусок 4) — списки на момент выгрузки. */
+    val tick: TickInputExport,
 ) {
     companion object {
         // Константы закона — значения, которые видит решатель (const val сворачиваются компилятором).
@@ -170,6 +172,34 @@ class MomentumExport(
     val minArm2: Double,
 )
 
+/**
+ * ВХОД ТИКА (кусок 4 этапа 2): что шаг мышц и дорастание — раз в тик, до решателя, на процессоре (PhysicsWorld.stepInputs:
+ * updateMuscles, advanceCellScales, easeNewborn) — оставляют подшагам. Шаг мышц пересчитывает связи и треугольники вокруг
+ * сдвинувшихся клеток: волокно и мягкость — сразу, множитель клетки — плавно по подшагам (applyCellScaleLerp, списки
+ * «было → станет»); дорастание — длину и площадь покоя молодой ткани по подшагам (applyGrowthLerp) и цели дорастания
+ * сразу; мышцы-кластеры — активацию по подшагам (updateMuscleScale).
+ *
+ * Списки здесь — уже по связям и рабочим номерам треугольников: цепочки связей рёбер развёрнуты, а то, что проходы Kotlin
+ * пропускают (у плавности мышцы — треугольник вне рабочих, у дорастания — ещё порванное ребро и мёртвый треугольник), не
+ * попадает. Пропуск в Kotlin проверяется на каждом подшаге, но между подшагами без событий топологии он не меняется, а
+ * событий карта не исполняет.
+ */
+class TickInputExport(
+    /** Плавность множителя клетки: связь, было, стало; волокно (cos² к волокну) и мягкость этой связи — сразу. */
+    val scaleLink: IntArray, val scaleLinkFrom: FloatArray, val scaleLinkTo: FloatArray,
+    val scaleLinkC2: FloatArray, val scaleLinkSoft: FloatArray,
+    /** Треугольник (рабочий номер), было, стало; постоянный номер, его волокно и мягкость — сразу. */
+    val scaleTri: IntArray, val scaleTriFrom: FloatArray, val scaleTriTo: FloatArray,
+    val scaleTriId: IntArray, val scaleTriFiber: ByteArray, val scaleTriSoft: FloatArray,
+    /** Дорастание: длина покоя связи (было, стало) и её цель дорастания — сразу; площадь покоя треугольника. */
+    val growLink: IntArray, val growLinkFrom: FloatArray, val growLinkTo: FloatArray, val growLinkTarget: FloatArray,
+    val growTri: IntArray, val growTriFrom: FloatArray, val growTriTo: FloatArray,
+    /** Мышцы-кластеры: активация в начале и в конце тика, сокращение при полной активации. */
+    val activationPrev: FloatArray, val activation: FloatArray, val contraction: Float,
+    /** Волокно и мягкость ведутся (fibersOn, softnessOn): иначе их массивов у карты нет. */
+    val fibersOn: Boolean, val softnessOn: Boolean,
+)
+
 /** Выгрузка обхода блоков на шаге [h] (см. SubstepExport). */
 fun BodyState.exportSubstep(h: Float): SubstepExport {
     val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
@@ -264,6 +294,59 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
             outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.parentArray.copyOf(n),
             orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
         ),
+        tick = exportTickInput(),
+    )
+}
+
+/** Вход тика для карты (см. TickInputExport): звать после входов тика (PhysicsWorld.stepInputs), до подшагов. */
+fun BodyState.exportTickInput(): TickInputExport {
+    val slot = constraintBlocks?.triangleSlot ?: error("нет раскладки блоков: мир ещё не собран")
+    // Плавность мышцы клетки: связи цепочки ребра получают одно значение (lerpEdgeRange), треугольник — если он рабочий.
+    val sl = ArrayList<Int>(); val sf = ArrayList<Float>(); val st = ArrayList<Float>()
+    for (k in 0 until lerpEdgeN) {
+        var c = conOfEdge[lerpEdgeIds[k]]
+        while (c >= 0) { sl.add(c); sf.add(lerpEdgeFrom[k]); st.add(lerpEdgeTo[k]); c = conNextForEdge[c] }
+    }
+    val tw = ArrayList<Int>(); val tf = ArrayList<Float>(); val tt = ArrayList<Float>()
+    for (k in 0 until lerpTriN) {
+        val w = slot[lerpTriIds[k]]
+        if (w !in 0 until triCount) continue
+        tw.add(w); tf.add(lerpTriFrom[k]); tt.add(lerpTriTo[k])
+    }
+    // Дорастание: записи ребра — по его цепочке связей подряд; порванное ребро — целиком мимо (applyGrowthLerp).
+    val gl = ArrayList<Int>(); val gf = ArrayList<Float>(); val gt = ArrayList<Float>()
+    var k = 0
+    while (k < growLerpN) {
+        val e = growLerpEdge[k]
+        var c = if (baked.edgeDead[e]) -1 else conOfEdge[e]
+        while (k < growLerpN && growLerpEdge[k] == e) {
+            if (c >= 0) { gl.add(c); gf.add(growLerpFrom[k]); gt.add(growLerpTo[k]); c = conNextForEdge[c] }
+            k++
+        }
+    }
+    val gw = ArrayList<Int>(); val gwf = ArrayList<Float>(); val gwt = ArrayList<Float>()
+    for (q in 0 until growLerpTriN) {
+        val id = growLerpTri[q]
+        val w = slot[id]
+        if (w !in 0 until triCount || !baked.triAlive[id]) continue
+        gw.add(w); gwf.add(growLerpTriFrom[q]); gwt.add(growLerpTriTo[q])
+    }
+    check(muscleScaleOf.size == muscleActivation.size) { "мышц-кластеров ${muscleActivation.size}, а множителей ${muscleScaleOf.size}" }
+    val prev = if (muscleActivationPrev.size == muscleActivation.size) muscleActivationPrev.copyOf() else FloatArray(muscleActivation.size)
+    val fibers = fibersOn; val soft = softnessOn
+    return TickInputExport(
+        scaleLink = sl.toIntArray(), scaleLinkFrom = sf.toFloatArray(), scaleLinkTo = st.toFloatArray(),
+        scaleLinkC2 = if (fibers) FloatArray(sl.size) { conFiberC2[sl[it]] } else FloatArray(0),
+        scaleLinkSoft = if (soft) FloatArray(sl.size) { conSoftness[sl[it]] } else FloatArray(0),
+        scaleTri = tw.toIntArray(), scaleTriFrom = tf.toFloatArray(), scaleTriTo = tt.toFloatArray(),
+        scaleTriId = IntArray(tw.size) { triId[tw[it]] },
+        scaleTriFiber = if (fibers) ByteArray(tw.size) { if (triFiberById[triId[tw[it]]]) 1 else 0 } else ByteArray(0),
+        scaleTriSoft = if (soft) FloatArray(tw.size) { triSoftness[tw[it]] } else FloatArray(0),
+        growLink = gl.toIntArray(), growLinkFrom = gf.toFloatArray(), growLinkTo = gt.toFloatArray(),
+        growLinkTarget = FloatArray(gl.size) { conGrowTarget[gl[it]] },
+        growTri = gw.toIntArray(), growTriFrom = gwf.toFloatArray(), growTriTo = gwt.toFloatArray(),
+        activationPrev = prev, activation = muscleActivation.copyOf(), contraction = muscleContraction,
+        fibersOn = fibers, softnessOn = soft,
     )
 }
 
@@ -512,6 +595,16 @@ fun BodyState.momentumCancelReference() {
     if (!cancelSpinOn) return
     momentumCancel(); clampSpeed()
 }
+
+/** Начало подшага [step], как в solveSubsteps: активация мышц-кластеров, плавность мышц клеток и дорастания. */
+fun BodyState.substepLerpsReference(step: Int) {
+    updateMuscleScale((step + 1).toFloat() / SUBSTEPS)
+    applyCellScaleLerp(step, SUBSTEPS)
+    applyGrowthLerp(step, SUBSTEPS)
+}
+
+/** Номер структуры мира: меняется с каждым событием топологии (рождение, разрыв) — тогда карте нужна полная заливка. */
+fun BodyState.structureStamp(): Int = structureVersion
 
 /** Список у порога набора [b] (ConstraintBlocks.nearItems) — для сверки с картой. */
 fun BodyState.nearListOf(b: Int): IntArray {

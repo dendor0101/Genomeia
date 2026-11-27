@@ -1,6 +1,8 @@
 package io.github.some_example_name.physics.cuda
 
+import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
+import io.github.some_example_name.physics.TickInputExport
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import java.nio.ByteOrder
@@ -35,9 +37,17 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val momPairsKernel = cu.function(module, "momentum_pairs")
     private val momGroupsKernel = cu.function(module, "momentum_groups")
     private val momApplyKernel = cu.function(module, "momentum_apply")
+    private val tickInputKernel = cu.function(module, "tick_input")
+    private val lerpsKernel = cu.function(module, "substep_lerps")
+    private val tickProbeKernel = cu.function(module, "tick_probe")
     private val worldAddress: Long
     private val worldBytes: Long
-    init { val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b }
+    private val tickAddress: Long
+    private val tickBytes: Long
+    init {
+        val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b
+        val (c, d) = cu.global(module, "T"); tickAddress = c; tickBytes = d
+    }
     val registers: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_NUM_REGS)
 
     private val owned = ArrayList<Long>()
@@ -58,6 +68,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dJitterX = 0L; private var dJitterY = 0L; private var dAnchorX = 0L; private var dAnchorY = 0L
     private var dFlowVX = 0L; private var dFlowVY = 0L; private var dComAccX = 0L; private var dComAccY = 0L; private var dOrgDrift2 = 0L
     private var dParent = 0L
+    private var dConRest = 0L; private var dConCellScale = 0L; private var dMuscleScale = 0L; private var dGrowTarget = 0L
+    private var dTriRest2 = 0L; private var dTriCellScale = 0L
 
     /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
@@ -81,13 +93,13 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // наборы
         i(e.firstParticle); b(e.active)
         // связи
-        i(e.conA); i(e.conB); f(e.conRest); i(e.conMuscle); b(e.conDead)
-        b(e.conBoundary); f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
-        f(e.muscleScaleOf); f(e.conGrowTarget); b(e.conTendon)
+        i(e.conA); i(e.conB); dConRest = f(e.conRest); i(e.conMuscle); b(e.conDead)
+        b(e.conBoundary); dConCellScale = f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
+        dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget); b(e.conTendon)
         i(e.links.bucketGroup); i(e.links.groupStart); i(e.links.items)
         // площади
-        i(e.triA); i(e.triB); i(e.triC); f(e.triRest2); i(e.triMuscle)
-        f(e.triCellScale); f(e.triSoftness); b(e.triAliveById); i(e.triId)
+        i(e.triA); i(e.triB); i(e.triC); dTriRest2 = f(e.triRest2); i(e.triMuscle)
+        dTriCellScale = f(e.triCellScale); f(e.triSoftness); b(e.triAliveById); i(e.triId)
         b(e.triFiberById)
         i(e.areas.bucketGroup); i(e.areas.groupStart); i(e.areas.items)
         // изгибы
@@ -127,7 +139,88 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         repeat(7) { d(DoubleArray(e.n)) } // масса, центр x и y, импульс x и y, момент, инерция
         d(doubleArrayOf(mo.minArm2)); d(DoubleArray(6 * pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs))
         writeWorld(p)
+        // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
+        tickInput(e.tick)
     }
+
+    // --- вход тика (кусок 4) ---
+
+    private val tickOwned = ArrayList<Long>()
+    private var tickPointers: List<Long> = emptyList()
+    private var tickInts = IntArray(0)
+    private var tickContraction = 0.0f
+
+    /**
+     * Вход тика (после PhysicsWorld.stepInputs у Kotlin): списки плавности мышц клеток и дорастания, волокно и мягкость
+     * задетых связей и треугольников, цели дорастания, активации мышц-кластеров. Сразу применяется то, что Kotlin уже
+     * записал (tick_input); плавность идёт по подшагам ([substepLerps]).
+     */
+    fun tickInput(t: TickInputExport) {
+        for (ptr in tickOwned) cu.free(ptr)
+        tickOwned.clear()
+        val p = ArrayList<Long>()
+        fun f(a: FloatArray) = cu.uploadFloats(a).also { tickOwned.add(it); p.add(it) }
+        fun i(a: IntArray) = cu.uploadInts(a).also { tickOwned.add(it); p.add(it) }
+        fun b(a: ByteArray) = cu.uploadBytes(a).also { tickOwned.add(it); p.add(it) }
+        // Порядок — как поля TickInput в substep.cu.
+        i(t.scaleLink); f(t.scaleLinkFrom); f(t.scaleLinkTo); f(t.scaleLinkC2); f(t.scaleLinkSoft)
+        i(t.scaleTri); f(t.scaleTriFrom); f(t.scaleTriTo); i(t.scaleTriId); b(t.scaleTriFiber); f(t.scaleTriSoft)
+        i(t.growLink); f(t.growLinkFrom); f(t.growLinkTo); f(t.growLinkTarget)
+        i(t.growTri); f(t.growTriFrom); f(t.growTriTo)
+        f(t.activationPrev); f(t.activation)
+        tickPointers = p
+        tickInts = intArrayOf(t.scaleLink.size, t.scaleTri.size, t.growLink.size, t.growTri.size, t.activation.size,
+            t.fibersOn.i(), t.softnessOn.i())
+        tickContraction = t.contraction
+        writeTick()
+        val n = maxOf(tickInts[0], tickInts[1], tickInts[2])
+        if (n > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(tickInputKernel, (n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+    }
+
+    /**
+     * Начало подшага [step]: активация мышц-кластеров, плавность мышц клеток и дорастания. После последнего подшага тика
+     * списки пустеют, как у Kotlin (активации остаются: Kotlin пересчитывает их каждый подшаг из тех же чисел).
+     */
+    fun substepLerps(step: Int) {
+        val n = maxOf(tickInts[0], tickInts[1], tickInts[2], tickInts[3], tickInts[4])
+        if (n > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(lerpsKernel, (n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
+                KernelArgs(stack, 2).int(step).int(SUBSTEPS).done())
+        }
+        if (step == SUBSTEPS - 1 && (tickInts[0] or tickInts[1] or tickInts[2] or tickInts[3]) != 0) {
+            for (k in 0..3) tickInts[k] = 0
+            writeTick()
+        }
+    }
+
+    /** TickInput: тот же порядок, что в substep.cu; проверка — tick_probe. */
+    private fun writeTick() {
+        val floats = floatArrayOf(tickContraction)
+        val size = (8L * tickPointers.size + 4L * (tickInts.size + floats.size) + 7) / 8 * 8
+        check(size == tickBytes) { "TickInput: на карте $tickBytes байт, а у хоста $size — поля разошлись с substep.cu" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (ptr in tickPointers) buf.putLong(ptr)
+            for (v in tickInts) buf.putInt(v)
+            for (v in floats) buf.putFloat(v)
+            buf.flip()
+            cu.upload(tickAddress, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        // Раскладка от запуска к запуску не меняется: проверки на первой записи хватает (проба ждёт карту — раз в тик дорого).
+        if (!tickProbed) { probeOf(tickProbeKernel, tickPointers, tickInts, floats, tickBytes, "TickInput"); tickProbed = true }
+    }
+
+    private var tickProbed = false
+
+    /** Множители и длины, которые ведёт вход тика: длина покоя связей, множитель клетки связей и треугольников, площадь покоя. */
+    fun readConRest(out: FloatArray) = cu.readFloats(dConRest, out, e.conRest.size)
+    fun readConCellScale(out: FloatArray) = cu.readFloats(dConCellScale, out, e.conCellScale.size)
+    fun readTriCellScale(out: FloatArray) = cu.readFloats(dTriCellScale, out, e.triCellScale.size)
+    fun readTriRest2(out: FloatArray) = cu.readFloats(dTriRest2, out, e.triRest2.size)
+    fun readMuscleScale(out: FloatArray) { if (e.muscleScaleOf.isNotEmpty()) cu.readFloats(dMuscleScale, out, e.muscleScaleOf.size) }
+    fun readGrowTarget(out: FloatArray) { if (e.conGrowTarget.isNotEmpty()) cu.readFloats(dGrowTarget, out, e.conGrowTarget.size) }
 
     /** DeviceWorld: указатели по 8 байт, затем int и float по 4 — тот же порядок, что в substep.cu; проверка — world_probe. */
     private fun writeWorld(pointers: List<Long>) {
@@ -161,21 +254,24 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             buf.flip()
             cu.upload(worldAddress, buf, size)
         } finally { MemoryUtil.memFree(buf) }
-        probe(pointers, ints, floats)
+        probeOf(probeKernel, pointers, ints, floats, worldBytes, "DeviceWorld")
     }
 
-    /** Концы каждой группы полей так, как их читает карта: разойдись порядок — расхождение видно сразу, а не по битам. */
-    private fun probe(pointers: List<Long>, ints: IntArray, floats: FloatArray) {
-        val out = keep(cu.alloc(8L * 7))
-        MemoryStack.stackPush().use { stack ->
-            cu.launch(probeKernel, 1, 1, 0, KernelArgs(stack, 1).ptr(out).done())
-        }
-        val got = IntArray(14)
-        cu.readInts(out, got)
-        fun long(k: Int) = (got[2 * k].toLong() and 0xFFFFFFFFL) or (got[2 * k + 1].toLong() shl 32)
-        val want = longArrayOf(pointers.first(), pointers.last(), ints.first().toLong(), ints.last().toLong(),
-            floats.first().toRawBits().toLong(), floats.last().toRawBits().toLong(), worldBytes)
-        for (k in want.indices) check(long(k) == want[k]) { "DeviceWorld: поле $k на карте ${long(k)}, у хоста ${want[k]}" }
+    /**
+     * Концы каждой группы полей структуры в памяти констант так, как их читает карта (ядро [kernel]): разойдись порядок —
+     * расхождение видно сразу, а не по битам.
+     */
+    private fun probeOf(kernel: Long, pointers: List<Long>, ints: IntArray, floats: FloatArray, bytes: Long, name: String) {
+        val out = cu.alloc(8L * 7)
+        try {
+            MemoryStack.stackPush().use { stack -> cu.launch(kernel, 1, 1, 0, KernelArgs(stack, 1).ptr(out).done()) }
+            val got = IntArray(14)
+            cu.readInts(out, got)
+            fun long(k: Int) = (got[2 * k].toLong() and 0xFFFFFFFFL) or (got[2 * k + 1].toLong() shl 32)
+            val want = longArrayOf(pointers.first(), pointers.last(), ints.first().toLong(), ints.last().toLong(),
+                floats.first().toRawBits().toLong(), floats.last().toRawBits().toLong(), bytes)
+            for (k in want.indices) check(long(k) == want[k]) { "$name: поле $k на карте ${long(k)}, у хоста ${want[k]}" }
+        } finally { cu.free(out) }
     }
 
     private fun areaFlags(): Int =
@@ -381,7 +477,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     private fun freeAll() { for (ptr in owned) cu.free(ptr); owned.clear() }
 
-    override fun close() { freeAll(); cu.unload(module) }
+    override fun close() {
+        freeAll()
+        for (ptr in tickOwned) cu.free(ptr)
+        tickOwned.clear()
+        cu.unload(module)
+    }
 
     companion object {
         /** Нитей на блок у поштучных проходов (по частице на нить). */

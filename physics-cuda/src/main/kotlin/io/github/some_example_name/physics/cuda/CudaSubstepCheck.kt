@@ -11,11 +11,17 @@ import io.github.some_example_name.physics.bucketStageReference
 import io.github.some_example_name.physics.dragSnapshot
 import io.github.some_example_name.physics.drainIntegrateMarks
 import io.github.some_example_name.physics.exportSubstep
+import io.github.some_example_name.physics.exportTickInput
+import io.github.some_example_name.physics.lab.stands.GenomeBodies
+import io.github.some_example_name.physics.lab.stands.StandBody
+import io.github.some_example_name.physics.lab.stands.StandWorld
 import io.github.some_example_name.physics.momentumBeginReference
 import io.github.some_example_name.physics.momentumCancelReference
 import io.github.some_example_name.physics.momentumSnapshot
 import io.github.some_example_name.physics.nearListOf
 import io.github.some_example_name.physics.normalDragReference
+import io.github.some_example_name.physics.structureStamp
+import io.github.some_example_name.physics.substepLerpsReference
 import io.github.some_example_name.physics.tickMotionReference
 import io.github.some_example_name.physics.velocityBeginReference
 import io.github.some_example_name.physics.velocityEndReference
@@ -25,10 +31,10 @@ import java.util.Locale
 import kotlin.system.exitProcess
 
 /**
- * ЭТАП 2: ОБХОД БЛОКОВ ПОДШАГА НА КАРТЕ ПРОТИВ KOTLIN (27.11.2026, CUDA_PORT.md).
+ * ЭТАП 2: ПОДШАГ НА КАРТЕ ПРОТИВ KOTLIN (27.11.2026, CUDA_PORT.md).
  *
  * Мир — как у cudaLinkBench (тела геномов, дыхание, закон цветов), встряхнут; изгиб включён (уровень 4), чтобы его ядро
- * работало. Три части:
+ * работало. Части:
  * 1. По стадиям, в порядке подшага: блоки — интегрирование, связи, створки, ранние пределы, площади, изгибы, кости,
  *    поздние пределы; швы — те же без интегрирования; общий предел — блоки, затем швы. После каждой стадии — все x и y
  *    побитово (после интегрирования ещё prevX, prevY, vy и касание пола), после ранних пределов — списки у порога, в конце
@@ -39,15 +45,20 @@ import kotlin.system.exitProcess
  *    проход, начало, конец, последний подшаг (начало, вязкость, сопротивление среды, конец со средой, снятие импульса):
  *    x, y, vx, vy, учёт импульса (снимок, внешний импульс в double, удержанные, корни групп), сопротивление среды (дрожь
  *    тика, места и удаление покоя, запас среды, суммы).
- * 4. Подшаги без касаний подряд (2 тика): начало тика, обход блоков, скорости, на последнем подшаге — вязкость,
- *    сопротивление среды и снятие импульса; всё то же после каждого подшага.
- * 5. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
+ * 4. Подшаги без касаний подряд (2 тика): начало тика, плавность мышц и роста, обход блоков, скорости, на последнем
+ *    подшаге — вязкость, сопротивление среды и снятие импульса; всё то же после каждого подшага, и множители и длины
+ *    покоя, которые ведёт вход тика.
+ * 5. Тики со входами на дышащем мире (-Dcuda.ticks, по умолчанию 3): у Kotlin — входы тика (дыхание, шаг мышц клеток), у
+ *    карты — только вход тика, её мир живёт через тики; затем подшаги тика.
+ * 6. Рост: небольшой мир растущих тел геномов, 8 тиков; в тике с рождением клетки мир заливается целиком.
+ * 7. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
  *    воркерах, карта.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
  *
  * gradlew --no-daemon :physics-cuda:cudaSubstepCheck -Pcells=20000 -PmaxBody=1000   (нужен substep.ptx — compileCudaKernels)
  * -Dcuda.bounds=1 — рамка мира впритык к телам: интегрирование упирается в неё (частицы, кости).
  * -Dcuda.gravity=-0.5 — гравитация мира: быстрый проход скоростей не допущен, проверяется обычный с гравитацией.
+ * -Dcuda.soft=1 — мягкость у каждой третьей клетки: мягкие ядра и мягкость во входе тика.
  */
 fun main(args: Array<String>) {
     Locale.setDefault(Locale.ROOT)
@@ -60,6 +71,8 @@ fun main(args: Array<String>) {
         ?: run { println("CUDA_SUBSTEP нет substep.ptx: сначала compileCudaKernels"); exitProcess(2) }
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
     val (world, breathing) = genomeWorld(cells, maxBody, pool)
+    // -Dcuda.soft=1 — мягкость у каждой третьей клетки (0.7): мягкие ядра связей и площадей и мягкость во входе тика.
+    if (System.getProperty("cuda.soft") == "1") for (i in 0 until world.world.state.n step 3) world.world.setSoftness(i, 0.7f)
     for (tick in 0 until warm) { breathe(world, breathing, tick); world.step() }
     val st = world.world.state
     // Встряска — в долях средней длины связи (-Dcuda.jitter, по умолчанию 0.02): абсолютная встряска замера связей (±0.02)
@@ -96,6 +109,9 @@ fun main(args: Array<String>) {
             System.getProperty("cuda.gravity")?.toFloatOrNull()?.let { st.environment.gravityY = it }
             if (allOk && !velocities(st, gpu, h)) allOk = false
             if (allOk && !substeps(st, gpu, h, 2 * SUBSTEPS)) allOk = false
+            val ticks = (System.getProperty("cuda.ticks")?.toIntOrNull() ?: 3).coerceAtLeast(1)
+            if (allOk && !ticksWithInputs(world, breathing, gpu, h, ticks, warm)) allOk = false
+            if (allOk && !growthTicks(pool, gpu, h, 2 * GROW_PERIOD)) allOk = false
             times(st, gpu, h, pool)
         }
     }
@@ -226,9 +242,40 @@ private fun velocities(st: BodyState, gpu: CudaSubstep, h: Float): Boolean {
 }
 
 /**
- * Часть 4: подшаги без касаний подряд — начало тика (положения и учёт импульса), обход блоков и скорости (на последнем
- * подшаге тика — вязкость, сопротивление среды, изотропная среда, снятие импульса с потолком скорости), [count] подшагов.
- * Это ещё не подшаг игры: нет касаний, липучек, мышц и роста по подшагам — обе стороны пропускают одно и то же.
+ * Подшаг [step] тика на обеих сторонах — в порядке solveTick и solveSubsteps без касаний и липучек: в начале тика положения
+ * и учёт импульса, в начале подшага плавность мышц и роста, обход блоков, скорости (на последнем подшаге — вязкость,
+ * сопротивление среды, изотропная среда, снятие импульса с потолком скорости).
+ */
+private fun bothSubstep(st: BodyState, gpu: CudaSubstep, h: Float, step: Int) {
+    val last = step == SUBSTEPS - 1
+    if (step == 0) {
+        st.tickMotionReference(); gpu.tickBegin()
+        st.momentumBeginReference(); gpu.momentumBegin()
+    }
+    st.substepLerpsReference(step); gpu.substepLerps(step)
+    st.sweepBackwards = !st.sweepBackwards
+    st.slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
+    st.blockIterationReference(h)
+    gpu.iteration(st.sweepBackwards, st.slowConstraintsNow)
+    val fast = st.velocityFastNow(step)
+    st.velocityBeginReference(h, fast); gpu.velocityBegin(fast)
+    if (last) {
+        st.viscosityReference(h); gpu.viscosity()
+        st.normalDragReference(h); gpu.normalDrag()
+    }
+    st.velocityEndReference(h, fast, last); if (!fast) gpu.velocityEnd(last)
+    if (last) { st.momentumCancelReference(); gpu.momentumCancel() }
+}
+
+/** Всё, что сверяется после подшага; [dragged] — сопротивление среды уже было (его рабочие суммы есть у обеих сторон). */
+private fun sameSubstep(st: BodyState, gpu: CudaSubstep, name: String, dead0: Int, dragged: Boolean): Boolean =
+    noErrors(gpu, name, st, dead0) && samePositions(st, gpu, name) && sameIntegration(st, gpu, name) &&
+        sameVelocities(st, gpu, name) && sameMomentum(st, gpu, name) && sameDrag(st, gpu, name, organisms = dragged) &&
+        sameLerps(st, gpu, name)
+
+/**
+ * Часть 4: подшаги без касаний подряд ([count]) — см. bothSubstep, входов тика между тиками нет (списки плавности после
+ * прошлого тика пусты у обеих сторон). Это ещё не подшаг игры: нет касаний и липучек — обе стороны пропускают одно и то же.
  */
 private fun substeps(st: BodyState, gpu: CudaSubstep, h: Float, count: Int): Boolean {
     val marks0 = st.drainIntegrateMarks().first
@@ -237,27 +284,9 @@ private fun substeps(st: BodyState, gpu: CudaSubstep, h: Float, count: Int): Boo
     var dragged = false
     for (s in 0 until count) {
         val step = s % SUBSTEPS
-        val last = step == SUBSTEPS - 1
-        if (step == 0) {
-            st.tickMotionReference(); gpu.tickBegin()
-            st.momentumBeginReference(); gpu.momentumBegin()
-        }
-        st.sweepBackwards = !st.sweepBackwards
-        st.slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
-        st.blockIterationReference(h)
-        gpu.iteration(st.sweepBackwards, st.slowConstraintsNow)
-        val fast = st.velocityFastNow(step)
-        st.velocityBeginReference(h, fast); gpu.velocityBegin(fast)
-        if (last) {
-            st.viscosityReference(h); gpu.viscosity()
-            st.normalDragReference(h); gpu.normalDrag()
-            dragged = true
-        }
-        st.velocityEndReference(h, fast, last); if (!fast) gpu.velocityEnd(last)
-        if (last) { st.momentumCancelReference(); gpu.momentumCancel() }
-        val name = "подшаг ${s + 1}"
-        if (!noErrors(gpu, name, st, dead0) || !samePositions(st, gpu, name) || !sameIntegration(st, gpu, name) ||
-            !sameVelocities(st, gpu, name) || !sameMomentum(st, gpu, name) || !sameDrag(st, gpu, name, organisms = dragged)) return false
+        bothSubstep(st, gpu, h, step)
+        if (step == SUBSTEPS - 1) dragged = true
+        if (!sameSubstep(st, gpu, "подшаг ${s + 1}", dead0, dragged)) return false
     }
     // Сколько групп учёта импульса было и сколько из них удержано (рамка, опора, неподвижная частица) — в последнем тике.
     val m = st.momentumSnapshot()
@@ -266,6 +295,109 @@ private fun substeps(st: BodyState, gpu: CudaSubstep, h: Float, count: Int): Boo
     println("CUDA_SUBSTEP подшаги без касаний: $count подряд (${count / SUBSTEPS} тика) — побитово: положения, скорости, " +
         "учёт импульса (групп ${roots.size}, удержанных ${roots.count { m.blocked[it] }}), сопротивление среды")
     return true
+}
+
+/**
+ * Часть 5: тики со входами на дышащем мире — каждый тик Kotlin делает входы тика (команда дыхания, шаг мышц клеток:
+ * StandWorld.stepInputs), карта получает только вход тика (списки плавности, волокно и мягкость задетых, цели дорастания,
+ * активации кластеров), её мир живёт через тики; затем подшаги тика на обеих сторонах. [firstTick] — номер тика дыхания.
+ */
+private fun ticksWithInputs(world: StandWorld, breathing: List<StandBody>, gpu: CudaSubstep, h: Float, ticks: Int,
+                            firstTick: Int): Boolean {
+    val st = world.world.state
+    gpu.upload(st.exportSubstep(h), st.drainIntegrateMarks().first)
+    val dead0 = deadLinks(st)
+    var links = 0; var tris = 0
+    for (t in 0 until ticks) {
+        breathe(world, breathing, firstTick + t)
+        val stamp = st.structureStamp()
+        world.stepInputs()
+        if (st.structureStamp() != stamp) { println("CUDA_SUBSTEP тик ${t + 1}: событие топологии во входах тика — сцена не годится"); return false }
+        val input = st.exportTickInput()
+        links += input.scaleLink.size; tris += input.scaleTri.size
+        gpu.tickInput(input)
+        for (step in 0 until SUBSTEPS) {
+            bothSubstep(st, gpu, h, step)
+            if (!sameSubstep(st, gpu, "тик ${t + 1}, подшаг ${step + 1}", dead0, dragged = t > 0 || step == SUBSTEPS - 1)) return false
+        }
+    }
+    if (links == 0 && tris == 0) { println("CUDA_SUBSTEP тики со входами: мышцы не двигались — плавность не проверена"); return false }
+    val last = st.exportTickInput()
+    println("CUDA_SUBSTEP тики со входами: $ticks тика (${ticks * SUBSTEPS} подшагов), мир карты живёт через тики, плавность мышц " +
+        "клеток — $links связей и $tris треугольников за все тики — побитово (волокно ${last.fibersOn}, мягкость " +
+        "${last.softnessOn}, мышц-кластеров ${last.activation.size})")
+    return true
+}
+
+/**
+ * Часть 6: рост — небольшой мир растущих тел геномов (зигота, стадии раз в [GROW_PERIOD] тиков), сначала [GROW_WARM] тиков
+ * мира целиком (с касаниями), затем [ticks] тиков: входы тика у Kotlin (рождения клеток по плану, дорастание), подшаги на
+ * обеих сторонах. Рождение — событие топологии, его карта не исполняет: в тике с рождением мир заливается на карту целиком
+ * (сверяются подшаги этого тика), в тике без рождения — только вход тика.
+ */
+private fun growthTicks(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int): Boolean {
+    val entries = GenomeBodies.entries.filter { it.cells in 80..300 && it.stages > 2 }.shuffled(java.util.Random(20261127L)).take(4)
+    val shapes = entries.map { GenomeBodies.shape(it.slug) }.filter { it.genome != null }
+    if (shapes.isEmpty()) { println("CUDA_SUBSTEP рост: нет тел геномов со стадиями"); return false }
+    val world = StandWorld(pool).also { it.noSleep() }
+    var cx = 0.0
+    for (s in shapes) {
+        cx += s.halfWidth + 2.0
+        val z = s.genome!!.zygote
+        world.growing(s, cx + s.x[z], s.y[z], seed = z, period = GROW_PERIOD, batch = 0)
+        cx += s.halfWidth + 2.0
+    }
+    repeat(GROW_WARM) { world.step() }
+    val st = world.world.state
+    st.contactsOn = false
+    st.bendLevel = 4
+    var full = 0; var inputs = 0; var links = 0; var tris = 0; var grown = 0
+    var dead0 = deadLinks(st)
+    // Сопротивление среды уже было на карте после её заливки: до того её рабочие суммы — нули, а у Kotlin — с прошлых тиков.
+    var dragged = false
+    for (t in 0 until ticks) {
+        val stamp = st.structureStamp()
+        world.stepInputs()
+        val input = st.exportTickInput()
+        links += input.growLink.size; tris += input.growTri.size
+        if (t == 0 || st.structureStamp() != stamp) {
+            gpu.upload(st.exportSubstep(h), st.drainIntegrateMarks().first) // вход тика едет в выгрузке
+            dead0 = deadLinks(st)
+            dragged = false
+            full++
+        } else { gpu.tickInput(input); inputs++ }
+        for (step in 0 until SUBSTEPS) {
+            bothSubstep(st, gpu, h, step)
+            if (step == SUBSTEPS - 1) dragged = true
+            if (!sameSubstep(st, gpu, "рост, тик ${t + 1}, подшаг ${step + 1}", dead0, dragged)) return false
+        }
+        grown = (0 until st.n).count { !st.cellUnborn[it] }
+    }
+    if (links == 0 && tris == 0) { println("CUDA_SUBSTEP рост: дорастания не было — его плавность не проверена"); return false }
+    println("CUDA_SUBSTEP рост: ${shapes.size} тела, частиц ${st.n} (рождено $grown), $ticks тиков — заливок целиком $full, " +
+        "входов тика $inputs; дорастание $links связей и $tris треугольников за все тики — побитово")
+    return true
+}
+
+private const val GROW_PERIOD = 4
+private const val GROW_WARM = 10
+
+/** Множители и длины, которые ведёт вход тика: длина и площадь покоя, множитель клетки связей и треугольников, мышцы-кластеры, цели дорастания. */
+private fun sameLerps(st: BodyState, gpu: CudaSubstep, name: String): Boolean {
+    val e = gpu.e
+    fun same(what: String, size: Int, read: (FloatArray) -> Unit, cpu: FloatArray): Boolean {
+        val n = minOf(size, cpu.size)
+        if (n == 0) return true
+        val g = FloatArray(size)
+        read(g)
+        return sameFloats(name, what, n, { i -> g[i] to g[i] }, { i -> cpu[i] to cpu[i] })
+    }
+    return same("длина покоя связей", e.conRest.size, gpu::readConRest, st.conRest) &&
+        same("множитель клетки связей", e.conCellScale.size, gpu::readConCellScale, st.conCellScale) &&
+        same("множитель клетки треугольников", e.triCellScale.size, gpu::readTriCellScale, st.triCellScale) &&
+        same("площадь покоя треугольников", e.triRest2.size, gpu::readTriRest2, st.triRestArea2) &&
+        same("множитель мышц-кластеров", e.muscleScaleOf.size, gpu::readMuscleScale, st.muscleScaleOf) &&
+        same("цели дорастания", e.conGrowTarget.size, gpu::readGrowTarget, st.conGrowTarget)
 }
 
 private const val DRAG = "сопротивление среды"

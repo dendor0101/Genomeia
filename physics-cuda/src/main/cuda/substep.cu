@@ -37,15 +37,15 @@ struct DeviceWorld {
     unsigned char* blocked; unsigned char* boneHit; unsigned char* dirty;
     // buckets
     const int* firstParticle; const unsigned char* active;
-    // links
-    const int* conA; const int* conB; const float* conRest; const int* conMuscle; const unsigned char* conDead;
-    const unsigned char* conBoundary; const float* conCellScale; const float* conSoftness; const float* conFiberC2;
-    const float* muscleScaleOf; const float* conGrowTarget; const unsigned char* conTendon;
+    // links (rest length, cell scale, softness, fiber, muscle scale and growth target change with the tick input, piece 4)
+    const int* conA; const int* conB; float* conRest; const int* conMuscle; const unsigned char* conDead;
+    const unsigned char* conBoundary; float* conCellScale; float* conSoftness; float* conFiberC2;
+    float* muscleScaleOf; float* conGrowTarget; const unsigned char* conTendon;
     const int* linkGroup; const int* linkGroupStart; const int* linkItems;
-    // triangle areas
-    const int* triA; const int* triB; const int* triC; const float* triRest2; const int* triMuscle;
-    const float* triCellScale; const float* triSoftness; const unsigned char* triAliveById; const int* triId;
-    const unsigned char* triFiberById;
+    // triangle areas (rest area, cell scale, softness and fiber - the same)
+    const int* triA; const int* triB; const int* triC; float* triRest2; const int* triMuscle;
+    float* triCellScale; float* triSoftness; const unsigned char* triAliveById; const int* triId;
+    unsigned char* triFiberById;
     const int* areaGroup; const int* areaGroupStart; const int* areaItems;
     // bends
     const int* bendA; const int* bendB; const float* bendRest;
@@ -97,6 +97,26 @@ struct DeviceWorld {
 };
 
 __constant__ DeviceWorld W;
+
+// The tick input (piece 4, SubstepExport.TickInputExport): what the muscle step and the growth of the tick - on the CPU,
+// once a tick, before the solver - leave to the substeps. Written by CudaSubstep.tickInput with every tick input, the same
+// way as DeviceWorld: pointers, then ints, then floats; the counts of the four lists go to zero after the last substep, as
+// Kotlin empties its lists.
+struct TickInput {
+    const int* scaleLink; const float* scaleLinkFrom; const float* scaleLinkTo; const float* scaleLinkC2;
+    const float* scaleLinkSoft;
+    const int* scaleTri; const float* scaleTriFrom; const float* scaleTriTo; const int* scaleTriId;
+    const unsigned char* scaleTriFiber; const float* scaleTriSoft;
+    const int* growLink; const float* growLinkFrom; const float* growLinkTo; const float* growLinkTarget;
+    const int* growTri; const float* growTriFrom; const float* growTriTo;
+    const float* activationPrev; const float* activation;
+    // ---- ints
+    int scaleLinkN; int scaleTriN; int growLinkN; int growTriN; int muscleN; int fibersOn; int softnessOn;
+    // ---- floats
+    float contraction;
+};
+
+__constant__ TickInput T;
 
 __device__ __forceinline__ LawConst law() {
     LawConst k; k.muscleMaxPull = W.muscleMaxPull; k.linkMaxStretch = W.linkMaxStretch; k.relaxedDelta = W.relaxedDelta;
@@ -702,6 +722,59 @@ extern "C" __global__ void momentum_apply() {
         if (V.clampOn) clampOne(i, V, &peak, &hits);
     }
     warpStats(peak, hits, W.peakSpeed2, W.speedCapHits);
+}
+
+// ---------------------------------------------------------------- muscles and growth by substeps (piece 4)
+
+// The part of the tick input that applies at once (the muscle step of Kotlin wrote it before the substeps): fiber and
+// softness of the links and triangles around the cells that moved, the growth targets of the growing links. One thread
+// per entry; a link, a triangle and a growing link are each in their list once.
+extern "C" __global__ void tick_input() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < T.scaleLinkN) {
+        const int c = T.scaleLink[k];
+        if (T.fibersOn) W.conFiberC2[c] = T.scaleLinkC2[k];
+        if (T.softnessOn) W.conSoftness[c] = T.scaleLinkSoft[k];
+    }
+    if (k < T.scaleTriN) {
+        if (T.fibersOn) W.triFiberById[T.scaleTriId[k]] = T.scaleTriFiber[k];
+        if (T.softnessOn) W.triSoftness[T.scaleTri[k]] = T.scaleTriSoft[k];
+    }
+    if (k < T.growLinkN) W.conGrowTarget[T.growLink[k]] = T.growLinkTarget[k];
+}
+
+// The way from "was" to "will be" at the share f of the tick; on the last substep exactly "will be".
+__device__ __forceinline__ float lerpTo(float from, float to, float f, bool last) {
+    return last ? to : __fadd_rn(from, __fmul_rn(__fsub_rn(to, from), f));
+}
+
+// Start of substep [step] of [count], one thread per entry: updateMuscleScale (the muscle clusters), applyCellScaleLerp
+// (cell scales of links and triangles), applyGrowthLerp (rest lengths and rest areas of the young tissue). Each writes its
+// own entry of its own array, so the order between them does not matter.
+extern "C" __global__ void substep_lerps(int step, int count) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool last = step == count - 1;
+    const float f = __fdiv_rn((float)(step + 1), (float)count);
+    if (k < T.muscleN) {
+        const float prev = T.activationPrev[k];
+        const float a = __fadd_rn(prev, __fmul_rn(__fsub_rn(T.activation[k], prev), f));
+        W.muscleScaleOf[k] = __fsub_rn(1.0f, __fmul_rn(a, __fsub_rn(1.0f, T.contraction)));
+    }
+    if (k < T.scaleLinkN) W.conCellScale[T.scaleLink[k]] = lerpTo(T.scaleLinkFrom[k], T.scaleLinkTo[k], f, last);
+    if (k < T.scaleTriN) W.triCellScale[T.scaleTri[k]] = lerpTo(T.scaleTriFrom[k], T.scaleTriTo[k], f, last);
+    if (k < T.growLinkN) W.conRest[T.growLink[k]] = lerpTo(T.growLinkFrom[k], T.growLinkTo[k], f, last);
+    if (k < T.growTriN) W.triRest2[T.growTri[k]] = lerpTo(T.growTriFrom[k], T.growTriTo[k], f, last);
+}
+
+// Layout check of TickInput (CudaSubstep.writeTick), as world_probe.
+extern "C" __global__ void tick_probe(long long* out) {
+    out[0] = (long long)T.scaleLink;
+    out[1] = (long long)T.activation;
+    out[2] = T.scaleLinkN;
+    out[3] = T.softnessOn;
+    out[4] = __float_as_int(T.contraction);
+    out[5] = __float_as_int(T.contraction);
+    out[6] = (long long)sizeof(TickInput);
 }
 
 // Layout check of DeviceWorld (CudaSubstep.writeWorld): the ends of each group of fields as the card reads them.

@@ -462,6 +462,18 @@ class PhysicsWorld(
      */
     fun step(dt: Float = DT) {
         if (state.n == 0) return
+        stepInputs(dt)
+        simulation.step()
+        if (state.boundsOn) state.clampToBounds()
+    }
+
+    /**
+     * Входы тика без шага решателя: мышцы к целям, шаг множителей клеток, дорастание, временные связи. [step] — это они
+     * и решатель. Отдельно — для сверки решателя на карте (опыт с CUDA, CUDA_PORT.md): там подшаги идут эталонами по
+     * стадиям, а вход тика тот же. Игре нужен только [step].
+     */
+    fun stepInputs(dt: Float = DT) {
+        if (state.n == 0) return
         state.clearDeathLogs()
         state.updateMuscles(dt)
         state.tick0()
@@ -470,8 +482,6 @@ class PhysicsWorld(
         state.easeNewborn()
         state.prepareJoints()
         if (state.cellScalesDirty) state.recomputeCellScales()
-        simulation.step()
-        if (state.boundsOn) state.clampToBounds()
     }
 
     /**
