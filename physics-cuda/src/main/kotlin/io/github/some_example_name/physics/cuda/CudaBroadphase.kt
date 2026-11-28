@@ -51,7 +51,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         val (a, b) = cu.global(module, "P"); worldAddress = a; worldBytes = b
     }
 
-    private val owned = ArrayList<Long>()
+    /** Память карты под заливки (кусок 17, UploadPool): место под записи и пары — сотни мегабайт нулей на миллионе частиц. */
+    private val pool = UploadPool(cu)
     private var ex: ContactPairsExport? = null
     private var n = 0; private var verts = 0; private var oldN = 0
     private var roomEntries = 0; private var roomStatic = 0; private var roomPairs = 0
@@ -73,8 +74,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
      * клетка в обеих сетках сразу: поиск соседей на карте опирается на то, что у Kotlin так не бывает.
      */
     fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0, resident: Boolean = false) {
-        for (ptr in owned) cu.free(ptr)
-        owned.clear()
+        pool.begin()
         ex = x
         n = x.bpX.size; verts = x.verts.size; oldN = x.pairA.size
         // В цепочке тика ([resident]) залить заново с нужным местом нечем: место — с большим запасом (след клетки на оси
@@ -86,37 +86,42 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         roomPairs = maxOf(if (resident) 4 * oldN + 16 * verts + 65536 else 2 * oldN + 48 * verts + 1024, minPairs)
         oldCap = if (resident) maxOf(oldN, roomPairs) else maxOf(1, oldN)
         val v1 = maxOf(1, verts)
+        // Массивы — в пул заливки (UploadPool): нули — заливкой на самой карте, порядок указателей тот же.
         val p = ArrayList<Long>()
-        fun keep(ptr: Long) = ptr.also { owned.add(it); p.add(it) }
-        fun f(a: FloatArray) = keep(cu.uploadFloats(a))
-        fun i(a: IntArray) = keep(cu.uploadInts(a))
-        fun b(a: ByteArray) = keep(cu.uploadBytes(a))
-        fun l(a: LongArray, room: Int) = keep(cu.uploadLongs(a, a.size, room))
+        fun keep(ptr: Long) = ptr.also { p.add(it) }
+        fun f(a: FloatArray) = keep(pool.floats(a))
+        fun i(a: IntArray) = keep(pool.ints(a))
+        fun b(a: ByteArray) = keep(pool.bytes(a))
+        fun l(a: LongArray, room: Int) = keep(pool.longs(a, a.size, room))
+        fun iz(count: Int) = keep(pool.zeros(4L * count))
+        fun bz(count: Int) = keep(pool.zeros(count.toLong()))
+        fun lz(count: Int) = keep(pool.zeros(8L * count))
+        fun iRoom(a: IntArray, room: Int) = keep(pool.intsRoom(a, room))
         // Порядок — как поля PairWorld в pairs.cuh.
-        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); b(ByteArray(n)); f(x.contactRadius)
-        i(x.verts); dVflag = i(IntArray(v1)); dVstart = i(IntArray(v1))
-        dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = i(IntArray(v1))
-        dMoverKey2 = l(LongArray(0), v1); dMoverAux2 = i(IntArray(v1)); i(IntArray(v1))
+        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); bz(n); f(x.contactRadius)
+        i(x.verts); dVflag = iz(v1); dVstart = iz(v1)
+        dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = iz(v1)
+        dMoverKey2 = lz(v1); dMoverAux2 = iz(v1); iz(v1)
         b(ByteArray(n).also { for (v in x.movers) it[v] = 1 })
-        dGKey = l(x.gridKey, roomEntries); dGV = i(x.gridV.copyOf(roomEntries))
-        dGKey2 = l(LongArray(0), roomEntries); dGV2 = i(IntArray(roomEntries)); dGFlag = i(IntArray(roomEntries))
-        dGStart = i(IntArray(roomEntries)); dNCount = i(IntArray(v1)); dNStart = i(IntArray(v1))
-        dNKey = l(LongArray(0), roomEntries); dNV = i(IntArray(roomEntries)); dNKey2 = l(LongArray(0), roomEntries)
-        dNV2 = i(IntArray(roomEntries))
-        dSKey = l(x.staticKey, roomStatic); dSV = i(x.staticV.copyOf(roomStatic)); dSKey2 = l(LongArray(0), roomStatic)
-        dSV2 = i(IntArray(roomStatic))
-        i(x.pairA.copyOf(oldCap)); i(x.pairB.copyOf(oldCap)); dPFlag = i(IntArray(oldCap)); dPStart = i(IntArray(oldCap))
-        l(LongArray(0), oldCap)
-        dQNew = i(IntArray(v1)); dQLow = i(IntArray(v1)); dQNewStart = i(IntArray(v1)); dQLowStart = i(IntArray(v1))
-        l(LongArray(0), roomPairs); dLowKey = l(LongArray(0), roomPairs); dLowKey2 = l(LongArray(0), roomPairs)
-        dZero = i(IntArray(roomPairs)); dZero2 = i(IntArray(roomPairs)); dPairA = i(IntArray(roomPairs)); dPairB = i(IntArray(roomPairs))
+        dGKey = l(x.gridKey, roomEntries); dGV = iRoom(x.gridV, roomEntries)
+        dGKey2 = lz(roomEntries); dGV2 = iz(roomEntries); dGFlag = iz(roomEntries)
+        dGStart = iz(roomEntries); dNCount = iz(v1); dNStart = iz(v1)
+        dNKey = lz(roomEntries); dNV = iz(roomEntries); dNKey2 = lz(roomEntries)
+        dNV2 = iz(roomEntries)
+        dSKey = l(x.staticKey, roomStatic); dSV = iRoom(x.staticV, roomStatic); dSKey2 = lz(roomStatic)
+        dSV2 = iz(roomStatic)
+        iRoom(x.pairA, oldCap); iRoom(x.pairB, oldCap); dPFlag = iz(oldCap); dPStart = iz(oldCap)
+        lz(oldCap)
+        dQNew = iz(v1); dQLow = iz(v1); dQNewStart = iz(v1); dQLowStart = iz(v1)
+        lz(roomPairs); dLowKey = lz(roomPairs); dLowKey2 = lz(roomPairs)
+        dZero = iz(roomPairs); dZero2 = iz(roomPairs); dPairA = iz(roomPairs); dPairB = iz(roomPairs)
         i(x.adjStart); i(x.adjEnd); i(x.adj); i(x.cellGroup ?: IntArray(0)); i(x.restStart); i(x.restOther); b(x.restTouch)
         val count = IntArray(COUNTS)
         count[MOVERS] = x.movers.size; count[GRID] = x.gridKey.size; count[STATIC] = x.staticKey.size; count[OLD] = oldN
         dCount = i(count)
         // Сканы — по месту самого длинного сканируемого массива (вершины, записи сетки, старые пары), плитками по 4096.
         scanTiles = maxOf(1, (maxOf(v1, roomEntries, oldCap) + GSCAN_TILE - 1) / GSCAN_TILE)
-        dScanPart = cu.alloc(4L * scanTiles).also { owned.add(it) } // не поле PairWorld: мимо списка указателей мира
+        dScanPart = pool.take(4L * scanTiles) // не поле PairWorld: мимо списка указателей мира
         val ints = intArrayOf(n, verts, x.full.i(), x.staticRebuild.i(), (x.cellGroup != null).i(), x.restTouchOn.i(),
             roomEntries, roomStatic, roomPairs)
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
@@ -355,7 +360,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             "партнёров у клетки до ${c[CAND_MAX]} из $CANDIDATES, уехавших ${c[MOVED]}, повторов с большим местом $regrows"
     }
 
-    override fun close() { for (ptr in owned) cu.free(ptr); owned.clear() }
+    override fun close() { pool.free() }
 
     private companion object {
         const val THREADS = 256

@@ -71,6 +71,87 @@ internal class ReusedDeviceArrays(private val cu: CudaDriver, slots: Int) {
     fun free() { for (k in ptr.indices) { cu.free(ptr[k]); ptr[k] = 0L; room[k] = 0L } }
 }
 
+/**
+ * Память карты под заливку мира (кусок 17): k-й массив заливки берёт k-й слот (порядок массивов в заливке один и тот же),
+ * и память не освобождается, если места хватает — растёт только. Освобождение памяти карты (cuMemFree) ждёт карту, а у миров
+ * отбора, шагающих разом, — и чужие графы: заливка мира после события стоила 150–340 мс (1024 существа в 8 мирах, 28.11),
+ * из них выгрузка у Kotlin ~45. Нули и заполнители ставятся на самой карте (cuMemsetD8/D32), а не копированием массивов с
+ * хоста (у касаний — десятки массивов на всё место пар, 16 пар на вершину контура). Байты на карте те же.
+ */
+internal class UploadPool(private val cu: CudaDriver) {
+    private var ptr = LongArray(64)
+    private var room = LongArray(64)
+    private var next = 0
+
+    /** Новая заливка: слоты снова с первого. */
+    fun begin() { next = 0 }
+
+    /**
+     * Следующий слот не меньше [bytes] байт (содержимое — прежнее; кто читает, тот заливает). Место — с запасом в 1/8: мир с
+     * рождениями растёт по нескольку частиц, и без запаса почти каждая заливка выделяла бы массивы заново (у миллиона частиц
+     * запас — около сотни мегабайт карты из 12 ГБ).
+     */
+    fun take(bytes: Long): Long {
+        if (next == ptr.size) { ptr = ptr.copyOf(2 * next); room = room.copyOf(2 * next) }
+        val k = next++
+        if (ptr[k] == 0L || bytes > room[k]) {
+            cu.free(ptr[k]); ptr[k] = 0L
+            room[k] = maxOf(bytes + bytes / 8, 64L)
+            ptr[k] = cu.alloc(room[k])
+        }
+        return ptr[k]
+    }
+
+    fun floats(a: FloatArray): Long = take(4L * a.size).also { if (a.isNotEmpty()) cu.writeFloats(it, a) }
+    fun ints(a: IntArray): Long = take(4L * a.size).also { if (a.isNotEmpty()) cu.writeInts(it, a) }
+    fun bytes(a: ByteArray): Long = take(a.size.toLong()).also { if (a.isNotEmpty()) cu.writeBytes(it, a) }
+    fun doubles(a: DoubleArray): Long = take(8L * a.size).also { if (a.isNotEmpty()) cu.writeDoubles(it, a) }
+
+    /** [count] 64-битных ключей [a] и нули до места [roomCount] (как uploadLongs). */
+    fun longs(a: LongArray, count: Int, roomCount: Int): Long {
+        val total = maxOf(roomCount, count)
+        return take(8L * total).also {
+            if (count > 0) cu.writeLongs(it, a, count)
+            if (total > count) cu.memsetD8(it + 8L * count, 0, 8L * (total - count))
+        }
+    }
+
+    /** [roomCount] 32-битных чисел: начало [a] и нули до места (как uploadInts(a.copyOf(roomCount))). */
+    fun intsRoom(a: IntArray, roomCount: Int): Long {
+        val count = minOf(a.size, roomCount)
+        return take(4L * roomCount).also {
+            if (count > 0) cu.writeInts(it, a, count)
+            if (roomCount > count) cu.memsetD8(it + 4L * count, 0, 4L * (roomCount - count))
+        }
+    }
+
+    /** [bytes] байт нулей. */
+    fun zeros(bytes: Long): Long = take(bytes).also { cu.memsetD8(it, 0, bytes) }
+
+    /** [count] 32-битных слов со значением [value]. */
+    fun fill32(count: Int, value: Int): Long = take(4L * count).also { cu.memsetD32(it, value, count.toLong()) }
+
+    fun free() { for (k in ptr.indices) cu.free(ptr[k]); ptr.fill(0L); room.fill(0L); next = 0 }
+}
+
+/** Перезаписать уже выделенный массив карты [ptr] первыми [count] значениями [a]. */
+internal fun CudaDriver.writeDoubles(ptr: Long, a: DoubleArray, count: Int = a.size) {
+    val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
+    try {
+        buf.asDoubleBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 8L * count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+/** Перезаписать уже выделенный массив карты [ptr] первыми [count] ключами [a]. */
+internal fun CudaDriver.writeLongs(ptr: Long, a: LongArray, count: Int = a.size) {
+    val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
+    try {
+        buf.asLongBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 8L * count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
 /** 64-битные ключи (ячейки, пары широкой фазы): [room] — место на карте не меньше [count] (остаток — нули). */
 internal fun CudaDriver.uploadLongs(a: LongArray, count: Int = a.size, room: Int = count): Long {
     val ptr = alloc(8L * maxOf(room, count))

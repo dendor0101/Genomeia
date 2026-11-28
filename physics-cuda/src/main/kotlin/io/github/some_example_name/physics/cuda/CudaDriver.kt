@@ -110,6 +110,8 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuGraphLaunch = fn("cuGraphLaunch", T_PTR, T_PTR)
     private val cuGraphExecDestroy = fn("cuGraphExecDestroy", T_PTR)
     private val cuGraphDestroy = fn("cuGraphDestroy", T_PTR)
+    private val cuMemsetD8 = fn("cuMemsetD8_v2", T_U64, T_U32, T_U64)
+    private val cuMemsetD32 = fn("cuMemsetD32_v2", T_U64, T_U32, T_U64)
 
     private fun errorName(code: Int): String = MemoryStack.stackPush().use { stack ->
         val p = stack.mallocPointer(1)
@@ -214,6 +216,12 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     fun alloc(bytes: Long): Long = outLong(cuMemAlloc, maxOf(bytes, 4L))
     fun free(ptr: Long) { if (ptr != 0L) { readsLive = false; call(cuMemFree, ptr) } }
     fun upload(dst: Long, src: ByteBuffer, bytes: Long) { readsLive = false; call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes) }
+
+    /** [count] байт карты с [dst] — значением [value] (заливка на самой карте, без копирования с хоста). */
+    fun memsetD8(dst: Long, value: Int, count: Long) { readsLive = false; if (count > 0) call(cuMemsetD8, dst, (value and 0xFF).toLong(), count) }
+
+    /** [count] 32-битных слов карты с [dst] — значением [value]. */
+    fun memsetD32(dst: Long, value: Int, count: Long) { readsLive = false; if (count > 0) call(cuMemsetD32, dst, value.toLong() and 0xFFFFFFFFL, count) }
 
     /** Чтение с карты: из запаса [cacheReads], пока карта не менялась, иначе копированием. */
     fun download(dst: ByteBuffer, src: Long, bytes: Long) {
