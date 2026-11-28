@@ -121,8 +121,9 @@ fun main(args: Array<String>) {
     // сценах со столкновением и со стенкой.
     val only = System.getProperty("cuda.only")
     // -Dcuda.only=device — только часть 10: мир с устройством тика на карте рядом с миром Kotlin (CudaDeviceCheck.kt).
-    if (only == "device") {
-        val ok = deviceScenes(pool)
+    // -Dcuda.only=worlds — только часть 11: много миров (существа отбора) на карте разом (CudaWorldsCheck.kt).
+    if (only == "device" || only == "worlds") {
+        val ok = if (only == "device") deviceScenes(pool) else worldsCheck()
         println("CUDA_SUBSTEP ИТОГ: " + if (ok) "всё побитово" else "РАСХОЖДЕНИЯ")
         exitProcess(if (ok) 0 else 1)
     }

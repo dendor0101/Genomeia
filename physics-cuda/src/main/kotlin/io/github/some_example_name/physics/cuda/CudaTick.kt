@@ -93,10 +93,12 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      * заливаются до графа, после графа — ожидание его конца (раз в тик: следующие входы перепишут то, что он читает).
      */
     fun tickGraph(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
-        if (ticksSinceStart == 0) { tick(input, joints, fastAllowed); gpu.driver.synchronize(); return }
+        // Ждать — только поток по умолчанию (там первый тик и вход тика), а не весь контекст: у других миров карты (этап 4,
+        // CudaWorlds) в том же контексте идут свои графы, и ожидание контекста ставило бы миры в очередь.
+        if (ticksSinceStart == 0) { tick(input, joints, fastAllowed); gpu.driver.streamSync(0L); return }
         val cu = gpu.driver
         gpu.tickInput(input); gpu.joints(joints)
-        cu.synchronize() // заливка и ядро входа тика (поток по умолчанию) — до графа на своём потоке
+        cu.streamSync(0L) // заливка и ядро входа тика (поток по умолчанию) — до графа на своём потоке
         val key = "${joints.a.size}|$fastAllowed"
         if (gExec == 0L || key != gKey) {
             dropGraph()
