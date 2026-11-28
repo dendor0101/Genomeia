@@ -215,10 +215,12 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     // Поверхность — фильтром (её строки — строки топологии) или заново; контур — заново:
     // его порядок канонический, как после загрузки (в нём жили записи удалённых тел).
     val surfaceFrom = oldSurface
+    // Ёмкость по клетке — как у массивов частиц (они с запасом, Capacity.kt): первое новое тело после уплотнения
+    // дописывает поверхность без копии.
     localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
-        config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn)
+        config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
     if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
-    localBoundary = LocalBoundaryConstraints(body, baked, boneOf)
+    localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
     // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
     // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
     // состава, ни порядка. Внутренних клеток — почти все.

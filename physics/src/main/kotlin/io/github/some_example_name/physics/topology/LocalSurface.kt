@@ -20,17 +20,19 @@ class LocalSurface(
     free: BooleanArray,
     probe: BooleanArray,
     private val probesEnabled: Boolean = true,
+    /** Ёмкость массивов по клетке (не меньше числа клеток): уплотнение передаёт прежнюю, см. Capacity.kt. */
+    capacity: Int = body.count,
 ) {
     var free = free; private set
     var probe = probe; private set
     var start = topology.vertStart; private set
     var adj = IntArray(topology.vertOther.size); private set
-    var adjEnd = IntArray(body.count); private set
+    var adjEnd = IntArray(maxOf(capacity, body.count)); private set
     var boundary = IntArray(adj.size); private set
     var opposite = IntArray(adj.size); private set
-    var boundaryEnd = IntArray(body.count); private set
-    var radius = FloatArray(body.count); private set
-    var active = BooleanArray(body.count); private set
+    var boundaryEnd = IntArray(adjEnd.size); private set
+    var radius = FloatArray(adjEnd.size); private set
+    var active = BooleanArray(adjEnd.size); private set
 
     /**
      * КЛЕТКИ, У КОТОРЫХ СМЕНИЛСЯ [active], с последней очистки — для клиента: игра берёт из
@@ -43,7 +45,7 @@ class LocalSurface(
      */
     var activeChanged = IntArray(16); private set
     var activeChangedN = 0; private set
-    private var activeChangedMark = BooleanArray(body.count)
+    private var activeChangedMark = BooleanArray(adjEnd.size)
 
     fun clearActiveChanged() {
         for (k in 0 until activeChangedN) activeChangedMark[activeChanged[k]] = false

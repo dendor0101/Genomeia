@@ -8,10 +8,10 @@ import kotlin.math.sqrt
  * блок решателя, только если в нём все три клетки, иначе — в швы. Иначе вершину из блока той же чётности мог бы в
  * тот же миг двигать другой воркер, и итог зависел бы от числа воркеров.
  */
-class VertexPairs(n: Int, private val vertexInBlock: Boolean = false) {
+class VertexPairs(n: Int, private val vertexInBlock: Boolean = false, capacity: Int = n) {
     internal var blockLayout: ConstraintBlocks? = null
     internal var blockIndex: BlockIndex? = null
-    private var head = IntArray(n) { -1 }
+    private var head = IntArray(maxOf(capacity, n)) { -1 }
 
     /** Клеток мира: [head] — с запасом ёмкости (Capacity.kt), живая длина — эта. */
     private var cells = n
@@ -71,22 +71,26 @@ class LocalBoundaryConstraints(
     private var body: BodyDefinition,
     private val topology: BakedTopology,
     private var boneOf: IntArray,
+    /** Ёмкость по ребру и по клетке (не меньше живых): уплотнение передаёт прежнюю, см. Capacity.kt. */
+    edgeCapacity: Int = topology.edgeCount,
+    cellCapacity: Int = body.count,
 ) {
-    var a = IntArray(topology.edgeCount); private set
-    var b = IntArray(topology.edgeCount); private set
-    var opposite = IntArray(topology.edgeCount); private set
+    private val edgeCap = maxOf(edgeCapacity, topology.edgeCount)
+    var a = IntArray(edgeCap); private set
+    var b = IntArray(edgeCap); private set
+    var opposite = IntArray(edgeCap); private set
     // 1 байт/ребро: знак стороны ткани считается при изменении топологии,
     // чтобы горячий проход не читал координаты покоя (~300 КБ на сетку 100k).
-    var orientation = ByteArray(topology.edgeCount); private set
-    private var edgeAt = IntArray(topology.edgeCount)
-    private var slotOf = IntArray(topology.edgeCount) { -1 }
+    var orientation = ByteArray(edgeCap); private set
+    private var edgeAt = IntArray(edgeCap)
+    private var slotOf = IntArray(edgeCap) { -1 }
     var count = 0; private set
     /** Те же рёбра по блокам решателя — для ориентации со спящими. См. solveBoundaryOrientationAwake. */
     internal var blockLayout: ConstraintBlocks? = null
     internal var blockIndex: BlockIndex? = null
-    val bend = VertexPairs(body.count)
-    val flap = VertexPairs(body.count, vertexInBlock = true)
-    private var neighbors = IntArray(body.count)
+    val bend = VertexPairs(body.count, capacity = cellCapacity)
+    val flap = VertexPairs(body.count, vertexInBlock = true, capacity = cellCapacity)
+    private var neighbors = IntArray(maxOf(cellCapacity, body.count))
 
     /**
      * Мир дописал тело: места рёбер — по новому числу рёбер (новые свободны), пары

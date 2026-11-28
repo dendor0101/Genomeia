@@ -1188,23 +1188,26 @@ class BoundaryContacts(
     internal fun resize(newN: Int, radius: FloatArray) {
         n = newN
         this.radius = radius
-        contactRadius = FloatArray(newN)
-        bpX = FloatArray(newN); bpY = FloatArray(newN); bpSweep = FloatArray(newN)
-        mark = IntArray(newN)
-        toi = FloatArray(newN); ccdParent = IntArray(newN)
-        islM = FloatArray(newN); islX = FloatArray(newN); islY = FloatArray(newN)
-        frcX = FloatArray(newN); frcY = FloatArray(newN); frcW = FloatArray(newN)
-        frcS = FloatArray(newN); frcZ = IntArray(newN)
-        frcStamp = IntArray(newN).also { java.util.Arrays.fill(it, -1) }
-        damage = ContactDamageCandidates(newN); startDeep = ContactDamageCandidates(newN)
-        onBound = BooleanArray(newN)
-        vertSlot = IntArray(newN).also { java.util.Arrays.fill(it, -1) }
-        verts = IntArray(newN)
-        prevRadius = FloatArray(newN); prevBound = BooleanArray(newN); prevDeg = IntArray(newN)
-        cfgDeg = IntArray(newN + 1)
-        movedMark = IntArray(newN)
+        // Массивы — с прежней ёмкостью (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы
+        // их все заново (grow). Содержимое — с нуля, как прежде; живая длина — n.
+        val cap = maxOf(newN, contactRadius.size)
+        contactRadius = FloatArray(cap)
+        bpX = FloatArray(cap); bpY = FloatArray(cap); bpSweep = FloatArray(cap)
+        mark = IntArray(cap)
+        toi = FloatArray(cap); ccdParent = IntArray(cap)
+        islM = FloatArray(cap); islX = FloatArray(cap); islY = FloatArray(cap)
+        frcX = FloatArray(cap); frcY = FloatArray(cap); frcW = FloatArray(cap)
+        frcS = FloatArray(cap); frcZ = IntArray(cap)
+        frcStamp = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
+        damage = ContactDamageCandidates(cap); startDeep = ContactDamageCandidates(cap)
+        onBound = BooleanArray(cap)
+        vertSlot = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
+        verts = IntArray(cap)
+        prevRadius = FloatArray(cap); prevBound = BooleanArray(cap); prevDeg = IntArray(cap)
+        cfgDeg = IntArray(cap + 1)
+        movedMark = IntArray(cap)
         radiusMinimum = ContactRadiusMinimum(newN)
-        shards = Array(shards.size) { AnchoredContactGrid(newN) }
+        shards = Array(shards.size) { AnchoredContactGrid(cap) }
         parallelCandidates = null; parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
         // Тёплый старт (необязательный) — множители прошлых подшагов по парам: после
