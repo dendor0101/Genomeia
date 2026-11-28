@@ -21,6 +21,9 @@ import kotlin.math.sqrt
  */
 internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null) {
     check(n > 0) { "первое тело загружается load, дописывается — следующее" }
+    // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
+    // полная упаковка выбросила их на своём тике (DeferredPacking.kt).
+    relabelPackDeferred()
     val n0 = n; val l0 = body.linkCount; val t0 = body.triCount
     val bones0 = body.boneClusters.size; val muscles0 = body.muscleClusters.size
     val lnk0 = lnkCount; val tri0 = triCount; val con0 = conCount
@@ -199,6 +202,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount))
 
     // --- контур: поверхность и ограничения контура по новым вершинам ---
+    // Где начинаются изгибы, створки и места контура нового тела (дописывание блоков, appendConstraintBlocks).
+    val bend0 = localBoundary.bend.count; val flap0 = localBoundary.flap.count; val edge0 = localBoundary.count
     localBoundary.detachBlocks()
     localSurface.grow(body, boneOf, cellDead, radius, isFree, probe)
     localBoundary.grow(body, boneOf)
@@ -226,12 +231,22 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     dbgSealMinR = ct.minContactRadius
     internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
 
-    // --- решатель: план связей и блоки по всему миру (дёшево), см. заголовок ---
-    distanceSweepOrder = DistanceSweepOrder.create(this)
-    constraintBlocks = null
-    initializeConstraintBlocks()
+    // --- решатель: блоки — по новому телу (appendConstraintBlocks); полной сборкой — только если в списках есть
+    // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. BodyState.blocksHoldDead) ---
+    planSweepLazily()
+    if (constraintBlocks != null && tearQueueN == 0 && baked.trianglesGone == 0) {
+        appendConstraintBlocks(n0, con0, tri0, b0, bend0, flap0, edge0)
+        // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
+        parallelPhysicsState = null
+    } else {
+        constraintBlocks = null
+        initializeConstraintBlocks()
+    }
     // Временные связи роста нового тела: какая клетка какие снимает (TempLinks.kt).
     rebuildTempRetire()
+    // Погибшие с прошлой упаковки снова в блоках (сборка блоков берёт все записи списков): снимет их только сдвиг
+    // полной упаковки — ближайшая будет полной (rebuildAfterTear).
+    if (tearQueueN > 0 || baked.trianglesGone > 0) blocksHoldDead = true
     structureVersion++
 }
 

@@ -509,8 +509,48 @@ fun BodyState.fillConstraints(): Int {
  * Мёртвые записи решатель пропускает по conDead, а проход по всему миру на каждый тик с разрывом
  * стоил 2.4 мс в одном потоке (замер 10.11, 34 червя).
  */
-internal fun BodyState.compactionDue(): Boolean =
-    tearQueueN * 64 >= conCount || (triCount - baked.liveTriangleCount) * 64 >= triCount
+internal fun BodyState.compactionDue(): Boolean {
+    // Длины списков — какими их оставила бы полная упаковка на каждом своём тике (упаковка по месту записи не
+    // выбрасывает, см. deferredDeadCons): порог, а с ним и тики упаковки, те же, что раньше.
+    //
+    // ЗАМЕЧЕНО 28.11 (не правлено — правка сдвинула бы тики упаковки и биты): нерождённые треугольники растущего
+    // организма идут здесь как мёртвые, а упаковка их не выбрасывает. Пока в мире растёт организм, порог 1/64 обычно
+    // превышен, и упаковка идёт на каждом тике с разрывом или гибелью. Поэтому она и сделана по месту.
+    val cons = conCount - deferredDeadCons
+    val tris = triCount - deferredDeadTris
+    return tearQueueN * 64 >= cons || (tris - baked.liveTriangleCount) * 64 >= tris
+}
+
+/**
+ * Поднять linkTorn у связи [c] — с записью в tornMarks: упаковка тика снимает пометку по этому списку, а не
+ * проходом по всем связям мира (задача «без пересборок мира», 28.11.2026). Зовётся на событии (разрыв, пробой).
+ */
+internal fun BodyState.markLinkTorn(c: Int) {
+    if (linkTorn[c]) return
+    linkTorn[c] = true
+    if (tornMarkN == tornMarks.size) tornMarks = tornMarks.copyOf(tornMarkN * 2)
+    tornMarks[tornMarkN++] = c
+}
+
+/**
+ * Списки пометок упаковки по месту (tornMarks, triInvertedAny) — по самим пометкам, проходом по спискам. Только там,
+ * где списки и так собираются целиком (уплотнение мира, чтение снимка).
+ */
+internal fun BodyState.collectTornMarks() {
+    tornMarkN = 0
+    for (c in 0 until conCount) if (linkTorn[c]) {
+        if (tornMarkN == tornMarks.size) tornMarks = tornMarks.copyOf(tornMarkN * 2)
+        tornMarks[tornMarkN++] = c
+    }
+    triInvertedAny = false
+    for (t in 0 until triCount) if (triInverted[t]) { triInvertedAny = true; break }
+}
+
+/** Остаётся ли запись ребра [e] в рабочих списках после упаковки: живое или нерождённое (родится — оживёт). */
+internal fun BodyState.keptEdge(e: Int): Boolean = !baked.edgeDead[e] || baked.isUnborn(e)
+
+/** То же у треугольника [id] (номер из исходной топологии). */
+internal fun BodyState.keptTriangle(id: Int): Boolean = baked.triAlive[id] || baked.isTriUnborn(id)
 
 fun BodyState.rebuildTimed() {
     val t0 = System.nanoTime()
@@ -616,6 +656,9 @@ fun BodyState.restoreTopology() {
     tearQueueN = 0
     tearQueueQuiet = 0
     tornTotal = 0
+    // Списки заново из описания: мёртвых записей и пометок нет (упаковка по месту, rebuildAfterTear).
+    deferredDeadCons = 0; deferredDeadTris = 0; tornMarkN = 0; triInvertedAny = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
     conHold.fill(0); triHold.fill(0)
     // Множители клеток — вход клиента, сброс их не трогает; связи и треугольники — заново.
     if (conCellScale.size < conA.size) conCellScale = FloatArray(conA.size) { 1f }
@@ -627,10 +670,94 @@ fun BodyState.restoreTopology() {
     initializeConstraintBlocks()
     // Целые тела — все клетки рождены: временные связи роста сняты, и рабочие списки сразу без них (TempLinks.kt).
     rebuildTempRetire()
-    if (retireAllTempEdges()) { rebuildAfterTear(); rebuildTempRetire() }
+    if (retireAllTempEdges()) { packWorkingLists(); rebuildTempRetire() }
 }
 
+/**
+ * Полная упаковка — когда мёртвых записей, оставленных упаковкой по месту, набралось 1/8 списка: тогда списки
+ * сдвигаются, и номера связей и треугольников снова те же, что дала бы упаковка на каждом тике.
+ */
+private const val DEFERRED_DEAD_SHARE = 8
+
+/**
+ * УПАКОВКА ТИКА ПО МЕСТУ (задача «без пересборок мира», 28.11.2026). Полная упаковка (packWorkingLists) шла на каждом
+ * тике с разрывом или гибелью (см. compactionDue) и стоила проход по всему миру: на Galaxy A21s (30k частиц,
+ * 7 воркеров) +54 мс к шагу после разрыва и +25 после гибели клетки при шаге 44 мс (EventCostBench, снимок nr1).
+ *
+ * Здесь — всё, что полная упаковка меняет в поведении, на тех же тиках, но по месту:
+ *  - structureVersion++ (контакты ищут пары заново), refreshSurface;
+ *  - связи погибших рёбер — вон из цепочек ребра (conOfEdge): полная строит их только из оставшихся;
+ *  - linkTorn снимается у помеченных (tornMarks), triInverted — если диагностика его поднимала;
+ *  - плотные индексы блоков пакуются в задетых блоках (packDirty), как и прежде;
+ *  - общий список пределов контура — те же связи по возрастанию номера (BoundaryLinkLimits.normalize).
+ * Не делается только сдвиг списков: записи погибших остаются мёртвыми, решатель их пропускает. conBoundary не
+ * пересчитывается: у живых связей он и так ведётся по месту (updateBoundaryLinkLimit), а у нерождённых не читается
+ * до рождения, где его считает activateCell. conTendon от смерти не меняется.
+ */
 fun BodyState.rebuildAfterTear() {
+    // Полная — если дописанное тело положило в блоки записи погибших (blocksHoldDead: снимет их только сдвиг по
+    // номерам) или мёртвых записей набралось много.
+    if (blocksHoldDead ||
+        (tearQueueN > 0 && (deferredDeadCons * DEFERRED_DEAD_SHARE >= conCount || deferredDeadTris * DEFERRED_DEAD_SHARE >= triCount))) {
+        packWorkingLists()
+        return
+    }
+    tearsPending = false
+    structureVersion++
+    var t = System.nanoTime()
+    dbgRebuildCount++
+    refreshSurface()
+    val nd = tearQueueN
+    tearQueueN = 0
+    if (nd == 0) {
+        // Полная упаковка здесь паковала только треугольники — если в списке были не только живые.
+        if (triCount - deferredDeadTris != baked.liveTriangleCount) settleTrianglesInPlace()
+    } else {
+        tornTotal += nd - tearQueueQuiet
+        tearQueueQuiet = 0
+        settleTrianglesInPlace()
+        settleConstraintsInPlace(nd)
+    }
+    val now = System.nanoTime()
+    dbgRebuildSec[0] += now - t; dbgRebuildTot[0] += now - t
+}
+
+/** Треугольники упаковки по месту: что полная (compactTriangles) меняет, кроме сдвига. */
+private fun BodyState.settleTrianglesInPlace() {
+    constraintBlocks?.areas?.packDirty()
+    if (triInvertedAny) { triInverted.fill(false); triInvertedAny = false }
+    val gone = baked.trianglesGone
+    if (gone > 0) {
+        if (triSettled.size < body.triCount) triSettled = triSettled.copyOf(body.triCount)
+        val ids = baked.goneTriangles
+        for (k in 0 until gone) triSettled[ids[k]] = true
+    }
+    deferredDeadTris += gone
+    baked.trianglesGone = 0
+}
+
+/** Связи упаковки по месту для рёбер очереди разрывов [nd]: все их связи выбыли (погибшее или снятое нерождённое ребро). */
+private fun BodyState.settleConstraintsInPlace(nd: Int) {
+    if (edgeSettled.size < baked.edgeCount) edgeSettled = edgeSettled.copyOf(baked.edgeCount)
+    var gone = 0
+    for (k in 0 until nd) {
+        val e = tearQueue[k]
+        var c = conOfEdge[e]
+        while (c >= 0) { gone++; c = conNextForEdge[c] }
+        conOfEdge[e] = -1
+        edgeSettled[e] = true
+    }
+    deferredDeadCons += gone
+    for (k in 0 until tornMarkN) linkTorn[tornMarks[k]] = false
+    tornMarkN = 0
+    constraintBlocks?.links?.packDirty()
+    boundaryLinkLimits.normalize { c -> !conDead[c] && conBoundary[c] && !sleep.isAsleep(organismOf[conA[c]]) }
+    // Полная упаковка сократила бы список связей: план связей (solveConstraints) к нему уже неприменим.
+    sweepPlanOff()
+}
+
+/** Полная упаковка: сдвиг рабочих списков с сохранением порядка и всё производное от номеров заново. */
+internal fun BodyState.packWorkingLists() {
     tearsPending = false
     structureVersion++
     var t = System.nanoTime()
@@ -653,7 +780,10 @@ fun BodyState.rebuildAfterTear() {
     if (nd == 0) {
         // Самостоятельная смерть треугольника не меняет индексы связей и компоненты.
         // Контур уже обновлён через dirtyVertices; трогать все связи здесь незачем.
-        if (triCount != baked.liveTriangleCount) compactTriangles()
+        if (triCount != baked.liveTriangleCount) {
+            compactTriangles()
+            deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false; blocksHoldDead = false
+        }
         lap(0)
         return
     }
@@ -739,6 +869,10 @@ fun BodyState.rebuildAfterTear() {
 
     }
     rebuildBoundaryLinkLimits()
+    // Списки без мёртвых записей, пометки сняты со всех оставшихся (linkTorn, triInverted), записи погибших сдвиг
+    // из блоков снял так же, как в прежней раскладке.
+    deferredDeadCons = 0; deferredDeadTris = 0; baked.trianglesGone = 0
+    tornMarkN = 0; triInvertedAny = false; blocksHoldDead = false
     lap(0)
 }
 

@@ -55,6 +55,17 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         private set
     var liveTriangleCount = body.triCount
         private set
+    /**
+     * Треугольники, выбывшие из рабочего списка (погиб живой, забыт нерождённый) с прошлого обнуления: номера —
+     * goneTriangles[0 until trianglesGone]. По ним упаковка по месту ведёт BodyState.deferredDeadTris и пометки
+     * triSettled (задача «без пересборок мира», 28.11.2026).
+     */
+    internal var trianglesGone = 0
+    internal var goneTriangles = IntArray(16); private set
+    private fun noteGone(t: Int) {
+        if (trianglesGone == goneTriangles.size) goneTriangles = goneTriangles.copyOf(trianglesGone * 2)
+        goneTriangles[trianglesGone++] = t
+    }
     /** Сколько живых треугольников опирается на ребро: 0 — голая связь, 1 — граница, 2 — внутри ткани. */
     var triUse = IntArray(0); private set
 
@@ -393,7 +404,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
 
     /** Нерождённое ребро или треугольник больше не родится (тело удалено, ребро порвано): просто мёртв. */
     internal fun forgetUnborn(e: Int) { if (isUnborn(e)) edgeUnborn[e] = false }
-    internal fun forgetTriUnborn(t: Int) { if (isTriUnborn(t)) triUnborn[t] = false }
+    internal fun forgetTriUnborn(t: Int) { if (isTriUnborn(t)) { triUnborn[t] = false; noteGone(t) } }
 
     /** Оживить нерождённое ребро (обе клетки родились). false — ребро не было нерождённым. */
     internal fun revive(e: Int): Boolean {
@@ -430,6 +441,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         triangleRevision++
         invertedTicks.fill(0)
         liveTriangleCount = body.triCount
+        trianglesGone = 0
         useInit.copyInto(triUse)
         bareEdges = 0
         for (e in triUse.indices) if (triUse[e] == 0) bareEdges++
@@ -454,6 +466,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     internal fun killTriangle(t: Int): Boolean {
         if (!triAlive[t]) return false
         triAlive[t] = false
+        noteGone(t)
         triangleRevision++
         invertedTicks[t] = 0
         liveTriangleCount--

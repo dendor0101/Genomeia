@@ -223,7 +223,29 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     // --- связи ---
     var conCount = 0
 
-    internal var distanceSweepOrder: DistanceSweepOrder? = null
+    /**
+     * План связей (DistanceSweepOrder) — для обхода связей без блоков (solveConstraints: эталон, стенды, тесты); тик игры
+     * решает связи блоками и плана не читает. Строится при первом чтении, а не при каждой сборке мира (дописывание тела,
+     * загрузка, уплотнение): на 100k это было 4 мс на каждое новое тело (задача «без пересборок мира», 28.11.2026).
+     * План и его применимость те же, что при постройке сразу: он строится по спискам той сборки, пока их не уплотнили
+     * (conCount == sweepPlanCount), — conA и conB до уплотнения не меняются, а после него обход и раньше шёл плотным
+     * списком. Запись null выключает план, как прежде (тесты сравнивают обход с ним и без него).
+     */
+    internal var distanceSweepOrder: DistanceSweepOrder?
+        get() {
+            if (sweepPlan == null && sweepPlanWanted && conCount == sweepPlanCount) sweepPlan = DistanceSweepOrder.create(this)
+            return sweepPlan
+        }
+        set(value) { sweepPlan = value; sweepPlanWanted = value != null; sweepPlanCount = conCount }
+    private var sweepPlan: DistanceSweepOrder? = null
+    private var sweepPlanWanted = false
+    private var sweepPlanCount = -1
+
+    /** Сборка мира (загрузка, дописывание тела, уплотнение): план связей построится при первом чтении. */
+    internal fun planSweepLazily() { sweepPlan = null; sweepPlanWanted = true; sweepPlanCount = conCount }
+
+    /** Упаковка по месту на тике, где полная сдвинула бы связи: план к ним больше неприменим, обход — плотным списком. */
+    internal fun sweepPlanOff() { sweepPlan = null; sweepPlanWanted = false }
 
     lateinit var conA: IntArray
 
@@ -976,6 +998,35 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     /** Сколько рёбер очереди сняты тихо (временные связи роста, TempLinks.kt): в счёт разрывов они не идут. */
     var tearQueueQuiet = 0
+
+    // --- УПАКОВКА ПО МЕСТУ (rebuildAfterTear, задача «без пересборок мира», 28.11.2026) ---
+    // Упаковка тика делает то же, что полная, но без сдвига рабочих списков: записи погибших рёбер и треугольников
+    // остаются на местах мёртвыми (решатель их и так пропускает: блоки вынимают их сразу, проходы — по conDead и
+    // triAlive). Сдвиг — полной упаковкой, когда таких записей наберётся DEFERRED_DEAD_SHARE списка. Счётчики ниже —
+    // сколько мёртвых записей в списках сверх тех, что выбросила бы полная упаковка на каждом своём тике: по ним
+    // порог упаковки (compactionDue) считается от тех же длин списков, что раньше.
+    /** Записей связей, которые выбросила бы полная упаковка, а упаковка по месту оставила. */
+    var deferredDeadCons = 0
+    /** То же у треугольников. */
+    var deferredDeadTris = 0
+    /** Связи с поднятым linkTorn с прошлой упаковки: полная снимала пометку со всех оставшихся, эта — по списку. */
+    var tornMarks = IntArray(16)
+    var tornMarkN = 0
+    /** Писала ли диагностика triInverted = true с прошлой упаковки (решатель его не читает; снимок и сверка с Rust — да). */
+    var triInvertedAny = false
+    /**
+     * Рёбра (по номеру ребра) и треугольники (по номеру в описании), чьи мёртвые записи учла прошлая упаковка по месту:
+     * их полная упаковка уже выбросила бы. Отличают их от погибших с прошлой упаковки — те и в прежней раскладке ещё в
+     * списках. Погибшее ребро и треугольник не оживают, поэтому пометка не снимается до уплотнения или сброса.
+     */
+    var edgeSettled = BooleanArray(0)
+    var triSettled = BooleanArray(0)
+    /**
+     * Дописанное тело застало в списках погибших с прошлой упаковки: полная пересборка блоков положила их записи в блоки
+     * снова (они там и в прежней раскладке, и раскраска их учитывает), а снимет их только сдвиг полной упаковки — по
+     * номерам. Ближайшая упаковка тогда — полная (rebuildAfterTear).
+     */
+    var blocksHoldDead = false
 
     /**
      * ВРЕМЕННЫЕ СВЯЗИ РОСТА (topology/TempLinks.kt): рёбра, которые снимает рождение клетки, — по клетке мира (CSR):

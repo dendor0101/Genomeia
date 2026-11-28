@@ -223,6 +223,10 @@ internal fun BodyState.readCore(input: DataInput, version: Int = SNAPSHOT_VERSIO
     growEdges = input.readInts(16); growTris = input.readInts(16)
     conBoundary = BooleanArray(lc); conTendon = BooleanArray(lc)
     tearsPending = false; tearQueueN = 0
+    // Снимок пишется после уплотнения: мёртвых записей упаковки по месту в нём нет, пометки — по значениям.
+    deferredDeadCons = 0; deferredDeadTris = 0
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    collectTornMarks()
     baked.readState(input)
     sleep.read(input, n)
     val rp = RestPairs(input.readInts(0), input.readInts(0), input.readInts(0),

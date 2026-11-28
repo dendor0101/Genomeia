@@ -69,6 +69,50 @@ internal class BoundaryLinkLimits {
         position = position.copyOf(capacity); java.util.Arrays.fill(position, old, capacity, -1)
     }
 
+    /** modCount на последней нормализации ([normalize]): без правок с тех пор список уже такой, каким она его делает. */
+    private var normalizedAt = -1
+
+    /**
+     * УПАКОВКА ТИКА ПО МЕСТУ (BodyState.rebuildAfterTear, задача «без пересборок мира», 28.11.2026): список — ровно тот,
+     * что дала бы пересборка rebuildBoundaryLinkLimits, но без прохода по всем связям мира. Пересборка кладёт связи
+     * условия [keep] по возрастанию номера; в списке они есть всегда (добавление — при каждой смене условия: разрыв,
+     * рождение, пробуждение), лишние же бывают (дописанное тело кладёт граничные связи без учёта смерти и сна). Поэтому
+     * отбор по условию и сортировка по номеру. Порядок важен: удаление переносит последнюю связь на место удалённой,
+     * новые края — в хвост, а общий проход пределов идёт по списку подряд.
+     */
+    fun normalize(keep: (Int) -> Boolean) {
+        if (inPass) endPass()
+        if (normalizedAt == modCount) return
+        var m = 0
+        for (k in 0 until count) {
+            val c = ids[k]
+            if (keep(c)) ids[m++] = c else position[c] = -1
+        }
+        java.util.Arrays.sort(ids, 0, m)
+        for (k in 0 until m) position[ids[k]] = k
+        count = m
+        modCount++
+        normalizedAt = modCount
+    }
+
+    /**
+     * Перенумерация связей без смены порядка (BodyState.relabelPackDeferred): связь c становится [newIndex][c];
+     * -1 — выбывшей связи в списке быть не должно, но если есть — уходит, остальные смыкаются.
+     */
+    fun remap(newIndex: IntArray) {
+        if (inPass) endPass()
+        for (k in 0 until count) position[ids[k]] = -1
+        var m = 0
+        for (k in 0 until count) {
+            val c = newIndex[ids[k]]
+            if (c < 0) continue
+            ids[m] = c; position[c] = m; m++
+        }
+        count = m
+        modCount++
+        normalizedAt = -1
+    }
+
     fun beginPass() { inPass = true }
 
     fun endPass() {
