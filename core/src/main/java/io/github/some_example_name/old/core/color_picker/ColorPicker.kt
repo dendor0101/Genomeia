@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.core.color_picker
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.scenes.scene2d.Actor
@@ -56,7 +57,7 @@ class ColorPicker(
 //        picker.setAllowAlphaEdit(false)
         add(picker)
         row()
-        val density = Gdx.graphics.density
+        val density = uiDensity
         add(createButtons()).align(Align.center).pad(8f * density)
 
         pack()
@@ -66,7 +67,7 @@ class ColorPicker(
     }
 
     private fun createButtons(): VisTable {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val buttonBar = ButtonBar()
         buttonBar.isIgnoreSpacing = true
 //        buttonBar.setButton(ButtonType.LEFT, VisTextButton(RESTORE.get()).also {

@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.math.Vector2
 import com.badlogic.gdx.scenes.scene2d.Actor
@@ -43,7 +44,7 @@ class DebugOptionsDialog(
         setupTitleSize(game)
         closeOnClickOutside()
 
-        val density = Gdx.graphics.density
+        val density = uiDensity
         contentTable.pad(8f * density)
         contentTable.defaults().left().padBottom(6f * density)
 
@@ -77,7 +78,7 @@ class DebugOptionsDialog(
     fun showUnder(stage: Stage, anchor: Actor) {
         show(stage, null)
         val corner = anchor.localToStageCoordinates(Vector2(0f, 0f))
-        val gap = 6f * Gdx.graphics.density
+        val gap = 6f * uiDensity
         setPosition(
             corner.x.coerceIn(0f, (stage.width - width).coerceAtLeast(0f)),
             (corner.y - gap - height).coerceIn(0f, (stage.height - height).coerceAtLeast(0f))

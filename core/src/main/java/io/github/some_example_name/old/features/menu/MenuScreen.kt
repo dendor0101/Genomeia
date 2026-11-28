@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.menu
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import com.badlogic.gdx.graphics.Color
@@ -97,7 +98,7 @@ class MenuScreen : VisDslScreen(
             }) { growX() }.apply {
                 row()
                 add(VisLabel(bundle.get("menu.inDevelopment"), Label.LabelStyle(game.mediumFont, IN_DEVELOPMENT)))
-                    .padBottom(4f * Gdx.graphics.density)
+                    .padBottom(4f * uiDensity)
             }
             row()
 
@@ -166,7 +167,7 @@ class MenuScreen : VisDslScreen(
             setupTitleSize(game)
             val message = VisLabel(bundle.format("label.importFailed", fileName))
             game.applyCustomFontMedium(message)
-            contentTable.add(message).pad(16f * Gdx.graphics.density)
+            contentTable.add(message).pad(16f * uiDensity)
             closeOnEscape()
             pack()
             centerWindow()
@@ -189,7 +190,7 @@ class MenuScreen : VisDslScreen(
         camera.viewportHeight = height.toFloat()
         camera.update()
 
-        font.data.setScale(Gdx.graphics.density)
+        font.data.setScale(uiDensity)
 
         menuViewModel.renderSystem.resize(width, height)
         spriteBatch.projectionMatrix = fontMatrix.setToOrtho2D(0f, 0f, w, h)

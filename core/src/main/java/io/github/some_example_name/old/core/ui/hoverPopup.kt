@@ -222,6 +222,9 @@ private const val HINT_MAX_WIDTH_DP = 420f
  * `visTextButton(...).hint(bundle.get("editor.hint.save"))`.
  */
 fun <T : Actor> T.hint(text: String): T {
+    // Имя по подсказке — чтобы обход экранов (DevTour) мог нажать кнопку-значок по ключу
+    // перевода, как игрок. Своё имя кнопки (MCP-мост ищет по нему) не трогаем.
+    if (name == null) name = text
     hoverPopup(isEnabled = { GlobalSettings.SHOW_HINTS }) {
         val label = visLabel(text)
         val maxWidth = min(HINT_MAX_WIDTH_DP.dp(), (stage?.width ?: w) * 0.8f)

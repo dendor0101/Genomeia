@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.ecosystem
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
@@ -25,7 +26,7 @@ class CellSettings(
     val paramsFields = mutableListOf<Pair<String, VisTextField>>()
 
     init {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         setupTitleSize(DIGameGlobalContainer.game)
 
         contentTable.defaults().left().pad(6f * density)

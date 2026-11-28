@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.editor.dialog
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.core.ui.hint
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Texture
@@ -39,7 +40,7 @@ class SymmetryDialog(
     private val triangleGridButton = VisRadioButton(bundle.get("symmetry.triangle") ?: "Triangle grid")
 
     init {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         setupTitleSize(game)
 
         contentTable.pad(8f * density)

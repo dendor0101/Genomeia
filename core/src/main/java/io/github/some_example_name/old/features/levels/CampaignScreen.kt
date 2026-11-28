@@ -6,6 +6,7 @@ import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.utils.ClickListener
 import com.kotcrab.vis.ui.widget.VisTable
 import com.badlogic.gdx.utils.Align
+import io.github.some_example_name.old.bug.BugOverlay
 import io.github.some_example_name.old.commands.GoBack
 import io.github.some_example_name.old.commands.GoLevelEditor
 import io.github.some_example_name.old.commands.GoSimulation
@@ -51,16 +52,18 @@ class CampaignScreen : VisDslScreen(background = Color(0.045f, 0.055f, 0.075f, 1
             }) { left() }
             visLabel("") { growX() }
             // Редактор уровней — здесь, рядом с уровнями, а не в главном меню.
+            // Жук отчёта (BugOverlay) поверх экрана справа сверху; корень уже отступил на 24 dp.
             visTextButton(bundle.get("menu.levelEditor"), onClick = {
                 navigation.performCommand(GoLevelEditor)
-            }) { right() }
+            }) { right().padRight((BugOverlay.TOP_RIGHT_RESERVE_DP - 24f).dp()) }
         }
         row()
 
         visLabel(
             text = bundle.get("menu.levels"),
             font = game.buttonFont,
-            textColor = ACCENT
+            textColor = ACCENT,
+            align = Align.center
         ) { center().growX().padTop(8.dp()).padBottom(8.dp()) }
         row()
 

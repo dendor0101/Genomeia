@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.math.Vector2
@@ -59,7 +60,7 @@ class SimulationMenuDialog(
         isMovable = true
         setupTitleSize(game)
 
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val pad = 8f * density
 
         // --- Скорость: та же, что была в окне «Ускорить» ---
@@ -148,7 +149,7 @@ class SimulationToolDialog(
         setupTitleSize(game)
         closeOnClickOutside()
 
-        val density = Gdx.graphics.density
+        val density = uiDensity
         contentTable.pad(8f * density)
         contentTable.defaults().growX().padBottom(6f * density)
 
@@ -175,7 +176,7 @@ class SimulationToolDialog(
     fun showUnder(stage: Stage, anchor: Actor) {
         show(stage, null)
         val corner = anchor.localToStageCoordinates(Vector2(anchor.width, 0f))
-        val gap = 6f * Gdx.graphics.density
+        val gap = 6f * uiDensity
         val x = (corner.x - width).coerceIn(0f, (stage.width - width).coerceAtLeast(0f))
         val y = (corner.y - gap - height).coerceIn(0f, (stage.height - height).coerceAtLeast(0f))
         setPosition(x, y)

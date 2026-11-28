@@ -147,7 +147,7 @@ class GuideScreen : VisDslScreen(isScrollable = false), ReplayTarget {
                         text = bundle.get(TAB_TITLES.getValue(tab)),
                         checked = viewModel.currentTab == tab,
                         onCheckedChange = { select(if (it) tab else viewModel.currentTab) }
-                    ) { expandX().fillX() }
+                    ) { expandX().fillX().uniformX() }
                 }
             }
             row()

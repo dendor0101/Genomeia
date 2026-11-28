@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.menu
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.scenes.scene2d.Actor
@@ -48,7 +49,7 @@ class MapSelect(
         isMovable = true
         setupTitleSize(game)
 
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val buttonHeight = Gdx.graphics.height * 0.055f
 
         // VerticalGroup, а не таблица: удалённая строка уходит из неё вместе с отступами,
@@ -89,11 +90,11 @@ class MapSelect(
         val row = VisTable()
         row.add(worldButton(slot, text, previewSize)).growX()
         val trash = makeStyledIconButton("icon-trash", textures)
-        trash.imageCell.size(TRASH_ICON_DP * Gdx.graphics.density)
+        trash.imageCell.size(TRASH_ICON_DP * uiDensity)
         trash.addListener(object : ClickListener() {
             override fun clicked(event: InputEvent?, x: Float, y: Float) = confirmDelete(slot, row)
         })
-        row.add(trash).width(TRASH_DP * Gdx.graphics.density).growY().padLeft(8f * Gdx.graphics.density)
+        row.add(trash).width(TRASH_DP * uiDensity).growY().padLeft(8f * uiDensity)
         return row
     }
 
@@ -136,9 +137,9 @@ class MapSelect(
         // Мир без превью (сохранён без картинки или файл повреждён) — пустое место того же
         // размера, чтобы надписи в списке стояли ровно.
         if (preview != null) {
-            button.add(Image(preview)).size(previewSize).padRight(12f * Gdx.graphics.density)
+            button.add(Image(preview)).size(previewSize).padRight(12f * uiDensity)
         } else {
-            button.add().size(previewSize).padRight(12f * Gdx.graphics.density)
+            button.add().size(previewSize).padRight(12f * uiDensity)
         }
         button.add(label).growX().left()
 

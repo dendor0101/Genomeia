@@ -2,6 +2,7 @@ package io.github.some_example_name.old.features.levels.editor
 
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.g2d.GlyphLayout
 import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.InputEvent
 import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener
@@ -109,12 +110,36 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
     override fun onLevelMapEdited(map: WorldSpec) = viewModel.handle(LevelEditorIntent.SetMap(map))
 
     override fun VisTable.compose() {
+        if (Gdx.graphics.width < NARROW_DP.dp()) composeNarrow() else composeWide()
+    }
+
+    /**
+     * Узкий экран (телефон стоя, 384 dp у S24): две колонки по 16 dp отступов не помещались —
+     * экран уезжал за край, подписи рвались по буквам (проверка вёрстки 28.11). Здесь всё в
+     * один столбец: скрипт, свойства, внизу карта и кнопки рядом.
+     */
+    private fun VisTable.composeNarrow() {
+        val gap = 6.dp()
+        val mapSide = minOf(Gdx.graphics.width * 0.38f, 220.dp())
+        // Ширина под кнопки: экран минус карта, отступы панелей и ячеек.
+        val buttonsWidth = Gdx.graphics.width - mapSide - 6 * gap
+        visTable(cellInit = { expand().fill() }, backgroundColor = BG) {
+            visTable(cellInit = { grow().pad(gap) }) { scriptPanel() }.background = panel
+            row()
+            visTable(cellInit = { grow().pad(gap) }) { propertiesPanel() }.background = panel
+            row()
+            visTable(cellInit = { growX().pad(gap) }) {
+                add(canvas).size(mapSide).top().left().pad(gap)
+                visTable(cellInit = { growX().top().pad(gap) }) { actionButtons(buttonsWidth) }
+            }.background = panel
+        }
+    }
+
+    private fun VisTable.composeWide() {
         // Правая панель шире 0.32 экрана, когда есть место: шесть кнопок стоят в два столбца,
         // и в узкой панели подписи рвутся по слогам. На узком окне панель не расширяем сверх
         // половины ширины, иначе таблица перестаёт помещаться и всё уезжает за экран.
         val sideWidth = maxOf(Gdx.graphics.width * 0.32f, minOf(400.dp(), Gdx.graphics.width * 0.5f))
-        // В две колонки кнопки встают только когда панель достаточно широка для слова.
-        val buttonsPerRow = if (sideWidth >= 340.dp()) 2 else 1
         visTable(cellInit = { expand().fill() }, backgroundColor = BG) {
             visTable(cellInit = { grow().top().left().pad(16.dp()) }) { scriptPanel() }.background = panel
             visTable(cellInit = { growY().fill().prefWidth(sideWidth).top().right().pad(16.dp()) }) {
@@ -127,7 +152,7 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
                 add(canvas).grow()
             }.background = panel
             visTable(cellInit = { growY().fill().prefWidth(sideWidth).bottom().right().pad(16.dp()) }) {
-                actionButtons(buttonsPerRow)
+                actionButtons(sideWidth)
             }.background = panel
         }
     }
@@ -153,7 +178,11 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
             setLog(describe(viewModel.check(currentScript())))
         }
         row()
-        textEditor = visLineNumberTextArea(text = currentScript(), cellInit = { grow().colspan(4).padTop(8.dp()) })
+        textEditor = visLineNumberTextArea(text = currentScript(), cellInit = {
+            // Не ниже нескольких строк: в узкой раскладке (composeNarrow) таблица делит высоту
+            // между скриптом и свойствами, и без нижней границы поле сжималось в ноль.
+            grow().colspan(4).padTop(8.dp()).minHeight(minOf(140.dp(), Gdx.graphics.height * 0.2f))
+        })
         textEditor.setCodeColor(CODE)
         textEditor.gutterTextColor.set(ACCENT.r, ACCENT.g, ACCENT.b, 1f)
         textEditor.messageText = "-- " + bundle.get("level.editor.defaultScript")
@@ -242,7 +271,7 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
         }.background = panel
     }
 
-    private fun VisTable.actionButtons(buttonsPerRow: Int) {
+    private fun VisTable.actionButtons(sideWidth: Float) {
         val actions = listOf<Pair<String, () -> Unit>>(
             bundle.get("level.editor.loadLevel") to ::openLevel,
             bundle.get("level.editor.allowedCells") to ::openAllowedCells,
@@ -251,13 +280,33 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
             bundle.get("level.editor.testLevel") to { act(LevelEditorIntent.TestLevel) },
             bundle.get("level.editor.exit") to { act(LevelEditorIntent.Exit) }
         )
+        // Две колонки — только если самое длинное СЛОВО подписей встаёт в половину панели:
+        // перенос по словам допустим, а слово длиннее строки label рубит посередине. Раньше
+        // порог был по ширине панели (340 dp) без учёта языка, и на 800x600 рвалось
+        // «Протестирова|ть уровень». Целую подпись мерить нельзя: русские тогда уходят в один
+        // столбец и шесть кнопок не помещаются по высоте.
+        val font = DIGameGlobalContainer.game.mediumFont
+        val layout = GlyphLayout()
+        val widest = actions.maxOf { (text, _) ->
+            text.split(' ').maxOf { word -> layout.setText(font, word); layout.width }
+        }
+        // Отступы панели (2×16 dp), кнопки (2×8 dp) и рамки — с запасом.
+        val column = (sideWidth - 32.dp()) / 2f - 24.dp()
+        val buttonsPerRow = if (widest <= column) 2 else 1
+        // Панель получает свою ширину, только если её не съела левая (кнопки скрипта): на
+        // 1024x700 при ×1.4 она уже расчётной, и слово снова рвалось. Поэтому с запасом
+        // (0.36 ширины на столбец вместо 0.5) и, если слово всё равно длиннее, шрифт кнопок
+        // чуть меньше — не меньше 0.7, дальше пусть переносится.
+        val usable = if (buttonsPerRow == 2) sideWidth * 0.36f - 24.dp() else sideWidth - 64.dp()
+        val fontScale = (usable / widest).coerceIn(0.7f, 1f)
         actions.forEachIndexed { index, (text, action) ->
-            visTextButton(text) { growX().padBottom(6.dp()).fillY() }.apply {
+            visTextButton(text) { growX().uniformX().padBottom(6.dp()).fillY() }.apply {
                 // Шрифт мельче обычного, иначе подписи в двух колонках не влезают в строку.
                 style.font = DIGameGlobalContainer.game.mediumFont
                 setStyle(style)
                 label.setWrap(true)
                 label.setAlignment(Align.center)
+                if (fontScale < 1f) label.setFontScale(label.fontScaleX * fontScale)
                 addListener(object : ClickListener() {
                     override fun clicked(event: InputEvent?, x: Float, y: Float) {
                         super.clicked(event, x, y)
@@ -343,6 +392,8 @@ class LevelEditorScreen : VisDslScreen(), ReplayTarget, LevelMapReceiver {
     }
 
     companion object {
+        /** Уже этого (в dp) — раскладка в один столбец, см. composeNarrow. */
+        const val NARROW_DP = 640f
         private const val TAG = "LevelEditor"
 
         val BG = Color(0.07f, 0.05f, 0.04f, 1f)

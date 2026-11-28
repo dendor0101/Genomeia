@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.bug
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Input
@@ -83,7 +84,7 @@ object BugOverlay {
         pixmap.dispose()
         icon = texture
 
-        val size = BUTTON_DP * Gdx.graphics.density
+        val size = BUTTON_DP * uiDensity
         val button = ImageButton(TextureRegionDrawable(texture)).apply {
             color = Color(1f, 1f, 1f, 0.8f)
             imageCell.size(size)
@@ -101,11 +102,11 @@ object BugOverlay {
         }
         statusLabel = status
 
-        val pad = 8f * Gdx.graphics.density
+        val pad = 8f * uiDensity
         val root = Table().apply {
             setFillParent(true)
             top().right()
-            add(button).size(48f * Gdx.graphics.density).pad(pad).top().right().row()
+            add(button).size(48f * uiDensity).pad(pad).top().right().row()
             statusCell = add(status).expandX().fillX().pad(pad).top().right().width(Gdx.graphics.width * STATUS_WIDTH)
         }
         stage.addActor(root)
@@ -368,6 +369,12 @@ object BugOverlay {
             if (ox * ox + oy * oy <= r * r) p.drawLine(x1 + ox, y1 + oy, x2 + ox, y2 + oy)
         }
     }
+
+    /**
+     * Сколько dp справа сверху занимает кнопка-жук (36 dp и отступы). Жук поверх всех экранов,
+     * и кнопка экрана в правом верхнем углу без этого отступа уходит под него.
+     */
+    const val TOP_RIGHT_RESERVE_DP = 56f
 
     private const val BUTTON_DP = 36f
     private const val SCREENSHOT_MAX_SIDE = 1280
