@@ -576,14 +576,14 @@ fun BodyState.bucketStageReference(stage: Int, h: Float, seams: Boolean) {
 }
 
 /**
- * Обход блоков подшага целиком, как в solveSubsteps: solveBlockedIteration с интегрированием и один общий проход пределов
- * (внутри обхода, если есть швы, иначе после него). Временных связей (липучек) в мире быть не должно: с ними общий проход
- * идёт дважды. Направление обхода связей (sweepBackwards) и медленный подшаг (slowConstraintsNow) ставит вызывающий.
+ * Обход блоков подшага целиком, как в solveSubsteps: solveBlockedIteration с интегрированием (общий проход пределов —
+ * внутри, если есть швы), липучки (временные связи, мир без островов), затем общий проход ещё раз, если есть липучки или
+ * нет швов. Направление обхода связей (sweepBackwards) и медленный подшаг (slowConstraintsNow) ставит вызывающий.
  */
 fun BodyState.blockIterationReference(h: Float) {
-    check(jointActiveN == 0) { "в мире есть временные связи — эталон обхода их не учитывает" }
     solveBlockedIteration(h, integrate = true)
-    if (constraintBlocks?.hasSeams() != true) solveLinkMaxLength()
+    solveJoints(h)
+    if (jointActiveN > 0 || constraintBlocks?.hasSeams() != true) solveLinkMaxLength()
 }
 
 /** Быстрый ли проход скоростей на подшаге [step] — тот же выбор, что в solveSubsteps. */
@@ -636,11 +636,11 @@ fun BodyState.momentumSnapshot(): MomentumSnapshot {
         tm.targetL.copyOf(n), tm.blocked.copyOf(n), tm.parentArray.copyOf(n))
 }
 
-/** Начало учёта импульса за тик, как в solveTick (после beginTickMotion). Липучек на карте нет — эталон требует их отсутствия. */
+/** Начало учёта импульса за тик, как в solveTick (после beginTickMotion): группы и цели, слияние групп липучками. */
 fun BodyState.momentumBeginReference() {
     if (!cancelSpinOn) return
-    check(jointActiveN == 0) { "в мире есть временные связи — их учёт импульса на карту не перенесён" }
     prepareAwakeSpans(); momentumBegin()
+    noteJointsMomentum()
 }
 
 /** Снятие импульса в конце тика и потолок скорости, как в solveSubsteps на последнем подшаге (после velocityPassAfter). */

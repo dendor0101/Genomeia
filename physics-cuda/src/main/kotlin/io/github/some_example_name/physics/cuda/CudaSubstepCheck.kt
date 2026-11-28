@@ -23,6 +23,8 @@ import io.github.some_example_name.physics.exportContactPairs
 import io.github.some_example_name.physics.pierceSnapshot
 import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
+import io.github.some_example_name.physics.exportJoints
+import io.github.some_example_name.physics.jointsSnapshot
 import io.github.some_example_name.physics.dragSnapshot
 import io.github.some_example_name.physics.drainIntegrateMarks
 import io.github.some_example_name.physics.exportSubstep
@@ -87,6 +89,7 @@ import kotlin.system.exitProcess
  *    широкая фаза со сеткой неподвижных, группа касаний рельефа.
  * 8. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
  *    воркерах, карта.
+ * Часть 5б (после части 5, на её мире): липучки — временные связи между телами (кусок 6), разрыв, учёт импульса.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
  *
  * gradlew --no-daemon :physics-cuda:cudaSubstepCheck -Pcells=20000 -PmaxBody=1000   (нужен substep.ptx — compileCudaKernels)
@@ -162,6 +165,12 @@ fun main(args: Array<String>) {
         cu.usePrimaryContext(dev)
         CudaSubstep(cu, ptx).use { gpu ->
             println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}")
+            // -Dcuda.only=joints — только липучки (часть 5б) на этом мире.
+            if (only == "joints") {
+                st.contactsOn = false
+                if (!jointTicks(world, breathing, gpu, h, JOINT_TICKS, warm)) allOk = false
+                return@use
+            }
             if (!byStages(st, gpu, h)) allOk = false
             if (allOk && !orientationStage(st, gpu, h)) allOk = false
             if (!whole(st, gpu, h, passes)) allOk = false
@@ -179,6 +188,7 @@ fun main(args: Array<String>) {
             if (allOk && !substeps(st, gpu, h, 2 * SUBSTEPS)) allOk = false
             val ticks = (System.getProperty("cuda.ticks")?.toIntOrNull() ?: 3).coerceAtLeast(1)
             if (allOk && !ticksWithInputs(world, breathing, gpu, h, ticks, warm)) allOk = false
+            if (allOk && !jointTicks(world, breathing, gpu, h, JOINT_TICKS, warm + ticks)) allOk = false
             if (allOk && !growthTicks(pool, gpu, h, 2 * GROW_PERIOD)) allOk = false
             if (allOk && !fdlibmCheck(gpu)) allOk = false
             if (allOk && !contactSolveCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
@@ -462,6 +472,107 @@ private fun ticksWithInputs(world: StandWorld, breathing: List<StandBody>, gpu: 
         "${if (gpu.e.orient.on) "включена, вывернутых треугольников у контура ${gpu.orientHits()}" else "выключена"})")
     return true
 }
+
+/**
+ * Часть 5б: липучки (временные связи между телами, кусок 6) на дышащем мире части 5. Крайняя справа частица каждого из
+ * первых [JOINT_BODIES] организмов связывается с ближайшей частицей другого организма: большая часть связей слегка тянет
+ * (длина покоя 0.999 расстояния), каждая пятая — сверх порога разрыва (рвётся в первом подшаге), каждая пятая — у самого
+ * порога и мягкая (может порваться посреди тика); ещё одна — к неподвижной частице рельефа (удержание в учёте импульса). Дальше
+ * [ticks] тиков: входы тика у Kotlin (там prepareJoints), вход тика и липучки — карте, подшаги на обеих сторонах; после
+ * каждого — всё, что сверяет часть 4, и липучки: живы ли, порванные — те же и в том же порядке. В конце липучки снимаются.
+ */
+private fun jointTicks(world: StandWorld, breathing: List<StandBody>, gpu: CudaSubstep, h: Float, ticks: Int,
+                       firstTick: Int): Boolean {
+    val st = world.world.state
+    val tear = st.exportJoints().tear
+    val orgs = (0 until st.n).maxOfOrNull { st.organismOf[it] }?.plus(1) ?: 0
+    fun movable(i: Int) = !st.cellDead[i] && st.invMass[i] > 0.0f
+    val right = IntArray(orgs) { -1 }
+    for (i in 0 until st.n) {
+        val o = st.organismOf[i]
+        if (o < 0 || !movable(i)) continue
+        if (right[o] < 0 || st.px[i] > st.px[right[o]]) right[o] = i
+    }
+    fun dist(a: Int, b: Int): Float { val dx = st.px[a] - st.px[b]; val dy = st.py[a] - st.py[b]; return kotlin.math.sqrt(dx * dx + dy * dy) }
+    var made = 0; var soonTorn = 0; var nearTear = 0
+    for (o in 0 until orgs) {
+        if (made == JOINT_BODIES) break
+        val p = right[o]
+        if (p < 0) continue
+        var q = -1; var best = Float.MAX_VALUE
+        for (j in 0 until st.n) {
+            if (st.organismOf[j] == o || st.organismOf[j] < 0 || !movable(j)) continue
+            val d = dist(p, j)
+            if (d < best) { best = d; q = j }
+        }
+        if (q < 0 || best <= 0.0f) continue
+        // Тела мира стоят врозь: связь через зазор с длиной покоя заметно короче расстояния дёргает крайние клетки и рвёт ткань
+        // (0.9 расстояния и податливость 1e-7 — 85 порванных связей в первом подшаге: событие топологии). Поэтому тянущие —
+        // почти по нынешней длине и мягкие; у порога — очень мягкие.
+        when (made % 5) {
+            3 -> { world.world.addJoint(p, q, best / (tear * 1.02f), 1e-5f); soonTorn++ }
+            4 -> { world.world.addJoint(p, q, best / (tear * 0.9995f), 1e-2f); nearTear++ }
+            else -> world.world.addJoint(p, q, 0.999f * best, 1e-5f)
+        }
+        made++
+    }
+    // Связь к неподвижной частице рельефа справа от первого тела: удерживает группу в учёте импульса.
+    val p0 = right.firstOrNull { it >= 0 } ?: run { println("CUDA_SUBSTEP липучки: нет подвижных частиц"); return false }
+    val rock = world.world.freeParticle(world.rock(world.gameX(p0) + 1.0, world.gameY(p0)))
+    world.world.addJoint(p0, rock, dist(p0, rock), 1e-5f)
+    gpu.upload(st.exportSubstep(h), st.drainIntegrateMarks().first)
+    val dead0 = deadLinks(st)
+    var tornFirst = 0; var torn = 0; var merged = 0; var blockedRock = false; var active = 0
+    for (t in 0 until ticks) {
+        breathe(world, breathing, firstTick + t)
+        val stamp = st.structureStamp()
+        world.stepInputs()
+        if (st.structureStamp() != stamp) { println("CUDA_SUBSTEP липучки, тик ${t + 1}: событие топологии во входах тика — сцена не годится"); return false }
+        gpu.tickInput(st.exportTickInput())
+        val jx = st.exportJoints()
+        gpu.joints(jx)
+        active = maxOf(active, jx.a.size)
+        val free0 = st.jointsSnapshot().free.size
+        for (step in 0 until SUBSTEPS) {
+            val name = "липучки, тик ${t + 1}, подшаг ${step + 1}"
+            if (!bothSubstep(st, gpu, h, step, name)) return false
+            if (!sameSubstep(st, gpu, name, dead0, dragged = t > 0 || step == SUBSTEPS - 1)) return false
+            if (step == 0) {
+                merged = maxOf(merged, mergedGroups(st))
+                if (st.momentumSnapshot().blocked[rock]) blockedRock = true
+            }
+            val ks = st.jointsSnapshot()
+            val (live, slots) = gpu.jointLive()
+            for (q in slots.indices) if ((live[q].toInt() != 0) != ks.live[slots[q]]) {
+                println("CUDA_SUBSTEP $name: липучка слота ${slots[q]} — на карте ${if (live[q].toInt() != 0) "жива" else "порвана"}, " +
+                    "у Kotlin ${if (ks.live[slots[q]]) "жива" else "порвана"}"); return false
+            }
+            val gTorn = gpu.jointTorn(); val kTorn = ks.free.copyOfRange(free0, ks.free.size)
+            if (!gTorn.contentEquals(kTorn)) {
+                println("CUDA_SUBSTEP $name: порванные липучки — карта ${gTorn.toList()}, Kotlin ${kTorn.toList()}"); return false
+            }
+            if (t == 0 && step == 0) tornFirst = gTorn.size
+        }
+        torn += gpu.jointTorn().size
+    }
+    // Снять липучки: дальше мир этой части (замер времени) идёт без них.
+    for (k in 0 until st.jointSlots) if (st.jointLive[k]) world.world.removeJoint(k)
+    world.world.stepInputs()
+    if (made == 0 || torn == 0 || merged == 0 || !blockedRock) {
+        println("CUDA_SUBSTEP липучки: не проверены — связей $made, порвано $torn, групп, слитых липучками, $merged, удержание " +
+            "неподвижной частицей $blockedRock"); return false
+    }
+    println("CUDA_SUBSTEP липучки: $ticks тика (${ticks * SUBSTEPS} подшагов), связей ${made + 1} (активных до $active; $soonTorn " +
+        "сверх порога разрыва, $nearTear у порога, одна — к неподвижной частице), порвано $torn (из них не в первом подшаге " +
+        "${torn - tornFirst}), групп учёта импульса, слитых липучками, $merged, удержание неподвижной частицей есть — побитово: " +
+        "положения, скорости, учёт импульса, общий предел после липучек, живые и порванные (порядок разрыва)")
+    return true
+}
+
+/** Липучек в части 5б (сколько организмов связать с соседями). */
+private const val JOINT_BODIES = 30
+/** Тиков части 5б. */
+private const val JOINT_TICKS = 3
 
 /**
  * Часть 6: рост — небольшой мир растущих тел геномов (зигота, стадии раз в [GROW_PERIOD] тиков), сначала [GROW_WARM] тиков

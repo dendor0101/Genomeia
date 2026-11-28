@@ -2,6 +2,7 @@ package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.ContactPrepareExport
 import io.github.some_example_name.physics.ContactExport
+import io.github.some_example_name.physics.JointsExport
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
@@ -15,7 +16,8 @@ import java.nio.ByteOrder
  * Мир лежит на карте; адреса его массивов и константы — одна структура DeviceWorld в памяти констант модуля
  * ([writeWorld], после каждой заливки). Ядра берут всё оттуда, у запуска — только направление обхода и признаки.
  * - [stage] — одна стадия по всем блокам или по всем наборам швов (для сверки по стадиям);
- * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины;
+ * - [iteration] — обход целиком: блоки (интегрирование и все стадии одним запуском), швы, общий предел длины, липучки
+ *   ([joints], кусок 6) и общий предел после них;
  * - [velocityBegin], [viscosity], [velocityEnd] — скорости подшага без касаний (кусок 2а);
  * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
  * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага;
@@ -65,6 +67,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val fxZKernel = cu.function(module, "fx_z")
     private val fxSolveKernel = cu.function(module, "fx_solve")
     private val fxRestitutionKernel = cu.function(module, "fx_restitution")
+    private val jointSolveKernel = cu.function(module, "joint_solve")
+    private val jointNoteKernel = cu.function(module, "joint_note")
+    private val jointProbeKernel = cu.function(module, "joint_probe")
     private val ccdResetKernel = cu.function(module, "ccd_reset")
     private val ccdPairsKernel = cu.function(module, "ccd_pairs")
     private val ccdListKernel = cu.function(module, "ccd_list")
@@ -91,10 +96,13 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val tickBytes: Long
     private val contactAddress: Long
     private val contactBytes: Long
+    private val jointAddress: Long
+    private val jointBytes: Long
     init {
         val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b
         val (c, d) = cu.global(module, "T"); tickAddress = c; tickBytes = d
         val (f, g) = cu.global(module, "C"); contactAddress = f; contactBytes = g
+        val (j, k) = cu.global(module, "J"); jointAddress = j; jointBytes = k
         // Виды касаний в contact.cuh записаны числами: сверка с законом.
         check(SubstepExport.CONTACT_KIND_SOFT.toInt() == 0 && SubstepExport.CONTACT_KIND_FIXED.toInt() == 1 &&
             SubstepExport.CONTACT_KIND_PUSHED.toInt() == 2 && SubstepExport.CONTACT_KIND_OWN.toInt() == 3 &&
@@ -128,9 +136,13 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dTriRest2 = 0L; private var dTriCellScale = 0L
     private var dOrientHits = 0L
 
-    /** Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. */
+    /**
+     * Залить выгрузку (повторный вызов — с новыми массивами, старые освобождаются) и записать DeviceWorld. Липучки прежнего
+     * мира сбрасываются: их концы — номера частиц того мира ([joints] — после заливки).
+     */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
         freeAll()
+        clearJoints()
         e = export
         val widest = maxOf(e.links.widest, e.areas.widest, e.bends.widest, e.flaps.widest)
         threads = System.getProperty("cuda.threads")?.toIntOrNull() ?: if (widest > 64) 128 else 32
@@ -728,12 +740,77 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             KernelArgs(stack, 3).int(which).int(backwards.i()).int(seams.i()).done())
     }
 
-    /** Обход блоков подшага: блоки (интегрирование и все стадии), швы, общий предел — блоки, затем швы. */
+    /**
+     * Обход блоков подшага: блоки (интегрирование и все стадии), швы, общий предел — блоки, затем швы. С липучками ([joints])
+     * — как solveSubsteps: общий предел внутри обхода, только если у раскладки есть швы, затем липучки, затем общий предел.
+     */
     fun iteration(backwards: Boolean, slow: Boolean) {
         blockPass(backwards, slow)
         seamPass(backwards, slow)
+        if (jointN == 0) { globalLimit(backwards); return }
+        if (jointSeams) globalLimit(backwards)
+        MemoryStack.stackPush().use { stack -> cu.launch(jointSolveKernel, 1, 1, 0, KernelArgs(stack, 0).done()) }
+        globalLimit(backwards)
+    }
+
+    private fun globalLimit(backwards: Boolean) {
         stage(SubstepExport.STAGE_LIMITS_GLOBAL, backwards, seams = false)
         stage(SubstepExport.STAGE_LIMITS_GLOBAL, backwards, seams = true)
+    }
+
+    // --- липучки (кусок 6) ---
+
+    private val jointOwned = ArrayList<Long>()
+    private var jointN = 0
+    private var jointSeams = false
+    private var jointSlot = IntArray(0)
+    private var dJointLive = 0L; private var dJointTorn = 0L; private var dJointState = 0L
+    private var jointProbed = false
+
+    /**
+     * Липучки тика (после входов тика у Kotlin — там prepareJoints собирает активные): концы, длина покоя, податливость,
+     * жива ли — в порядке активных; порог разрыва. Звать после заливки мира ([upload] их сбрасывает).
+     */
+    fun joints(x: JointsExport) {
+        clearJoints()
+        jointN = x.a.size; jointSeams = x.seamsLimit; jointSlot = x.slot
+        val p = ArrayList<Long>()
+        fun i(a: IntArray) = cu.uploadInts(a).also { jointOwned.add(it); p.add(it) }
+        fun f(a: FloatArray) = cu.uploadFloats(a).also { jointOwned.add(it); p.add(it) }
+        fun b(a: ByteArray) = cu.uploadBytes(a).also { jointOwned.add(it); p.add(it) }
+        // Порядок — как поля JointWorld в substep.cu.
+        i(x.a); i(x.b); f(x.rest); f(x.compliance); dJointLive = b(x.live)
+        dJointTorn = i(IntArray(maxOf(1, jointN))); dJointState = i(IntArray(1))
+        writeConst(jointAddress, jointBytes, p, intArrayOf(jointN), floatArrayOf(x.tear), if (jointProbed) null else jointProbeKernel, "JointWorld")
+        jointProbed = true
+    }
+
+    private fun clearJoints() { for (ptr in jointOwned) cu.free(ptr); jointOwned.clear(); jointN = 0 }
+
+    /** Порванные липучки с их заливки ([joints]) — слоты в порядке разрыва (так Kotlin освобождает их, freeJoint). */
+    fun jointTorn(): IntArray {
+        if (jointN == 0) return IntArray(0)
+        val c = IntArray(1); cu.readInts(dJointState, c)
+        val q = IntArray(c[0]); if (c[0] > 0) cu.readInts(dJointTorn, q, c[0])
+        return IntArray(q.size) { jointSlot[q[it]] }
+    }
+
+    /** Живы ли липучки (в порядке активных) и их слоты. */
+    fun jointLive(): Pair<ByteArray, IntArray> = readBytes(dJointLive, jointN) to jointSlot
+
+    /** Структура в памяти констант: указатели по 8 байт, затем int и float по 4 — как в substep.cu; [probe] — проверка раскладки. */
+    private fun writeConst(address: Long, bytes: Long, pointers: List<Long>, ints: IntArray, floats: FloatArray, probe: Long?, name: String) {
+        val size = (8L * pointers.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
+        check(size == bytes) { "$name: на карте $bytes байт, а у хоста $size — поля разошлись с substep.cu" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (ptr in pointers) buf.putLong(ptr)
+            for (v in ints) buf.putInt(v)
+            for (v in floats) buf.putFloat(v)
+            buf.flip()
+            cu.upload(address, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        if (probe != null) probeOf(probe, pointers, ints, floats, bytes, name)
     }
 
     /** Блоки: интегрирование и все стадии одним запуском. */
@@ -823,11 +900,17 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Сколько вывернутых треугольников нашла ориентация контура с заливки. */
     fun orientHits(): Int { val a = IntArray(1); cu.readInts(dOrientHits, a); return a[0] }
 
-    /** Начало учёта импульса за тик (после tickBegin): корни групп организмов, группы и цели частиц. */
+    /**
+     * Начало учёта импульса за тик (после tickBegin): корни групп организмов, группы и цели частиц; живые липучки сливают
+     * группы своих концов, как касание (noteJointsMomentum).
+     */
     fun momentumBegin() {
         if (!e.cancelSpinOn) return
         perOrganism(momFirstKernel, null)
         perParticle0(momBeginKernel)
+        if (jointN > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(jointNoteKernel, (jointN + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
     }
 
     /**
@@ -964,6 +1047,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         tickOwned.clear()
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
+        clearJoints()
         broadphase.close()
         cu.unload(module)
     }

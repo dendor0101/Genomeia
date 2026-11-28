@@ -732,15 +732,75 @@ __device__ void momUnite(int* parent, int a, int b) {
 // asleep, dead, fixed) blocks both groups; otherwise the touch merges the groups - of the organisms when both particles
 // belong to organisms with a group this tick (unionOrg: a dead cell stays alone, its touch merges its organism), of the
 // particles else. The groups do not depend on the order of the contacts, the blocking neither.
-extern "C" __global__ void momentum_note() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m) return;
-    const int i = C.cI[c], j = C.cJ[c];
+__device__ __forceinline__ void momNotePair(int i, int j) {
     if (W.invMass[i] <= 0.0f || W.invMass[j] <= 0.0f) { W.blocked[i] = 1; W.blocked[j] = 1; return; }
     const int oi = W.organismOf[i], oj = W.organismOf[j];
     if (oi >= 0 && oj >= 0 && W.orgFirst[oi] >= 0 && W.orgFirst[oj] >= 0) {
         if (oi != oj) momUnite(W.parent, W.orgFirst[oi], W.orgFirst[oj]);
     } else momUnite(W.parent, i, j);
+}
+
+extern "C" __global__ void momentum_note() {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= C.m) return;
+    momNotePair(C.cI[c], C.cJ[c]);
+}
+
+// ---------------------------------------------------------------- joints (piece 6)
+//
+// The temporary links between particles of different bodies (sticky: BodyState.solveJoints), the active ones of the tick
+// (prepareJoints) in their order: a soft XPBD distance constraint each, one after another - a joint sees the positions the
+// joints before it left (Gauss-Seidel), so one thread goes through them all (they are units to hundreds). A joint stretched
+// over tear x its rest length breaks: it is marked dead and goes to the list of the torn in order (freeJoint - the host
+// frees their slots in that order). noteJointsMomentum: at the start of the tick a live joint merges the groups of its ends
+// as a contact does (momentum_note).
+struct JointWorld {
+    const int* a; const int* b; const float* rest; const float* compliance; unsigned char* live; int* torn; int* state;
+    // ---- ints
+    int n;
+    // ---- floats
+    float tear;
+};
+
+__constant__ JointWorld J;
+
+extern "C" __global__ void joint_solve() {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    const float inv = __fdiv_rn(1.0f, __fmul_rn(W.h, W.h));
+    for (int q = 0; q < J.n; q++) {
+        if (!J.live[q]) continue;
+        const int i = J.a[q], j = J.b[q];
+        const float wi = W.invMass[i], wj = W.invMass[j];
+        const float w = __fadd_rn(wi, wj);
+        if (w == 0.0f) continue;
+        float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+        const float len = __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
+        const float rest = J.rest[q];
+        if (len > __fmul_rn(J.tear, rest)) { J.live[q] = 0; J.torn[J.state[0]++] = q; continue; }
+        if (len < 1e-12f) continue;
+        dx = __fdiv_rn(dx, len); dy = __fdiv_rn(dy, len);
+        const float dL = __fdiv_rn(-__fsub_rn(len, rest), __fadd_rn(w, __fmul_rn(J.compliance[q], inv)));
+        const float sx = __fmul_rn(dx, dL), sy = __fmul_rn(dy, dL);
+        W.px[i] = __fadd_rn(W.px[i], __fmul_rn(sx, wi)); W.py[i] = __fadd_rn(W.py[i], __fmul_rn(sy, wi));
+        W.px[j] = __fsub_rn(W.px[j], __fmul_rn(sx, wj)); W.py[j] = __fsub_rn(W.py[j], __fmul_rn(sy, wj));
+    }
+}
+
+extern "C" __global__ void joint_note() {
+    const int q = blockIdx.x * blockDim.x + threadIdx.x;
+    if (q >= J.n || !J.live[q]) return;
+    momNotePair(J.a[q], J.b[q]);
+}
+
+// Layout check of JointWorld (CudaSubstep.joints), as world_probe.
+extern "C" __global__ void joint_probe(long long* out) {
+    out[0] = (long long)J.a;
+    out[1] = (long long)J.state;
+    out[2] = J.n;
+    out[3] = J.n;
+    out[4] = __float_as_int(J.tear);
+    out[5] = __float_as_int(J.tear);
+    out[6] = (long long)sizeof(JointWorld);
 }
 
 // flattenGroups for awake particle i, in phase 0 of momentum_chunks by the block of its chunk (the chunks cover the awake
