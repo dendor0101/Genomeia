@@ -169,6 +169,18 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     }
 
     /**
+     * Запуск ядра, которое идёт шагом сетки до числа на карте (GRID_EACH, плитки по очереди): сетка по месту [room], но не
+     * больше GRID_CAP блоков (кусок 21). Место на миллионе — миллионы записей при тысячах настоящих: запуск по нити на место
+     * стоил ~20 мкс только на старт и выход пустых блоков, а таких запусков — сотни за тик.
+     */
+    private fun runEach(kernel: Long, room: Int, build: (KernelArgs) -> KernelArgs = { it }, argc: Int = 0) {
+        if (room <= 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(kernel, minOf((room + THREADS - 1) / THREADS, CudaSubstep.GRID_CAP), THREADS, 0, build(KernelArgs(stack, argc)).done())
+        }
+    }
+
+    /**
      * Поиск соседей (bp_query) — варп на перекладываемую клетку: блок CUDA из BPQ_WARPS варпов, клетки шагом сетки (не
      * больше BPQ_GRID блоков); [verts] — место (вершин контура), сколько клеток перекладывается — счётчик на карте.
      */
@@ -188,14 +200,16 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
      */
     private fun scan(inp: Long, out: Long, countIdx: Int, nConst: Int, totalIdx: Int) {
         val count = if (countIdx >= 0) countAt(countIdx) else 0L
+        // Плитки — по очереди на ограниченной сетке (кусок 21): плиток по месту бывают тысячи при единицах настоящих.
+        val grid = minOf(scanTiles, CudaSubstep.SCAN_GRID)
         MemoryStack.stackPush().use { stack ->
-            cu.launch(gscanTilesKernel, scanTiles, 1024, 0, KernelArgs(stack, 4).ptr(inp).ptr(count).int(nConst).ptr(dScanPart).done())
+            cu.launch(gscanTilesKernel, grid, 1024, 0, KernelArgs(stack, 4).ptr(inp).ptr(count).int(nConst).ptr(dScanPart).done())
         }
         MemoryStack.stackPush().use { stack ->
             cu.launch(gscanPartialsKernel, 1, 1024, 0, KernelArgs(stack, 4).ptr(dScanPart).ptr(count).int(nConst).ptr(countAt(totalIdx)).done())
         }
         MemoryStack.stackPush().use { stack ->
-            cu.launch(gscanApplyKernel, scanTiles, 1024, 0, KernelArgs(stack, 5).ptr(inp).ptr(out).ptr(count).int(nConst).ptr(dScanPart).done())
+            cu.launch(gscanApplyKernel, grid, 1024, 0, KernelArgs(stack, 5).ptr(inp).ptr(out).ptr(count).int(nConst).ptr(dScanPart).done())
         }
     }
 
@@ -209,20 +223,21 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         if (room <= 0) return
         val cnt = countAt(countIdx)
         MemoryStack.stackPush().use { stack ->
-            cu.launch(sortTilesKernel, (room + SORT_TILE - 1) / SORT_TILE, THREADS, 0, KernelArgs(stack, 3).ptr(key).ptr(aux).ptr(cnt).done())
+            cu.launch(sortTilesKernel, minOf((room + SORT_TILE - 1) / SORT_TILE, CudaSubstep.GRID_CAP), THREADS, 0,
+                KernelArgs(stack, 3).ptr(key).ptr(aux).ptr(cnt).done())
         }
         var sk = key; var sa = aux; var dk = key2; var da = aux2
         var width = SORT_TILE
         while (width < room) {
             val w = width
             val (a1, a2, b1, b2) = listOf(sk, sa, dk, da)
-            run(sortMergeKernel, room, { it.ptr(a1).ptr(a2).ptr(b1).ptr(b2).ptr(cnt).int(w) }, 6)
+            runEach(sortMergeKernel, room, { it.ptr(a1).ptr(a2).ptr(b1).ptr(b2).ptr(cnt).int(w) }, 6)
             sk = b1; sa = b2; dk = a1; da = a2
             width *= 2
         }
         if (sk != key) {
             val (a1, a2) = sk to sa
-            run(sortCopyKernel, room, { it.ptr(a1).ptr(a2).ptr(key).ptr(aux).ptr(cnt) }, 5)
+            runEach(sortCopyKernel, room, { it.ptr(a1).ptr(a2).ptr(key).ptr(aux).ptr(cnt) }, 5)
         }
     }
 
@@ -266,7 +281,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             writeWorld(worldPointers, worldInts, worldFloats)
         }
         pass(full, staticRebuild, oldCap)
-        run(rollKernel, roomPairs)
+        runEach(rollKernel, roomPairs)
     }
 
     /** Не хватило места в цепочке (итоги урезаны, тик испорчен) — читается раз в тик. */
@@ -308,11 +323,11 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         room(1)
         run(newEntriesKernel, v)
         sort(dNKey, dNV, dNKey2, dNV2, NEW_ENT, roomEntries)
-        run(gridFlagsKernel, roomEntries)
+        runEach(gridFlagsKernel, roomEntries)
         scan(dGFlag, dGStart, GRID, 0, GRID_KEPT)
         room(2)
-        run(gridKeepKernel, roomEntries)
-        run(merge2Kernel, roomEntries, {
+        runEach(gridKeepKernel, roomEntries)
+        runEach(merge2Kernel, roomEntries, {
             it.ptr(dGKey2).ptr(dGV2).ptr(countAt(GRID_KEPT)).ptr(dNKey).ptr(dNV).ptr(countAt(NEW_ENT))
                 .ptr(dGKey).ptr(dGV).ptr(countAt(GRID))
         }, 9)
@@ -322,11 +337,11 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         room(3)
         query(1, v)
         sort(dLowKey, dZero, dLowKey2, dZero2, LOW, roomPairs)
-        run(pairFlagsKernel, oldLaunch)
+        runEach(pairFlagsKernel, oldLaunch)
         scan(dPFlag, dPStart, OLD, 0, KEPT)
-        run(pairKeepKernel, oldLaunch)
+        runEach(pairKeepKernel, oldLaunch)
         room(4)
-        run(mergeKernel, roomPairs)
+        runEach(mergeKernel, roomPairs)
     }
 
     /** Итог обновления на карте: список пар, привязки, подвижные вершины, записи обеих сеток (упорядочены по ключу). */

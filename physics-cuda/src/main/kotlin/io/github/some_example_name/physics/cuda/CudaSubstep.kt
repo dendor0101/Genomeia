@@ -337,8 +337,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // сверяет границы каждого), и вход тика внутри тика не переписывается (его и так заливает каждый тик).
         val n = if (lerpsFixed) maxOf(e.muscleScaleOf.size, e.conRest.size, e.triRest2.size)
                 else maxOf(tickInts[0], tickInts[1], tickInts[2], tickInts[3], tickInts[4])
+        // Шагом сетки до длиннейшего списка тика (substep_lerps читает длины из TickInput): сетка по месту, но не больше GRID_CAP.
         if (n > 0) MemoryStack.stackPush().use { stack ->
-            cu.launch(lerpsKernel, (n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
+            cu.launch(lerpsKernel, minOf((n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, GRID_CAP), PARTICLE_THREADS, 0,
                 KernelArgs(stack, 2).int(step).int(SUBSTEPS).done())
         }
         if (!lerpsFixed && step == SUBSTEPS - 1 && (tickInts[0] or tickInts[1] or tickInts[2] or tickInts[3]) != 0) {
@@ -434,10 +435,14 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         fz(n); fz(n); fz(n); fz(n); iz(n)
         dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
         dCtBoneM = f(x.boneM); dCtBoneCx = f(x.boneCx); dCtBoneCy = f(x.boneCy); dCtBoneI = f(x.boneI)
-        raw(8L * table); iz(table)
+        // Таблица «кость — сосед»: ключи — пусто (все единицы, BT_EMPTY), счёты — нули; занятые ячейки и их число (кусок 20:
+        // ct_bt_clear чистит только их, а не всю таблицу каждый подшаг).
+        ifill(2 * table, -1); iz(table); raw(4L * table); iz(1)
         i(x.startDeep)
         // отскок (кусок 5г)
-        dCtVn = listF(x.vn); iz(n); bz(cap); fz(cap); fz(cap); fz(cap)
+        // скорости сближения, наименьшее ожидающее касание у частицы, список ожидающих (две половины: эта волна и следующая,
+        // кусок 22), импульс, нормаль, признаки
+        dCtVn = listF(x.vn); iz(n); raw(8L * maxOf(1, cap)); fz(cap); fz(cap); fz(cap)
         bz(cap)
         iz(2 * maxOf(1, cap)); fz(nb); fz(nb); fz(nb); bz(nb)
         dRsHits = iz(1)
@@ -689,7 +694,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * (по месту пар); [fixedPass] — проход упоров (без упоров сразу выходит).
      */
     private fun scanMulti(which: Int, fixedPass: Int, room: Int) {
-        val tiles = maxOf(1, (room + SCAN_TILE - 1) / SCAN_TILE)
+        // Плитки — по очереди на ограниченной сетке (scan_tiles, scan_apply; кусок 21): по месту пар их тысячи.
+        val tiles = minOf(maxOf(1, (room + SCAN_TILE - 1) / SCAN_TILE), SCAN_GRID)
         MemoryStack.stackPush().use { stack -> cu.launch(scanTilesKernel, tiles, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
         MemoryStack.stackPush().use { stack -> cu.launch(scanPartialsKernel, 1, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
         MemoryStack.stackPush().use { stack -> cu.launch(scanApplyKernel, tiles, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
@@ -719,7 +725,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         run(ctClearKernel, n)
         val bones = x.bonesOn && nb > 0
         if (bones && (m > 0 || x.startDeep.isNotEmpty())) boneWarps(ctBonesKernel, nb)
-        if (bones && m > 0) { run(ctBtClearKernel, ctTable); run(ctBtCountKernel, m) }
+        if (bones && m > 0) { one(ctBtClearKernel, 1024); run(ctBtCountKernel, m) }
         if (x.killOn) run(ctStartDeepKernel, x.startDeep.size)
         if (m == 0) return
         run(ctSolveKernel, m)
@@ -868,7 +874,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (x.sweepFlip) chainBackwards = !chainBackwards
         MemoryStack.stackPush().use { stack -> cu.launch(ctSetDirKernel, 1, 1, 0, KernelArgs(stack, 1).int(chainBackwards.i()).done()) }
         run(ctClearKernel, n)
-        if (x.bonesOn && nb > 0) { boneWarps(ctBonesKernel, nb); run(ctBtClearKernel, ctTable); runEach(ctBtCountKernel, cap) }
+        if (x.bonesOn && nb > 0) { boneWarps(ctBonesKernel, nb); one(ctBtClearKernel, 1024); runEach(ctBtCountKernel, cap) }
         if (x.killOn) run(ctStartDeepFlagsKernel, b.verts.size)
         runEach(ctSolveKernel, cap)
         passForces(cap, n, nb, x.bonesOn, 0)
@@ -1538,6 +1544,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val RIGID_GRID = 4096
         /** Плитка многоблочного скана — SCAN_TILE в tick.cuh. */
         const val SCAN_TILE = 4096
+        /** Блоков по 1024 нити у многоблочных сканов (scan_*, gscan_*: плитки по очереди, кусок 21) — на все SM с запасом. */
+        const val SCAN_GRID = 256
         /** Массивов во входе тика (указатели TickInput в substep.cu; число сверяет writeTick). */
         const val TICK_INPUT_ARRAYS = 20
         /** Массивов у липучек (указатели JointWorld). */

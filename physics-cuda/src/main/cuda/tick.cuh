@@ -169,16 +169,19 @@ __device__ __forceinline__ int blockSum(int* part, int v) {
     return s;
 }
 
+// The tiles go a tile per block in turn: the host launches a capped grid, not one block per tile of the room (piece 21).
 extern "C" __global__ void scan_tiles(int which, int fixedPass) {
     __shared__ int part[1024];
     if (fxIdle(fixedPass)) return;
-    const int n = scanN(which), base = blockIdx.x * SCAN_TILE;
-    if (base >= n) return;
+    const int n = scanN(which);
     const int* in = scanIn(which);
-    int s = 0;
-    for (int q = 0; q < SCAN_PER; q++) { const int i = base + threadIdx.x * SCAN_PER + q; if (i < n) s += in[i]; }
-    const int total = blockSum(part, s);
-    if (threadIdx.x == 0) C.scanPart[blockIdx.x] = total;
+    for (int tile = blockIdx.x; tile * SCAN_TILE < n; tile += gridDim.x) {
+        const int base = tile * SCAN_TILE;
+        int s = 0;
+        for (int q = 0; q < SCAN_PER; q++) { const int i = base + threadIdx.x * SCAN_PER + q; if (i < n) s += in[i]; }
+        const int total = blockSum(part, s);
+        if (threadIdx.x == 0) C.scanPart[tile] = total;
+    }
 }
 
 extern "C" __global__ void scan_partials(int which, int fixedPass) {
@@ -208,25 +211,27 @@ extern "C" __global__ void scan_partials(int which, int fixedPass) {
 extern "C" __global__ void scan_apply(int which, int fixedPass) {
     __shared__ int part[1024];
     if (fxIdle(fixedPass)) return;
-    const int n = scanN(which), base = blockIdx.x * SCAN_TILE, t = threadIdx.x;
-    if (base >= n) return;
+    const int n = scanN(which), t = threadIdx.x;
     const int* in = scanIn(which);
     int* out = scanOut(which);
-    const int first = base + t * SCAN_PER;
-    int v[SCAN_PER];
-    int s = 0;
-    for (int q = 0; q < SCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
-    // exclusive scan of the thread sums within the block
-    part[t] = s;
-    __syncthreads();
-    for (int off = 1; off < 1024; off <<= 1) {
-        const int w = t >= off ? part[t - off] : 0;
+    for (int tile = blockIdx.x; tile * SCAN_TILE < n; tile += gridDim.x) {
+        const int first = tile * SCAN_TILE + t * SCAN_PER;
+        int v[SCAN_PER];
+        int s = 0;
+        for (int q = 0; q < SCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
+        // exclusive scan of the thread sums within the block
+        part[t] = s;
         __syncthreads();
-        part[t] += w;
-        __syncthreads();
+        for (int off = 1; off < 1024; off <<= 1) {
+            const int w = t >= off ? part[t - off] : 0;
+            __syncthreads();
+            part[t] += w;
+            __syncthreads();
+        }
+        int run = C.scanPart[tile] + (t > 0 ? part[t - 1] : 0);
+        for (int q = 0; q < SCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
+        __syncthreads(); // the next tile of this block overwrites part
     }
-    int run = C.scanPart[blockIdx.x] + (t > 0 ? part[t - 1] : 0);
-    for (int q = 0; q < SCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
 }
 
 // ---------------------------------------------------------------- kernels over the contacts and pairs, grid-stride

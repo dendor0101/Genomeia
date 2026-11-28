@@ -242,17 +242,15 @@ extern "C" __global__ void bp_new_entries() {
     do { P.nKey[at] = bpKey(d.ix, d.iy); P.nV[at] = v; at++; } while (ddaNext(d));
 }
 
-// The entries of the moving grid that stay: of cells not moved in this update (the order - sorted - kept).
+// The entries of the moving grid that stay: of cells not moved in this update (the order - sorted - kept). These and the
+// pair kernels below go over the count on the card grid-stride on a capped grid (piece 21; before - a thread per entry of
+// the room, millions on a world of a million).
 extern "C" __global__ void bp_grid_flags() {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= P.count[BP_GRID]) return;
-    P.gFlag[i] = P.movedFlag[P.gV[i]] ? 0 : 1;
+    GRID_EACH(i, P.count[BP_GRID]) P.gFlag[i] = P.movedFlag[P.gV[i]] ? 0 : 1;
 }
 
 extern "C" __global__ void bp_grid_keep() {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= P.count[BP_GRID] || P.gFlag[i] == 0) return;
-    P.gKey2[P.gStart[i]] = P.gKey[i]; P.gV2[P.gStart[i]] = P.gV[i];
+    GRID_EACH(i, P.count[BP_GRID]) if (P.gFlag[i] != 0) { P.gKey2[P.gStart[i]] = P.gKey[i]; P.gV2[P.gStart[i]] = P.gV[i]; }
 }
 
 // ---------------------------------------------------------------- the search of neighbours (queryVertex)
@@ -449,37 +447,35 @@ extern "C" __global__ void bp_query(int write) {
 // The old pairs that stay: neither cell moved (the order - canonical - kept). A full rebuild keeps none: a pair of cells
 // that left the contour (not movers any more, so never moved) would stay otherwise.
 extern "C" __global__ void bp_pair_flags() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= P.count[BP_OLD]) return;
-    P.pFlag[p] = (P.full || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
+    GRID_EACH(p, P.count[BP_OLD]) P.pFlag[p] = (P.full || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
 }
 
 extern "C" __global__ void bp_pair_keep() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= P.count[BP_OLD] || P.pFlag[p] == 0) return;
-    P.keptKey[P.pStart[p]] = ((unsigned long long)(unsigned)P.oldA[p] << 32) | (unsigned)P.oldB[p];
+    GRID_EACH(p, P.count[BP_OLD]) {
+        if (P.pFlag[p] == 0) continue;
+        P.keptKey[P.pStart[p]] = ((unsigned long long)(unsigned)P.oldA[p] << 32) | (unsigned)P.oldB[p];
+    }
 }
 
 // The tick chain (piece 7): the list just made becomes the list before for the next update, its count too.
 extern "C" __global__ void bp_roll() {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
     const int np = P.count[BP_PAIRS];
-    if (i < np) { P.oldA[i] = P.pairA[i]; P.oldB[i] = P.pairB[i]; }
-    if (i == 0) P.count[BP_OLD] = np;
+    if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_OLD] = np;
+    GRID_EACH(i, np) { P.oldA[i] = P.pairA[i]; P.oldB[i] = P.pairB[i]; }
 }
 
 // mergePairs: the kept, the new and the low keys (each sorted, all distinct) into one list by rank.
 extern "C" __global__ void bp_merge() {
     const int nk = P.count[BP_KEPT], nn = P.count[BP_NEW], nl = P.count[BP_LOW];
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i == 0) P.count[BP_PAIRS] = nk + nn + nl; // within the room: bp_room(4) has cut the totals
-    unsigned long long k;
-    int pos;
-    if (i < nk) { k = P.keptKey[i]; pos = i + keyRank(P.newKey, nn, k) + keyRank(P.lowKey, nl, k); }
-    else if (i < nk + nn) { const int x = i - nk; k = P.newKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.lowKey, nl, k); }
-    else if (i < nk + nn + nl) { const int x = i - nk - nn; k = P.lowKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.newKey, nn, k); }
-    else return;
-    P.pairA[pos] = (int)(k >> 32); P.pairB[pos] = (int)(k & 0xffffffffULL);
+    if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_PAIRS] = nk + nn + nl; // within the room: bp_room(4) has cut the totals
+    GRID_EACH(i, nk + nn + nl) {
+        unsigned long long k;
+        int pos;
+        if (i < nk) { k = P.keptKey[i]; pos = i + keyRank(P.newKey, nn, k) + keyRank(P.lowKey, nl, k); }
+        else if (i < nk + nn) { const int x = i - nk; k = P.newKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.lowKey, nl, k); }
+        else { const int x = i - nk - nn; k = P.lowKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.newKey, nn, k); }
+        P.pairA[pos] = (int)(k >> 32); P.pairB[pos] = (int)(k & 0xffffffffULL);
+    }
 }
 
 // Layout check of PairWorld (CudaBroadphase.writeWorld), as world_probe.

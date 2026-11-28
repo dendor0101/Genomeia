@@ -35,38 +35,45 @@ __device__ __forceinline__ int keyRank(const unsigned long long* k, int len, uns
     return lo;
 }
 
-// One tile of SORT_TILE records sorted in shared memory; n = *count, the records past it are not touched.
+// The kernels below go over the count on the card grid-stride (GRID_EACH, tiles in a loop): the host launches a capped grid
+// (piece 21). Before, one thread (one block for the tiles) per record of the room: on a world of a million the room is
+// millions of records for thousands of real ones, and a launch cost ~20 us only to start and stop the idle blocks - 26
+// merge levels an update (sort_merge 6.7 ms a tick, 28.11). Each record is still placed once, by the same arithmetic.
+
+// The tiles of SORT_TILE records sorted in shared memory, a tile per block in turn; n = *count, the records past it are not
+// touched.
 extern "C" __global__ void sort_tiles(unsigned long long* key, int* aux, const int* count) {
     __shared__ unsigned long long sk[SORT_TILE];
     __shared__ int sa[SORT_TILE];
     const int n = *count;
-    const int base = blockIdx.x * SORT_TILE;
-    if (base >= n) return;
-    const int len = min(SORT_TILE, n - base);
-    int size = 1;
-    while (size < len) size <<= 1;
-    for (int t = threadIdx.x; t < size; t += blockDim.x) {
-        if (t < len) { sk[t] = key[base + t]; sa[t] = aux[base + t]; }
-        else { sk[t] = ~0ULL; sa[t] = 0x7fffffff; }
-    }
-    __syncthreads();
-    for (int s = 2; s <= size; s <<= 1) {
-        for (int j = s >> 1; j > 0; j >>= 1) {
-            for (int t = threadIdx.x; t < size; t += blockDim.x) {
-                const int u = t ^ j;
-                if (u > t) {
-                    const bool up = (t & s) == 0;
-                    const bool swap = up ? recLess(sk[u], sa[u], sk[t], sa[t]) : recLess(sk[t], sa[t], sk[u], sa[u]);
-                    if (swap) {
-                        const unsigned long long k = sk[t]; sk[t] = sk[u]; sk[u] = k;
-                        const int x = sa[t]; sa[t] = sa[u]; sa[u] = x;
+    for (int base = blockIdx.x * SORT_TILE; base < n; base += gridDim.x * SORT_TILE) {
+        const int len = min(SORT_TILE, n - base);
+        int size = 1;
+        while (size < len) size <<= 1;
+        for (int t = threadIdx.x; t < size; t += blockDim.x) {
+            if (t < len) { sk[t] = key[base + t]; sa[t] = aux[base + t]; }
+            else { sk[t] = ~0ULL; sa[t] = 0x7fffffff; }
+        }
+        __syncthreads();
+        for (int s = 2; s <= size; s <<= 1) {
+            for (int j = s >> 1; j > 0; j >>= 1) {
+                for (int t = threadIdx.x; t < size; t += blockDim.x) {
+                    const int u = t ^ j;
+                    if (u > t) {
+                        const bool up = (t & s) == 0;
+                        const bool swap = up ? recLess(sk[u], sa[u], sk[t], sa[t]) : recLess(sk[t], sa[t], sk[u], sa[u]);
+                        if (swap) {
+                            const unsigned long long k = sk[t]; sk[t] = sk[u]; sk[u] = k;
+                            const int x = sa[t]; sa[t] = sa[u]; sa[u] = x;
+                        }
                     }
                 }
+                __syncthreads();
             }
-            __syncthreads();
         }
+        for (int t = threadIdx.x; t < len; t += blockDim.x) { key[base + t] = sk[t]; aux[base + t] = sa[t]; }
+        __syncthreads(); // the next tile of this block overwrites sk, sa
     }
-    for (int t = threadIdx.x; t < len; t += blockDim.x) { key[base + t] = sk[t]; aux[base + t] = sa[t]; }
 }
 
 // One merge level: the runs of [width] records of key/aux (n = *count) merged pairwise into key2/aux2. A run without a
@@ -74,42 +81,42 @@ extern "C" __global__ void sort_tiles(unsigned long long* key, int* aux, const i
 extern "C" __global__ void sort_merge(const unsigned long long* key, const int* aux, unsigned long long* key2, int* aux2,
                                       const int* count, int width) {
     const int n = *count;
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n) return;
-    const int run = i / width;
-    const int aStart = (run & ~1) * width;
-    const int aLen = min(width, n - aStart);
-    const int bStart = aStart + width;
-    const int bLen = max(0, min(width, n - bStart));
-    const unsigned long long k = key[i];
-    const int a = aux[i];
-    const int pos = (run & 1) == 0 ? i + recRank(key + bStart, aux + bStart, bLen, k, a)
-                                   : aStart + (i - bStart) + recRank(key + aStart, aux + aStart, aLen, k, a);
-    key2[pos] = k; aux2[pos] = a;
+    GRID_EACH(i, n) {
+        const int run = i / width;
+        const int aStart = (run & ~1) * width;
+        const int aLen = min(width, n - aStart);
+        const int bStart = aStart + width;
+        const int bLen = max(0, min(width, n - bStart));
+        const unsigned long long k = key[i];
+        const int a = aux[i];
+        const int pos = (run & 1) == 0 ? i + recRank(key + bStart, aux + bStart, bLen, k, a)
+                                       : aStart + (i - bStart) + recRank(key + aStart, aux + aStart, aLen, k, a);
+        key2[pos] = k; aux2[pos] = a;
+    }
 }
 
 // Copy of n = *count records (the result of an odd number of merge levels back into the first buffer).
 extern "C" __global__ void sort_copy(const unsigned long long* key, const int* aux, unsigned long long* key2, int* aux2,
                                      const int* count) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= *count) return;
-    key2[i] = key[i]; aux2[i] = aux[i];
+    GRID_EACH(i, *count) { key2[i] = key[i]; aux2[i] = aux[i]; }
 }
 
-// Two sorted lists merged by rank into a third: A (countA) and B (countB) into D, *countD = countA + countB.
+// Two sorted lists merged by rank into a third: A (countA) and B (countB) into D, *countD = countA + countB (countD is
+// neither countA nor countB).
 extern "C" __global__ void merge2(const unsigned long long* ka, const int* aa, const int* countA,
                                   const unsigned long long* kb, const int* ab, const int* countB,
                                   unsigned long long* kd, int* ad, int* countD) {
     const int na = *countA, nb = *countB;
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i == 0) *countD = na + nb;
-    if (i < na) {
-        const int pos = i + recRank(kb, ab, nb, ka[i], aa[i]);
-        kd[pos] = ka[i]; ad[pos] = aa[i];
-    } else if (i < na + nb) {
-        const int j = i - na;
-        const int pos = j + recRank(ka, aa, na, kb[j], ab[j]);
-        kd[pos] = kb[j]; ad[pos] = ab[j];
+    if (blockIdx.x == 0 && threadIdx.x == 0) *countD = na + nb;
+    GRID_EACH(i, na + nb) {
+        if (i < na) {
+            const int pos = i + recRank(kb, ab, nb, ka[i], aa[i]);
+            kd[pos] = ka[i]; ad[pos] = aa[i];
+        } else {
+            const int j = i - na;
+            const int pos = j + recRank(ka, aa, na, kb[j], ab[j]);
+            kd[pos] = kb[j]; ad[pos] = ab[j];
+        }
     }
 }
 
@@ -131,14 +138,17 @@ __device__ __forceinline__ int gscanBlockSum(int* part, int v) {
     return s;
 }
 
+// The tiles go a tile per block in turn (the grid is capped, the room of the array may be millions - piece 21).
 extern "C" __global__ void gscan_tiles(const int* in, const int* count, int nConst, int* tilePart) {
     __shared__ int part[1024];
-    const int n = count != nullptr ? *count : nConst, base = blockIdx.x * GSCAN_TILE;
-    if (base >= n) return;
-    int s = 0;
-    for (int q = 0; q < GSCAN_PER; q++) { const int i = base + threadIdx.x * GSCAN_PER + q; if (i < n) s += in[i]; }
-    const int sum = gscanBlockSum(part, s);
-    if (threadIdx.x == 0) tilePart[blockIdx.x] = sum;
+    const int n = count != nullptr ? *count : nConst;
+    for (int tile = blockIdx.x; tile * GSCAN_TILE < n; tile += gridDim.x) {
+        const int base = tile * GSCAN_TILE;
+        int s = 0;
+        for (int q = 0; q < GSCAN_PER; q++) { const int i = base + threadIdx.x * GSCAN_PER + q; if (i < n) s += in[i]; }
+        const int sum = gscanBlockSum(part, s);
+        if (threadIdx.x == 0) tilePart[tile] = sum;
+    }
 }
 
 extern "C" __global__ void gscan_partials(int* tilePart, const int* count, int nConst, int* total) {
@@ -163,20 +173,22 @@ extern "C" __global__ void gscan_partials(int* tilePart, const int* count, int n
 
 extern "C" __global__ void gscan_apply(const int* in, int* out, const int* count, int nConst, const int* tilePart) {
     __shared__ int part[1024];
-    const int n = count != nullptr ? *count : nConst, base = blockIdx.x * GSCAN_TILE, t = threadIdx.x;
-    if (base >= n) return;
-    const int first = base + t * GSCAN_PER;
-    int v[GSCAN_PER];
-    int s = 0;
-    for (int q = 0; q < GSCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
-    part[t] = s;
-    __syncthreads();
-    for (int off = 1; off < 1024; off <<= 1) {
-        const int w = t >= off ? part[t - off] : 0;
+    const int n = count != nullptr ? *count : nConst, t = threadIdx.x;
+    for (int tile = blockIdx.x; tile * GSCAN_TILE < n; tile += gridDim.x) {
+        const int first = tile * GSCAN_TILE + t * GSCAN_PER;
+        int v[GSCAN_PER];
+        int s = 0;
+        for (int q = 0; q < GSCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
+        part[t] = s;
         __syncthreads();
-        part[t] += w;
-        __syncthreads();
+        for (int off = 1; off < 1024; off <<= 1) {
+            const int w = t >= off ? part[t - off] : 0;
+            __syncthreads();
+            part[t] += w;
+            __syncthreads();
+        }
+        int run = tilePart[tile] + (t > 0 ? part[t - 1] : 0);
+        for (int q = 0; q < GSCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
+        __syncthreads(); // the next tile of this block overwrites part
     }
-    int run = tilePart[blockIdx.x] + (t > 0 ? part[t - 1] : 0);
-    for (int q = 0; q < GSCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
 }

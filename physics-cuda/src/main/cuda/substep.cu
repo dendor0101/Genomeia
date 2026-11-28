@@ -145,9 +145,10 @@ struct ContactWorld {
     float* pressure; int* pressureN;
     float* boneM; float* boneCx; float* boneCy; float* boneI;
     unsigned long long* btKeys; int* btVals;
+    int* btUsed; int* btUsedN;   // the slots taken since the last clear and their number (piece 20)
     const int* startDeep;
     // restitution (piece 5d): approach speeds of the build, the rounds, the impulses of the contacts, the bone sums
-    float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
+    float* vn; int* minPending; int* rsPend; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
     int* rsList; float* rsX; float* rsY; float* rsT; unsigned char* boneTouched; int* rsHits;
     // the bone entries for rs_bones (piece 18): the bone of each entry, their number, per bone - its first and last entry
     int* rsKey; int* rsN; int* rsFirst; int* rsLast;
@@ -1053,22 +1054,26 @@ __device__ __forceinline__ float lerpTo(float from, float to, float f, bool last
     return last ? to : __fadd_rn(from, __fmul_rn(__fsub_rn(to, from), f));
 }
 
-// Start of substep [step] of [count], one thread per entry: updateMuscleScale (the muscle clusters), applyCellScaleLerp
+// Start of substep [step] of [count], each entry on its own: updateMuscleScale (the muscle clusters), applyCellScaleLerp
 // (cell scales of links and triangles), applyGrowthLerp (rest lengths and rest areas of the young tissue). Each writes its
-// own entry of its own array, so the order between them does not matter.
+// own entry of its own array, so the order between them does not matter. Grid-stride up to the longest list of this tick
+// (TickInput, on the card): the tick graph launches it once for every tick, and one thread per link of the world - ~2
+// million on a world of a million particles, almost all idle - cost 60 us a substep (piece 20, 28.11).
 extern "C" __global__ void substep_lerps(int step, int count) {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
     const bool last = step == count - 1;
     const float f = __fdiv_rn((float)(step + 1), (float)count);
-    if (k < T.muscleN) {
-        const float prev = T.activationPrev[k];
-        const float a = __fadd_rn(prev, __fmul_rn(__fsub_rn(T.activation[k], prev), f));
-        W.muscleScaleOf[k] = __fsub_rn(1.0f, __fmul_rn(a, __fsub_rn(1.0f, T.contraction)));
+    const int n = max(max(T.muscleN, T.scaleLinkN), max(max(T.scaleTriN, T.growLinkN), T.growTriN));
+    GRID_EACH(k, n) {
+        if (k < T.muscleN) {
+            const float prev = T.activationPrev[k];
+            const float a = __fadd_rn(prev, __fmul_rn(__fsub_rn(T.activation[k], prev), f));
+            W.muscleScaleOf[k] = __fsub_rn(1.0f, __fmul_rn(a, __fsub_rn(1.0f, T.contraction)));
+        }
+        if (k < T.scaleLinkN) W.conCellScale[T.scaleLink[k]] = lerpTo(T.scaleLinkFrom[k], T.scaleLinkTo[k], f, last);
+        if (k < T.scaleTriN) W.triCellScale[T.scaleTri[k]] = lerpTo(T.scaleTriFrom[k], T.scaleTriTo[k], f, last);
+        if (k < T.growLinkN) W.conRest[T.growLink[k]] = lerpTo(T.growLinkFrom[k], T.growLinkTo[k], f, last);
+        if (k < T.growTriN) W.triRest2[T.growTri[k]] = lerpTo(T.growTriFrom[k], T.growTriTo[k], f, last);
     }
-    if (k < T.scaleLinkN) W.conCellScale[T.scaleLink[k]] = lerpTo(T.scaleLinkFrom[k], T.scaleLinkTo[k], f, last);
-    if (k < T.scaleTriN) W.triCellScale[T.scaleTri[k]] = lerpTo(T.scaleTriFrom[k], T.scaleTriTo[k], f, last);
-    if (k < T.growLinkN) W.conRest[T.growLink[k]] = lerpTo(T.growLinkFrom[k], T.growLinkTo[k], f, last);
-    if (k < T.growTriN) W.triRest2[T.growTri[k]] = lerpTo(T.growTriFrom[k], T.growTriTo[k], f, last);
 }
 
 // ---------------------------------------------------------------- orientation of the contour (piece 5a)
@@ -1080,6 +1085,25 @@ __device__ __forceinline__ OrientData orientData() {
     return D;
 }
 
+// Does a contour edge of bucket b want turning from the positions now (the test of orientStep, NaN included)? Only a turn
+// moves particles, and only particles of the bucket's own edges, so without one the steps of the bucket change nothing: the
+// block is neither loaded nor stored (piece 20; on a world of a million almost no block has a turn in a substep, and the
+// steps cost a barrier each: orient_blocks 3.8 ms a tick, 28.11).
+__device__ __forceinline__ bool orientAny(int b, const OrientData& D) {
+    int any = 0;
+    const int from = W.orientGroupStart[W.orientGroup[b]], to = W.orientGroupStart[W.orientGroup[b + 1]];
+    for (int x = from + threadIdx.x; x < to && !any; x += blockDim.x) {
+        const int k = W.orientItems[x];
+        const int gc = D.opp[k];
+        if (gc < 0) continue;
+        const int ga = D.a[k], gb = D.b[k];
+        const float area = __fsub_rn(__fmul_rn(__fsub_rn(W.px[gb], W.px[ga]), __fsub_rn(W.py[gc], W.py[ga])),
+                                     __fmul_rn(__fsub_rn(W.py[gb], W.py[ga]), __fsub_rn(W.px[gc], W.px[ga])));
+        if (!(__fmul_rn(area, (float)D.orientation[k]) >= 0.0f)) any = 1;
+    }
+    return __syncthreads_or(any) != 0;
+}
+
 // solveBoundaryOrientationStage over every awake solver block: the block's particles in shared memory, its contour edges in
 // the dense order (edgesByBlocksSerial), in steps of that order.
 extern "C" __global__ void orient_blocks() {
@@ -1089,6 +1113,7 @@ extern "C" __global__ void orient_blocks() {
     __shared__ unsigned char sdirty[MAX_BLOCK];
     const int b = blockIdx.x;
     if (!W.active[b]) return;
+    if (!orientAny(b, orientData())) return;
     int first, count;
     if (!loadBlock(b, false, sx, sy, sw, sdirty, &first, &count)) return;
     const SharedView v = {sx, sy, sw, first};
@@ -1104,8 +1129,9 @@ extern "C" __global__ void orient_blocks() {
 extern "C" __global__ void orient_seams() {
     const int b = W.seam + blockIdx.x;
     if (!W.active[b]) return;
-    const GlobalView v = {W.px, W.py, W.invMass};
     const OrientData D = orientData();
+    if (!orientAny(b, D)) return;
+    const GlobalView v = {W.px, W.py, W.invMass};
     for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
         orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
         __syncthreads();
@@ -1147,6 +1173,7 @@ __device__ __forceinline__ void ctBtBump(unsigned long long key) {
     int h = ctBtHash(key);
     for (int probe = 0; probe <= C.btMask; probe++) {
         const unsigned long long prev = atomicCAS(&C.btKeys[h], BT_EMPTY, key);
+        if (prev == BT_EMPTY) C.btUsed[atomicAdd(C.btUsedN, 1)] = h; // a new key: its slot goes to the list for ct_bt_clear
         if (prev == BT_EMPTY || prev == key) { atomicAdd(&C.btVals[h], 1); return; }
         h = (h + 1) & C.btMask;
     }
@@ -1250,10 +1277,14 @@ extern "C" __global__ void ct_bones() {
     }
 }
 
+// The table empty again, one block: only the slots taken since the last clear (the table is filled empty at the upload).
+// Before: every slot every substep - on a world of a million the table has millions of slots for a few thousand keys
+// (ct_bt_clear 1.4 ms a tick, piece 20, 28.11). The keys and counts after a clear are the same as after clearing everything.
 extern "C" __global__ void ct_bt_clear() {
-    const int s = blockIdx.x * blockDim.x + threadIdx.x;
-    if (s > C.btMask) return;
-    C.btKeys[s] = BT_EMPTY; C.btVals[s] = 0;
+    const int n = *C.btUsedN;
+    for (int k = threadIdx.x; k < n; k += blockDim.x) { const int s = C.btUsed[k]; C.btKeys[s] = BT_EMPTY; C.btVals[s] = 0; }
+    __syncthreads();
+    if (threadIdx.x == 0) *C.btUsedN = 0;
 }
 
 // countBoneContacts: the overlapped contacts with a bone cell, by pairs "bone - neighbour".
@@ -2346,44 +2377,55 @@ __device__ __forceinline__ void rsEntry(int e, int code, int b) {
 // takes nothing during the pass (its cells keep the velocity they entered with): its impulses go to the list of bone
 // entries in the list order (end i before end j), which rs_bones sums per bone; then every bone answers once
 // (RigidContactBatch with velocities: shift and turn).
+// The pending contacts live in a list (rsPend: this round, then the next one; each half has room for all the contacts of
+// the substep): a round looks at the pending ones only, not at every contact again (piece 22; on a world of a million the
+// rounds over all the contacts cost ~0.2 ms a substep, 28.11). Which contacts wait depends on the set of the pending only
+// (the smallest number per soft end), and the solved ones of a round touch different soft particles - the order of the
+// list (atomicAdd) changes nothing.
 extern "C" __global__ void rs_solve() {
     __shared__ int left;
     __shared__ int part[1024];
     const int m = ctM(), t = threadIdx.x, T = blockDim.x;
     for (int b = t; b < C.nb; b += T) { C.rsX[b] = 0.0f; C.rsY[b] = 0.0f; C.rsT[b] = 0.0f; }
+    int* cur = C.rsPend;
+    int* nxt = C.rsPend + m;
+    if (t == 0) left = 0;
+    __syncthreads();
     // Pending - what the pass looks at: approaching, or an own contact that pushed; never a fixed contact that pushed.
     for (int c = t; c < m; c += T) {
         const unsigned char kind = C.kind[c];
-        C.pending[c] = (kind != KIND_PUSHED && (C.vn[c] < 0.0f || kind == KIND_OWN_PUSHED)) ? 1 : 0;
         C.rsFlag[c] = 0;
+        if (kind != KIND_PUSHED && (C.vn[c] < 0.0f || kind == KIND_OWN_PUSHED)) cur[atomicAdd(&left, 1)] = c;
     }
     __syncthreads();
-    while (true) {
-        if (t == 0) left = 0;
-        for (int c = t; c < m; c += T) if (C.pending[c]) {
-            const int i = C.cI[c], j = C.cJ[c];
+    int n = left;
+    __syncthreads(); // everyone has read [left] before it is reset
+    while (n > 0) {
+        for (int x = t; x < n; x += T) {
+            const int c = cur[x], i = C.cI[c], j = C.cJ[c];
             if (ctBoneIdx(i) < 0) C.minPending[i] = 0x7fffffff;
             if (ctBoneIdx(j) < 0) C.minPending[j] = 0x7fffffff;
         }
+        if (t == 0) left = 0;
         __syncthreads();
-        for (int c = t; c < m; c += T) if (C.pending[c]) {
-            const int i = C.cI[c], j = C.cJ[c];
+        for (int x = t; x < n; x += T) {
+            const int c = cur[x], i = C.cI[c], j = C.cJ[c];
             if (ctBoneIdx(i) < 0) atomicMin(&C.minPending[i], c);
             if (ctBoneIdx(j) < 0) atomicMin(&C.minPending[j], c);
         }
         __syncthreads();
-        int waiting = 0;
-        for (int c = t; c < m; c += T) if (C.pending[c]) {
-            const int i = C.cI[c], j = C.cJ[c];
-            if ((ctBoneIdx(i) < 0 && C.minPending[i] != c) || (ctBoneIdx(j) < 0 && C.minPending[j] != c)) { waiting++; continue; }
+        for (int x = t; x < n; x += T) {
+            const int c = cur[x], i = C.cI[c], j = C.cJ[c];
+            if ((ctBoneIdx(i) < 0 && C.minPending[i] != c) || (ctBoneIdx(j) < 0 && C.minPending[j] != c)) {
+                nxt[atomicAdd(&left, 1)] = c;
+                continue;
+            }
             rsContact(c);
-            C.pending[c] = 0;
         }
-        if (waiting) atomicAdd(&left, waiting);
         __syncthreads();
-        const bool done = left == 0;
+        n = left;
+        int* const was = cur; cur = nxt; nxt = was;
         __syncthreads(); // everyone has read [left] before it is reset
-        if (done) break;
     }
     // The bone impulses in the list order: each thread takes a contiguous stretch, the stretches are laid out by a prefix sum.
     const int per = (m + T - 1) / T;
