@@ -286,8 +286,12 @@ __device__ void boneSerial(const V& v, int bone, const BoneData& B) {
     }
 }
 
-// Shared scratch of the bones (declared by the kernel): one bone's cells.
-#define BONE_CAP 512
+// Shared scratch of the bones (declared by the kernel): one bone's cells. 192: the largest bone of the genome library is 181
+// cells (worlds of 20 thousand and of a million, 28.11); a bigger one goes to boneSerial (one thread, the same bits - checked
+// with the cap at 64, bones of 65-181 cells serial: chain, device, packed worlds bit for bit). Was 512: the scratch of the
+// bones is the biggest part of the shared memory of a block, and with 192 a block of the block pass takes 13.3 KB instead
+// of 29.8 - 7 blocks on an SM at once instead of 3 (piece 19).
+#define BONE_CAP 192
 struct BoneScratch {
     int* idx; float* w; float* qx; float* qy; float* x; float* y; float* dx; float* dy;   // BONE_CAP each
     float* vals;      // ox, oy, cx, cy, wsum, cs, sn, mdx, mdy

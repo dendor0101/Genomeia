@@ -112,6 +112,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuGraphDestroy = fn("cuGraphDestroy", T_PTR)
     private val cuMemsetD8 = fn("cuMemsetD8_v2", T_U64, T_U32, T_U64)
     private val cuMemsetD32 = fn("cuMemsetD32_v2", T_U64, T_U32, T_U64)
+    private val cuOccupancy = fn("cuOccupancyMaxActiveBlocksPerMultiprocessor", T_PTR, T_PTR, T_S32, T_U64)
 
     private fun errorName(code: Int): String = MemoryStack.stackPush().use { stack ->
         val p = stack.mallocPointer(1)
@@ -204,6 +205,9 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
             MemoryUtil.memAddress(stack.ASCII(name, true)))
         ptr.get(0) to bytes.get(0)
     }
+
+    /** Сколько блоков ядра [function] по [threads] нитей помещается на один SM разом (регистры, общая память, нити). */
+    fun blocksPerSm(function: Long, threads: Int): Int = outInt(cuOccupancy, function, threads.toLong(), 0L)
 
     fun functionAttribute(function: Long, attribute: Int): Int = MemoryStack.stackPush().use { stack ->
         val p = stack.callocInt(1)

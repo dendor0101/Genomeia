@@ -329,23 +329,34 @@ __device__ __forceinline__ bool limits(const V& v, int b, int stage, unsigned ch
                      W.err);
 }
 
-// Shared scratch of the limit passes and the bones, declared in every kernel that runs the stages (about 23 KB).
+// Shared scratch of the limit passes and the bones, declared in every kernel that runs the stages. The two never run at
+// the same time (stage() puts a barrier before each), so they share one piece of shared memory (piece 19): 16.5 KB
+// instead of 23. On a big world the block pass is bound by how many blocks fit on an SM at once - shared memory: 29.8 KB
+// a block let 3 in, 23.1 KB lets 4 (RTX 5070, 100 KB a SM, 1 KB of it reserved per block; 28.11).
 struct Scratch { LimitScratch lim; BoneScratch bone; };
+// limits: hi2, lo2, max, restL (floats), vi, vj (ints), first, stop, nearBase, then flags and bits (bytes)
+#define LIM_SCRATCH_WORDS (6 * MAX_THREADS + 3 + (2 * MAX_THREADS + 3) / 4)
+// bones: idx (ints), w, qx, qy, x, y, dx, dy (floats), vals (9), partial (per warp), skip
+#define BONE_SCRATCH_WORDS (8 * BONE_CAP + 9 + MAX_THREADS / 32 + 1)
+#define STAGE_SCRATCH_WORDS (LIM_SCRATCH_WORDS > BONE_SCRATCH_WORDS ? LIM_SCRATCH_WORDS : BONE_SCRATCH_WORDS)
+
+__device__ __forceinline__ Scratch stageScratch(int* s) {
+    float* f = reinterpret_cast<float*>(s);
+    unsigned char* bytes = reinterpret_cast<unsigned char*>(s + 6 * MAX_THREADS + 3);
+    Scratch S;
+    S.lim.hi2 = f; S.lim.lo2 = f + MAX_THREADS; S.lim.max = f + 2 * MAX_THREADS; S.lim.restL = f + 3 * MAX_THREADS;
+    S.lim.vi = s + 4 * MAX_THREADS; S.lim.vj = s + 5 * MAX_THREADS;
+    S.lim.first = s + 6 * MAX_THREADS; S.lim.stop = s + 6 * MAX_THREADS + 1; S.lim.nearBase = s + 6 * MAX_THREADS + 2;
+    S.lim.flags = bytes; S.lim.bits = bytes + MAX_THREADS;
+    S.bone.idx = s; S.bone.w = f + BONE_CAP; S.bone.qx = f + 2 * BONE_CAP; S.bone.qy = f + 3 * BONE_CAP;
+    S.bone.x = f + 4 * BONE_CAP; S.bone.y = f + 5 * BONE_CAP; S.bone.dx = f + 6 * BONE_CAP; S.bone.dy = f + 7 * BONE_CAP;
+    S.bone.vals = f + 8 * BONE_CAP; S.bone.partial = f + 8 * BONE_CAP + 9; S.bone.skip = s + 8 * BONE_CAP + 9 + MAX_THREADS / 32;
+    return S;
+}
+
 #define STAGE_SCRATCH                                                                                      \
-    __shared__ unsigned char limFlags[MAX_THREADS];                                                        \
-    __shared__ unsigned char limBits[MAX_THREADS];                                                         \
-    __shared__ int limVi[MAX_THREADS];                                                                     \
-    __shared__ int limVj[MAX_THREADS];                                                                     \
-    __shared__ float limF[4 * MAX_THREADS];                                                                \
-    __shared__ int limInts[3];                                                                             \
-    __shared__ int boneIdx[BONE_CAP];                                                                      \
-    __shared__ float boneF[7 * BONE_CAP + 9 + MAX_THREADS / 32];                                           \
-    __shared__ int boneSkip;                                                                               \
-    const Scratch S = {                                                                                    \
-        {limFlags, limBits, limVi, limVj, limF, limF + MAX_THREADS, limF + 2 * MAX_THREADS, limF + 3 * MAX_THREADS, \
-         limInts, limInts + 1, limInts + 2},                                                               \
-        {boneIdx, boneF, boneF + BONE_CAP, boneF + 2 * BONE_CAP, boneF + 3 * BONE_CAP, boneF + 4 * BONE_CAP,   \
-         boneF + 5 * BONE_CAP, boneF + 6 * BONE_CAP, boneF + 7 * BONE_CAP, boneF + 7 * BONE_CAP + 9, &boneSkip}};
+    __shared__ int stageWords[STAGE_SCRATCH_WORDS];                                                        \
+    const Scratch S = stageScratch(stageWords);
 
 // One stage of bucket b; false - a topology event stopped the bucket.
 template <class V>
@@ -361,10 +372,12 @@ __device__ __forceinline__ bool stage(const V& v, int b, int which, bool backwar
         case STAGE_BENDS: if (W.bendOn) stepsBends(v, b); return true;
         case STAGE_BONES: {
             const BoneData B = boneData();
+            __syncthreads(); // the scratch of the bones is the scratch of the limits: the last limit pass is read out
             bonesCoop(v, W.boneList, W.boneStart[b], W.boneStart[b + 1], B, S.bone);
             return true;
         }
         case STAGE_LIMITS_EARLY: case STAGE_LIMITS_LATE: case STAGE_LIMITS_GLOBAL:
+            __syncthreads(); // ... and the bones are done with it
             return limits(v, b, which, dirty, S.lim);
     }
     return true;

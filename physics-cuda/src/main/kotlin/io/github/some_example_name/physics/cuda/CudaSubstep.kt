@@ -165,6 +165,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         }
     }
     val registers: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_NUM_REGS)
+    /** Общая память ядра блоков на блок CUDA, байт (частицы блока и рабочая память стадий). */
+    val blockShared: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES)
+
+    /** Сколько блоков ядра блоков по [threads] нитей помещается на SM разом: на большом мире обход блоков упирается в это. */
+    fun blockKernelsPerSm(threads: Int): Int = cu.blocksPerSm(blockKernel, threads)
 
     /** Память карты под заливки (кусок 17): мир, касания, пластичность, сон — свой пул у каждой (порядок массивов свой). */
     private val worldPool = UploadPool(cu)

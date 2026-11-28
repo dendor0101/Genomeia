@@ -177,15 +177,17 @@ fun main(args: Array<String>) {
         val dev = cu.device(0)
         cu.usePrimaryContext(dev)
         CudaSubstep(cu, ptx).use { gpu ->
-            println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}")
+            println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}, общей памяти " +
+                "${gpu.blockShared} байт; блоков на SM разом: ${intArrayOf(32, 64, 128, 256).joinToString { "$it нитей — ${gpu.blockKernelsPerSm(it)}" }}")
             // -Dcuda.only=chainTime — только время тика цепочки на этом мире (с касаниями), без сверки: -Pcells=1000000.
-            if (only == "chainTime") {
+            // chainBoth — время, затем разбор по ядрам на том же мире (мир в миллион частиц строится ~13 минут).
+            if (only == "chainTime" || only == "chainBoth") {
                 st.contactsOn = true
                 chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
-                return@use
+                if (only == "chainTime") return@use
             }
             // -Dcuda.only=chainProfile — цена тика цепочки по ядрам (запусками, с ожиданием каждого): где тратится время.
-            if (only == "chainProfile") {
+            if (only == "chainProfile" || only == "chainBoth") {
                 st.contactsOn = true
                 chainProfile(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
                 return@use
