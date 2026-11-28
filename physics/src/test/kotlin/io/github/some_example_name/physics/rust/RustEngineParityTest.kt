@@ -79,6 +79,8 @@ class RustEngineParityTest {
         assertEquals("$what: deepKillOn", k.deepKillOn, r.deepKillOn)
         assertEquals("$what: sleepOn", k.sleepOn, r.sleepOn)
         assertEquals("$what: свободных", k.freeCount, r.freeCount)
+        assertEquals("$what: частиц удалённых тел", k.removedParticles, r.removedParticles)
+        assertEquals("$what: рёбер", k.edgeCount, r.edgeCount)
         sameDebugTopology(k, r, what, n)
     }
 
@@ -177,6 +179,16 @@ class RustEngineParityTest {
             if (t == 40) both(k, r, "мягче липучка") { it.setJointCompliance(joint, 1e-3f) }
             if (t == 46) { assertEquals(k.isJointLive(joint), r.isJointLive(joint)); both(k, r, "снять липучку") { it.removeJoint(joint) } }
             if (t == 38) { both(k, r, "гибель") { it.kill(first + 2) }; edgeDeaths += k.edgeDeathCount; cellDeaths += k.cellDeathCount }
+            // Разрыв ребра снаружи (стенд цены событий): первое живое ребро от середины списка.
+            if (t == 39) {
+                assertEquals("число рёбер", k.edgeCount, r.edgeCount)
+                var e = k.edgeCount / 2
+                while (k.isEdgeDead(e)) e = (e + 1) % k.edgeCount
+                assertEquals("ребро $e живо у обоих", k.isEdgeDead(e), r.isEdgeDead(e))
+                both(k, r, "разрыв ребра $e") { it.killEdge(e) }
+                assertTrue("ребро $e мертво у Rust", r.isEdgeDead(e))
+                edgeDeaths += k.edgeDeathCount
+            }
             // Таран: второе тело целиком летит в растущее — разрывы и гибель от касаний в шаге (журналы шага).
             if (t == 43) both(k, r, "таран") { w ->
                 val o = k.bodyFirst(other)

@@ -649,6 +649,13 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
         144 => return topo_ints(&w.state, i).len() as f64,
         145 => return topo_bools(&w.state, i).len() as f64,
         146 => return w.state.baked.triangle_revision as f64,
+        // Разрыв ребра снаружи (PhysicsWorld.killEdge: стенд цены событий, тесты) — `killEdgeNow` Kotlin; число рёбер
+        // и «ребро мертво» — чтобы выбрать живое ребро, не читая топологию целиком.
+        147 => w.state.kill_edge_now(iu),
+        148 => return w.state.baked.edge_count as f64,
+        149 => return yes(w.state.baked.edge_dead[iu]),
+        // Частиц удалённых тел до уплотнения (PhysicsWorld.removedParticles): у фасада с Rust счётчик Kotlin не ведётся.
+        150 => return w.removed_particles as f64,
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0

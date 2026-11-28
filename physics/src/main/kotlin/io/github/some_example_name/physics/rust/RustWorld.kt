@@ -214,6 +214,13 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun topologyBoolsLength(which: Int): Int = call(145, which).toInt()
     val triangleRevision: Long get() = call(146).toLong()
 
+    /** Разрыв ребра [e] снаружи (`killEdgeNow` Kotlin), число рёбер и «ребро мертво» (PhysicsWorld.killEdge и соседи). */
+    fun killEdgeNow(e: Int) { call(147, e) }
+    val edgeCount: Int get() = call(148).toInt()
+    fun isEdgeDead(e: Int): Boolean = call(149, e) != 0.0
+    /** Частиц удалённых тел до уплотнения (PhysicsWorld.removedParticles). */
+    val removedParticles: Int get() = call(150).toInt()
+
     companion object {
         /**
          * Разобранные параметры решателя в порядке `Config::from_slice` (physics-native/core/src/config.rs). Длина и
