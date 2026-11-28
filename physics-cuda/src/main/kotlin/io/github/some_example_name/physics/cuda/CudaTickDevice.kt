@@ -1,0 +1,161 @@
+package io.github.some_example_name.physics.cuda
+
+import io.github.some_example_name.physics.BodyState
+import io.github.some_example_name.physics.DEVICE_REFUSALS
+import io.github.some_example_name.physics.DEVICE_TAKES
+import io.github.some_example_name.physics.DT
+import io.github.some_example_name.physics.PhysicsWorld
+import io.github.some_example_name.physics.SUBSTEPS
+import io.github.some_example_name.physics.TickDevice
+import io.github.some_example_name.physics.acceptDeviceDrag
+import io.github.some_example_name.physics.deviceTickRefusal
+import io.github.some_example_name.physics.deviceTickSink
+import io.github.some_example_name.physics.exportJoints
+import io.github.some_example_name.physics.exportTickInput
+import io.github.some_example_name.physics.finishDeviceTick
+import io.github.some_example_name.physics.sleepStamp
+import io.github.some_example_name.physics.structureStamp
+import io.github.some_example_name.physics.velocityFastNow
+
+/**
+ * УСТРОЙСТВО ТИКА НА КАРТЕ CUDA (этапы 3 и 5, CUDA_PORT.md): PhysicsWorld.tickDevice — тик решателя целиком цепочкой
+ * [CudaTick], биты — как solveTick Kotlin (что делает процессор до и после — physics/solver/DeviceTick.kt).
+ *
+ * Мир живёт на карте между тиками и заливается заново, когда процессор поменял его так, что карта этого не видит:
+ * топология (structureStamp), сон (sleepStamp), материал клеток и прочее (BodyState.deviceVersion), число частиц, а также
+ * после любого тика за Kotlin (отказ или отброшенный тик). Иначе перед тиком на карту идут только положения и скорости —
+ * их между тиками меняет процессор (скорость жгутика, перестановка, рамка мира после шага).
+ *
+ * СОБЫТИЯ (этап 3). Тик карты отбрасывается при флагах карты (событие топологии — разрыв, раздавливание, гибель, пробой;
+ * переполнения), нехватке места широкой фазы, порванной липучке и кости у рамки мира: мир Kotlin к этому времени не
+ * тронут, и тик считает Kotlin — детерминированно, от того же состояния начала тика; следующий тик карты — с заливки.
+ *
+ * Цена: заливка — выгрузка мира у Kotlin (exportSubstep и касания) и копия на карту; принятый тик — чтение положений,
+ * скоростей, длин покоя и состояния среды обратно (~60 байт на частицу и 12 на связь по PCIe).
+ *
+ * Поток: контекст CUDA делается текущим для потока, который зовёт тик (поток симуляции игры может смениться).
+ */
+class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
+    private var cu: CudaDriver? = null
+    private var dev = 0
+    private var gpu: CudaSubstep? = null
+    private var chain: CudaTick? = null
+    private var thread: Thread? = null
+    private var stale = true
+    private var structure = 0
+    private var sleepVer = 0
+    private var version = 0
+    private var count = 0
+
+    /** Тиков, посчитанных картой. */
+    var deviceTicks = 0L; private set
+    /** Заливок мира на карту. */
+    var uploads = 0L; private set
+    /** Тиков карты, отброшенных из-за события (их посчитал Kotlin). */
+    var dropped = 0L; private set
+    /** Отказов до тика по причинам (номера DEVICE_REFUSALS). */
+    val refusals = LongArray(DEVICE_REFUSALS.size)
+    /** Причина последнего отброшенного тика. */
+    var lastDrop = ""; private set
+
+    /** Название карты (после первого тика). */
+    val deviceName: String get() = cu?.let { it.deviceName(dev) } ?: "—"
+
+    override fun tick(world: PhysicsWorld): Boolean {
+        val st = world.state
+        val r = st.deviceTickRefusal()
+        if (r != DEVICE_TAKES) { refusals[r]++; stale = true; return false }
+        val g = open()
+        val c = chain!!
+        if (stale || st.structureStamp() != structure || st.sleepStamp() != sleepVer || st.deviceVersion != version ||
+            st.n != count) {
+            c.start(st); uploads++
+            structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
+            stale = false
+        } else {
+            g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
+            g.writeCalmZero(st.sleep.calmTicks)
+        }
+        val input = st.exportTickInput()
+        val joints = st.exportJoints()
+        val fast = st.velocityFastNow(0)
+        if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.synchronize() }
+        val why = dropReason(g, c)
+        if (why != null) { dropped++; lastDrop = why; stale = true; return false }
+        accept(st, g)
+        st.finishDeviceTick(c.sweepBackwards)
+        deviceTicks++
+        return true
+    }
+
+    /** Почему тик карты отбрасывается, или null. */
+    private fun dropReason(g: CudaSubstep, c: CudaTick): String? {
+        val err = g.errors()
+        if (err != 0) return "флаги карты $err"
+        if (c.overflow()) return "нехватка места широкой фазы"
+        if (g.jointTorn().isNotEmpty()) return "порвана липучка"
+        for (b in g.readBoneHits()) if (b.toInt() != 0) return "кость у рамки мира"
+        return null
+    }
+
+    /** Итог принятого тика — в массивы мира (DeviceTickSink, acceptDeviceDrag). */
+    private fun accept(st: BodyState, g: CudaSubstep) {
+        val s = st.deviceTickSink()
+        val n = s.n
+        g.readPositions(s.px, s.py); g.readPrev(s.prevX, s.prevY); g.readVelocities(s.vx, s.vy)
+        val ic = g.readInContact()
+        for (i in 0 until n) s.inContact[i] = ic[i].toInt() != 0
+        g.readConRest(s.conRest); g.readTriRest2(s.triRestArea2)
+        val (ch, th) = g.plasticHolds()
+        System.arraycopy(ch, 0, s.conHold, 0, ch.size); System.arraycopy(th, 0, s.triHold, 0, th.size)
+        g.readConCellScale(s.conCellScale); g.readTriCellScale(s.triCellScale); g.readMuscleScale(s.muscleScaleOf)
+        val m = g.e.drag.organismCount
+        val jx = FloatArray(n); val jy = FloatArray(n); val ax = FloatArray(n); val ay = FloatArray(n)
+        val drift = FloatArray(m); val fx = FloatArray(m); val fy = FloatArray(m); val cx = FloatArray(m); val cy = FloatArray(m)
+        g.readDrag(jx, jy, ax, ay, drift, fx, fy, cx, cy)
+        st.acceptDeviceDrag(jx, jy, ax, ay, drift, fx, fy, cx, cy)
+        val p = s.pressure
+        if (p != null && !g.readPressure(p, s.pressureN)) { p.fill(0.0f); s.pressureN?.fill(0) }
+    }
+
+    private fun open(): CudaSubstep {
+        val t = Thread.currentThread()
+        val d = cu
+        if (d == null) {
+            val ptx = CudaDriver::class.java.getResource("/cuda/substep.ptx")?.readText()
+                ?: error("нет substep.ptx: сначала :physics-cuda:compileCudaKernels")
+            val nd = CudaDriver.open()
+            cu = nd
+            dev = nd.device(0)
+            nd.usePrimaryContext(dev)
+            thread = t
+            val sub = CudaSubstep(nd, ptx)
+            gpu = sub
+            chain = CudaTick(sub, DT / SUBSTEPS)
+        } else if (thread !== t) {
+            d.usePrimaryContext(dev)
+            thread = t
+        }
+        return gpu!!
+    }
+
+    override fun close() {
+        chain?.close(); chain = null
+        gpu?.close(); gpu = null
+        cu?.close(); cu = null
+        stale = true
+    }
+
+    /** Счётчики одной строкой: тики карты, отброшенные, заливки, отказы по причинам. */
+    fun report(): String = "на карте $deviceTicks, отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
+        "заливок $uploads, отказов " + (1 until refusals.size).filter { refusals[it] > 0 }
+            .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" }
+
+    companion object {
+        /** Есть ли карта NVIDIA с драйвером и ядра в сборке: открыть драйвер и найти устройство 0. */
+        fun available(): Boolean = try {
+            CudaDriver::class.java.getResource("/cuda/substep.ptx") != null &&
+                CudaDriver.open().use { it.device(0); true }
+        } catch (t: Throwable) { false }
+    }
+}

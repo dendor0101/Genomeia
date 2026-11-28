@@ -120,6 +120,12 @@ fun main(args: Array<String>) {
     // -Dcuda.only=wall — только поезд в стенку (часть 7г); -Dcuda.only=chain — только тики целиком на карте (часть 9) на
     // сценах со столкновением и со стенкой.
     val only = System.getProperty("cuda.only")
+    // -Dcuda.only=device — только часть 10: мир с устройством тика на карте рядом с миром Kotlin (CudaDeviceCheck.kt).
+    if (only == "device") {
+        val ok = deviceScenes(pool)
+        println("CUDA_SUBSTEP ИТОГ: " + if (ok) "всё побитово" else "РАСХОЖДЕНИЯ")
+        exitProcess(if (ok) 0 else 1)
+    }
     if (only == "contacts" || only == "wall" || only == "chain") {
         val ok = CudaDriver.open().use { cu ->
             cu.usePrimaryContext(cu.device(0))

@@ -44,6 +44,13 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     internal var structureVersion = 0
 
+    /**
+     * Счётчик изменений между тиками, которых не видят structureVersion и счётчик сна: материал клетки (мягкость, волокно,
+     * хватка, масса, сопротивление, группа касаний), тяга мышью, полный пересчёт множителей. По нему устройство тика
+     * (DeviceTick.kt) заливает мир заново; на биты Kotlin не влияет.
+     */
+    var deviceVersion = 0
+
     /** Параллельные стадии и число воркеров, под которое они собраны. См. ParallelBlocks. */
     internal var parallelPhysicsState: ParallelPhysics? = null
     internal var parallelPhysicsWorkers = 0

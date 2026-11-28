@@ -30,6 +30,9 @@ import io.github.some_example_name.physics.momentumSnapshot
  */
 class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     private var backwards = false
+
+    /** Направление обхода связей после последнего подшага (у Kotlin — BodyState.sweepBackwards). */
+    val sweepBackwards: Boolean get() = backwards
     private var contacts = false
     private var firstUpdate = true
     private var firstFull = false

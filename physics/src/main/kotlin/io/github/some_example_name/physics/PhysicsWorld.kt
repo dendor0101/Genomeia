@@ -50,6 +50,16 @@ class PhysicsWorld(
         get() = state.workers
         set(value) { state.workers = value }
 
+    /**
+     * Устройство тика решателя (опыт с CUDA, CUDA_PORT.md, этапы 3 и 5; solver/DeviceTick.kt): null — тик всегда считает
+     * Kotlin. Биты те же: устройство берёт тик целиком или отказывается от него, и тогда тик считает Kotlin. Мир с
+     * наблюдателем подшагов ([observer]) шагает только Kotlin.
+     */
+    var tickDevice: TickDevice? = null
+
+    /** Изменение между тиками, которое устройство тика должно взять заливкой мира заново (BodyState.deviceVersion). */
+    private fun changed() { state.deviceVersion++ }
+
     // --- тела ---
     //
     // НОМЕР ТЕЛА, А НЕ НОМЕР ЧАСТИЦЫ. Удалённые тела выбрасываются уплотнением (compact),
@@ -77,6 +87,7 @@ class PhysicsWorld(
 
     /** Загрузка описания, уже приведённого к порядку мира (forBorn, inWaveOrder). */
     private fun loadOrdered(definition: BodyDefinition) {
+        changed()
         simulation.load(definition)
         bodyIds = 0; removedParticles = 0
         java.util.Arrays.fill(bodyStateOf, 0)
@@ -108,6 +119,7 @@ class PhysicsWorld(
         // Временные связи роста, которые рождённые клетки уже сняли бы, в мир не идут: взрослое тело — без них (TempLinks.kt).
         // Связи и треугольники — «волнами» (WaveOrder.kt).
         val definition = body.forBorn(born).inWaveOrder()
+        changed()
         if (state.n == 0) {
             if (born == null && boneOn == null) { loadOrdered(definition); reset(); return 0 }
             // Растущее тело дописывается в непустой мир (загрузка строит тело целиком). Клиент-
@@ -142,6 +154,7 @@ class PhysicsWorld(
      */
     fun removeBody(body: Int) {
         checkBody(body)
+        changed()
         state.removeBody(bodyFirstOf[body], bodyCountOf[body])
         bodyStateOf[body] = 2
         removedParticles += bodyCountOf[body]
@@ -155,6 +168,7 @@ class PhysicsWorld(
      * загрузке, — даже если удалять нечего. Зовётся между тиками.
      */
     fun compact() {
+        changed()
         val removed = BooleanArray(state.n)
         for (id in 0 until bodyIds) if (bodyStateOf[id].toInt() == 2)
             java.util.Arrays.fill(removed, bodyFirstOf[id], bodyFirstOf[id] + bodyCountOf[id], true)
@@ -183,8 +197,10 @@ class PhysicsWorld(
      * Родить клетку растущего тела (addBody с born): частица оживает в точке ([x], [y]) со
      * скоростью ([vx], [vy]) вместе с рёбрами к рождённым соседям и треугольниками.
      */
-    fun activate(cell: Int, x: Float, y: Float, vx: Float = 0.0f, vy: Float = 0.0f) =
+    fun activate(cell: Int, x: Float, y: Float, vx: Float = 0.0f, vy: Float = 0.0f) {
+        changed()
         state.activateCell(cell, x, y, vx, vy)
+    }
 
     /**
      * Где родиться клетке [cell] в нынешней позе рождённых соседей (поворот и масштаб позы
@@ -196,6 +212,7 @@ class PhysicsWorld(
 
     /** Родить клетку там, где ей место сейчас (birthPlacement). */
     fun activate(cell: Int) {
+        changed()
         val p = birthPlacement(cell)
         state.activateCell(cell, p[0], p[1], p[2], p[3])
     }
@@ -205,6 +222,7 @@ class PhysicsWorld(
      * выталкивают дорастающие связи (BodyState.divisionPlacement, DIVISION_START_FRACTION).
      */
     fun activateFromParent(cell: Int, parent: Int) {
+        changed()
         val p = FloatArray(4)
         state.divisionPlacement(cell, parent, p)
         state.activateCell(cell, p[0], p[1], p[2], p[3])
@@ -252,7 +270,7 @@ class PhysicsWorld(
      * Новорождённая, которая ещё выходит из родителя (дорастают все её связи), костью не
      * становится — false, клиент повторяет вызов в следующих тиках. true — клетка теперь кость.
      */
-    fun setBone(cell: Int): Boolean = state.activateBone(cell)
+    fun setBone(cell: Int): Boolean { changed(); return state.activateBone(cell) }
 
     /** Спит ли организм частицы [i] (BodySleep: заморожен до толчка). */
     fun isAsleep(i: Int): Boolean = state.sleep.isAsleep(state.organismOf[i])
@@ -268,6 +286,7 @@ class PhysicsWorld(
      * остаются удалёнными: сначала мир уплотняется.
      */
     fun reset() {
+        changed()
         if (removedParticles > 0) compact()
         simulation.reset()
         // Сброс возвращает все клетки целыми, в том числе слоты пула: снова нерождённые.
@@ -309,6 +328,7 @@ class PhysicsWorld(
      */
     fun addFree(x: Float, y: Float, radius: Float, vx: Float = 0.0f, vy: Float = 0.0f, mass: Float = Float.NaN,
                 drag: Float = 1.0f): Int {
+        changed()
         if (freeStackN == 0) growFreePool()
         val id = freeStack[--freeStackN]
         state.activateFree(freeParticle(id), x, y, vx, vy, radius, mass, drag)
@@ -330,6 +350,7 @@ class PhysicsWorld(
     /** Убрать свободную частицу [id] (живую или убитую физикой): её слот снова ждёт рождения. */
     fun removeFree(id: Int) {
         require(isFreeInUse(id)) { "свободной частицы $id нет" }
+        changed()
         // Слот займёт следующая частица — связи этой с ней уйти не должны.
         state.dropJointsOf(freeParticle(id))
         state.deactivateFree(freeParticle(id))
@@ -429,6 +450,7 @@ class PhysicsWorld(
      */
     fun read(input: java.io.DataInput) {
         require(state.n == 0) { "снимок читается в новый мир" }
+        changed()
         require(input.readInt() == SNAPSHOT_MAGIC) { "это не снимок мира физики" }
         val version = input.readInt()
         require(version in SNAPSHOT_OLDEST_READABLE..SNAPSHOT_VERSION) {
@@ -463,7 +485,8 @@ class PhysicsWorld(
     fun step(dt: Float = DT) {
         if (state.n == 0) return
         stepInputs(dt)
-        simulation.step()
+        val device = tickDevice
+        if (device == null || simulation.observer != null || !device.tick(this)) simulation.step()
         if (state.boundsOn) state.clampToBounds()
     }
 
@@ -481,7 +504,7 @@ class PhysicsWorld(
         state.tick1(21)
         state.easeNewborn()
         state.prepareJoints()
-        if (state.cellScalesDirty) state.recomputeCellScales()
+        if (state.cellScalesDirty) { changed(); state.recomputeCellScales() }
     }
 
     /**
@@ -552,6 +575,7 @@ class PhysicsWorld(
         require(softness > 0f) { "мягкость клетки должна быть больше нуля" }
         val st = state
         if (st.cellSoftness[cell] == softness) return
+        changed()
         st.cellSoftness[cell] = softness
         if (!st.softnessOn) { st.softnessOn = true; st.cellScalesDirty = true }
         else st.refreshCellScaleRing(cell)
@@ -573,6 +597,7 @@ class PhysicsWorld(
     fun setCellFiber(cell: Int, x: Float, y: Float) {
         val st = state
         if (st.cellFiberX[cell] == x && st.cellFiberY[cell] == y) return
+        changed()
         require((x == 0f && y == 0f) || kotlin.math.abs(x * x + y * y - 1f) < 1e-3f) { "волокно — единичный вектор или ноль" }
         st.cellFiberX[cell] = x
         st.cellFiberY[cell] = y
@@ -591,6 +616,7 @@ class PhysicsWorld(
     fun setContactless(cell: Int, on: Boolean) {
         val st = state
         if (st.cellNoContact[cell] == on) return
+        changed()
         st.cellNoContact[cell] = on
         st.baked.touch(cell)
         st.refreshSurface()
@@ -607,6 +633,7 @@ class PhysicsWorld(
         val g = grip.coerceIn(0f, 1f)
         val st = state
         if (st.cellGrip[cell] == g) return
+        changed()
         st.cellGrip[cell] = g
         st.gripsDirty = true
     }
@@ -621,6 +648,7 @@ class PhysicsWorld(
     fun setHome(cell: Int, x: Float, y: Float, compliance: Float) {
         require(compliance >= 0.0f) { "податливость не меньше нуля" }
         val st = state
+        changed()
         st.cellHomeX[cell] = x; st.cellHomeY[cell] = y
         if (st.cellHomeCompliance[cell] != compliance) { st.cellHomeCompliance[cell] = compliance; st.gripsDirty = true }
     }
@@ -633,6 +661,7 @@ class PhysicsWorld(
     fun setContactGroup(cell: Int, group: Int) {
         val st = state
         if (st.cellGroup[cell] == group) return
+        changed()
         st.cellGroup[cell] = group
         st.contacts?.invalidateBroadphase()
     }
@@ -726,6 +755,7 @@ class PhysicsWorld(
     fun setMass(cell: Int, mass: Float) {
         require(mass > 0.0f) { "масса должна быть больше нуля" }
         val st = state
+        changed()
         val alive = !st.cellDead[cell]
         if (alive) st.localComponents.removeCell(cell)
         st.restInvMass[cell] = 1.0f / mass
@@ -735,6 +765,7 @@ class PhysicsWorld(
     /** Множитель изотропного сопротивления среды частицы [cell]: 1 — как среда мира. */
     fun setDrag(cell: Int, scale: Float) {
         require(scale >= 0.0f) { "множитель сопротивления не может быть меньше нуля" }
+        if (state.dragScale[cell] != scale) changed()
         state.dragScale[cell] = scale
     }
 
@@ -745,7 +776,7 @@ class PhysicsWorld(
      */
     var deepKillOn: Boolean
         get() = state.deepKillOn
-        set(value) { state.deepKillOn = value; state.contacts?.killOnDeep = value }
+        set(value) { if (state.deepKillOn != value) changed(); state.deepKillOn = value; state.contacts?.killOnDeep = value }
 
     /**
      * Сколько живых связей у клетки [cell]: 0 — одиночная (зигота без соседей, оторвавшаяся,
@@ -776,6 +807,9 @@ class PhysicsWorld(
     fun setEnvironment(gravityY: Float, mediumScale: Float, edgeDragScale: Float, softness: Float, frictionScale: Float) {
         require(mediumScale >= 0.0f && edgeDragScale >= 0.0f && softness > 0.0f && frictionScale >= 0.0f) { "среда мира вне допустимого" }
         val env = state.environment
+        val friction0 = env.contactFriction
+        if (env.gravityY != gravityY || env.mediumDrag != MEDIUM_DRAG * mediumScale || env.normalDrag != NORMAL_DRAG * edgeDragScale ||
+            env.softCompliance != SOFT_COMPLIANCE * softness || friction0 != CONTACT_FRICTION * frictionScale) changed()
         if (env.gravityY != gravityY) { env.gravityY = gravityY; wakeAll() }
         env.mediumDrag = MEDIUM_DRAG * mediumScale
         env.normalDrag = NORMAL_DRAG * edgeDragScale
@@ -812,22 +846,24 @@ class PhysicsWorld(
     fun setBounds(minX: Float, minY: Float, maxX: Float, maxY: Float) {
         require(maxX > minX && maxY > minY) { "пустая рамка мира" }
         val st = state
+        if (!st.boundsOn || st.boundsMinX != minX || st.boundsMinY != minY || st.boundsMaxX != maxX || st.boundsMaxY != maxY) changed()
         st.boundsOn = true; st.boundsMinX = minX; st.boundsMinY = minY; st.boundsMaxX = maxX; st.boundsMaxY = maxY
     }
 
-    fun clearBounds() { state.boundsOn = false }
+    fun clearBounds() { if (state.boundsOn) changed(); state.boundsOn = false }
 
     /**
      * Убить клетку [cell] по причине клиента (голод, поедание): связи гаснут, организм
      * делится, клетка замерзает и выходит из контактов. Зовётся между тиками.
      */
-    fun kill(cell: Int) = state.killCell(cell)
+    fun kill(cell: Int) { changed(); state.killCell(cell) }
 
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 
     /** Схватить клетку: она тянется к точке [dragTo], её вес в позе кости — DRAG_MATCH_WEIGHT. */
     fun grab(cell: Int) {
+        changed()
         state.dragId = cell
         state.matchWeight[cell] = DRAG_MATCH_WEIGHT
     }
@@ -839,6 +875,7 @@ class PhysicsWorld(
     fun release() {
         val i = state.dragId
         if (i < 0) return
+        changed()
         state.matchWeight[i] = state.restMatchWeight(i)
         state.dragId = -1
     }
@@ -851,6 +888,7 @@ class PhysicsWorld(
 
     /** Разовая тяга за точку тела. Кость получает общий импульс и момент в точке приложения. */
     fun pullToward(i: Int, x: Float, y: Float) {
+        changed()
         wake(i)
         state.pullToward(i, x, y, DT)
     }
@@ -868,12 +906,12 @@ class PhysicsWorld(
      * Усыпить организм частицы [i] сейчас (BodyState.sleepNow): клиент знает, что он в покое по
      * построению (террейн при сборке мира). Между тиками; при выключенном сне — ничего.
      */
-    fun sleepNow(i: Int) = state.sleepNow(i)
+    fun sleepNow(i: Int) { changed(); state.sleepNow(i) }
 
     /** Сон тел: спящие организмы заморожены и пропускаются решателем. */
     var sleepOn: Boolean
         get() = state.sleep.on
-        set(value) = state.setSleepOn(value)
+        set(value) { if (state.sleep.on != value) changed(); state.setSleepOn(value) }
 
     // --- выходы ---
 

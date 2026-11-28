@@ -136,6 +136,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dJitterX = 0L; private var dJitterY = 0L; private var dAnchorX = 0L; private var dAnchorY = 0L
     private var dFlowVX = 0L; private var dFlowVY = 0L; private var dComAccX = 0L; private var dComAccY = 0L; private var dOrgDrift2 = 0L
     private var dParent = 0L
+    private var dCalmZero = 0L
     private var dConRest = 0L; private var dConCellScale = 0L; private var dMuscleScale = 0L; private var dGrowTarget = 0L
     private var dTriRest2 = 0L; private var dTriCellScale = 0L
     private var dOrientHits = 0L
@@ -201,7 +202,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val orgs = g.organismCount; val pairs = g.pairOrg.size
         i(g.organismOf); dJitterX = f(g.tickJitterX); dJitterY = f(g.tickJitterY); dAnchorX = f(g.sleepAnchorX); dAnchorY = f(g.sleepAnchorY)
         f(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
-        dComAccX = f(FloatArray(orgs)); dComAccY = f(FloatArray(orgs)); b(g.calmZero)
+        dComAccX = f(FloatArray(orgs)); dComAccY = f(FloatArray(orgs)); dCalmZero = b(g.calmZero)
         dOrgDrift2 = f(FloatArray(orgs))
         i(g.pairOrg); i(g.pairFrom); i(g.pairTo); i(g.orgPairStart)
         d(DoubleArray(pairs)); d(DoubleArray(pairs)); b(ByteArray(pairs)); f(FloatArray(pairs))
@@ -851,6 +852,42 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun readTriRest2(out: FloatArray) = cu.readFloats(dTriRest2, out, e.triRest2.size)
     fun readMuscleScale(out: FloatArray) { if (e.muscleScaleOf.isNotEmpty()) cu.readFloats(dMuscleScale, out, e.muscleScaleOf.size) }
     fun readGrowTarget(out: FloatArray) { if (e.conGrowTarget.isNotEmpty()) cu.readFloats(dGrowTarget, out, e.conGrowTarget.size) }
+
+    /** Давление касаний тика в массивы мира (его читает лопание в конце тика); false — на карте оно не копится. */
+    fun readPressure(pressure: FloatArray, pressureN: IntArray?): Boolean {
+        val x = ce ?: return false
+        if (!x.pressureOn) return false
+        cu.readFloats(dCtPressure, pressure, e.n)
+        if (pressureN != null && x.pressureN.isNotEmpty()) cu.readInts(dCtPressureN, pressureN, e.n)
+        return true
+    }
+
+    /**
+     * Положения, прошлые положения и скорости — на карту, в залитый мир того же состава: между тиками их меняет процессор
+     * (скорость жгутика, перестановка, рамка мира после шага).
+     */
+    fun writeMotion(px: FloatArray, py: FloatArray, prevX: FloatArray, prevY: FloatArray, vx: FloatArray, vy: FloatArray) {
+        val n = e.n
+        cu.writeFloats(dPx, px, n); cu.writeFloats(dPy, py, n); cu.writeFloats(dPrevX, prevX, n); cu.writeFloats(dPrevY, prevY, n)
+        cu.writeFloats(dVx, vx, n); cu.writeFloats(dVy, vy, n)
+    }
+
+    /** Число частиц залитого мира. */
+    val particleCount: Int get() = e.n
+
+    /**
+     * «Серия покоя ещё не началась» по организму (calmTicks == 0) — на карту перед тиком: счёт покоя ведёт процессор
+     * (updateSleep в конце тика), а место начала серии карта ставит сама (removeTickJitter).
+     */
+    fun writeCalmZero(calmTicks: IntArray) {
+        val m = e.drag.organismCount
+        if (!e.drag.calmOn || m == 0) return
+        val buf = org.lwjgl.system.MemoryUtil.memAlloc(m)
+        try {
+            for (o in 0 until m) buf.put(o, if (calmTicks[o] == 0) 1 else 0)
+            cu.upload(dCalmZero, buf, m.toLong())
+        } finally { org.lwjgl.system.MemoryUtil.memFree(buf) }
+    }
 
     /** DeviceWorld: указатели по 8 байт, затем int и float по 4 — тот же порядок, что в substep.cu; проверка — world_probe. */
     private fun writeWorld(pointers: List<Long>) {
