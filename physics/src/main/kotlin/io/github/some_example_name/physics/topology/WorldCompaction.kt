@@ -123,6 +123,11 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     compactLinks(pNew, eNew, def.linkCount)
     compactConstraints(pNew, eNew, mNew, def.linkCount)
     compactTriangleList(pNew, tNew, mNew, def.triCount)
+    // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
+    // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
+    deferredDeadCons = 0; deferredDeadTris = 0
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    collectTornMarks()
     if (triGrowTarget.isNotEmpty()) triGrowTarget = pick(triGrowTarget, tNew, minOf(old.triCount, triGrowTarget.size), def.triCount)
     var m = 0
     for (k in 0 until growEdgeN) { val e = eNew[growEdges[k]]; if (e >= 0) growEdges[m++] = e }
@@ -221,7 +226,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     conSoftness = FloatArray(conA.size) { 1f }; triSoftness = FloatArray(triA.size) { 1f }
     recomputeCellScales()
     internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
-    distanceSweepOrder = DistanceSweepOrder.create(this)
+    planSweepLazily()
     constraintBlocks = null
     initializeConstraintBlocks()
     // Номера рёбер новые (уплотнение) или прочитаны заново (снимок): указатель временных связей роста — заново.
@@ -266,7 +271,8 @@ private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray, cap: Int) {
     var m = 0
     for (k in 0 until lnkCount) {
         val i = pNew[lnkA[k]]
-        if (i < 0) continue
+        // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuildAfterTear).
+        if (i < 0 || !keptEdge(lnkEdge[k])) continue
         a[m] = i; b[m] = pNew[lnkB[k]]; e[m] = eNew[lnkEdge[k]]; m++
     }
     lnkA = a; lnkB = b; lnkEdge = e; lnkCount = m
@@ -283,7 +289,7 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
     var m = 0
     for (c in 0 until conCount) {
         val i = pNew[conA[c]]
-        if (i < 0) continue
+        if (i < 0 || !keptEdge(conEdge[c])) continue
         a[m] = i; b[m] = pNew[conB[c]]; rest[m] = conRest[c]
         mus[m] = if (conMuscle[c] < 0) conMuscle[c] else mNew[conMuscle[c]]
         edge[m] = eNew[conEdge[c]]; dead[m] = conDead[c]; torn[m] = linkTorn[c]
@@ -306,7 +312,7 @@ private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: 
     var m = 0
     for (t in 0 until triCount) {
         val i = pNew[triA[t]]
-        if (i < 0) continue
+        if (i < 0 || !keptTriangle(triId[t])) continue
         a[m] = i; b[m] = pNew[triB[t]]; c[m] = pNew[triC[t]]
         area[m] = triRestArea2[t]; id[m] = tNew[triId[t]]
         mus[m] = if (triMuscle[t] < 0) triMuscle[t] else mNew[triMuscle[t]]

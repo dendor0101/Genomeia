@@ -296,7 +296,7 @@ fun BodyState.countInverted() {
         val area2 = (px[i1] - px[i0]) * (py[i2] - py[i0]) - (py[i1] - py[i0]) * (px[i2] - px[i0])
         val inv = area2 < 0f
         triInverted[t] = inv
-        if (inv) c++
+        if (inv) { c++; triInvertedAny = true }
     }
     invertedNow = c
     if (c > invertedPeak) invertedPeak = c

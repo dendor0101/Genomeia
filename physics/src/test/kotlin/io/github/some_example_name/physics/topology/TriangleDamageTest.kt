@@ -20,6 +20,14 @@ class TriangleDamageTest {
         }
     }
 
+    // Упаковка по месту (rebuildAfterTear, 28.11.2026) оставляет записи погибших в списках мёртвыми до полной упаковки;
+    // сколько их — deferredDeadTris/Cons. Длины ниже — какими их оставила бы прежняя упаковка: проверяется то же самое
+    // (какие записи остаются в списках), а положения и скорости обязаны быть те же.
+    private fun liveTris(s: BodyState) = s.triCount - s.deferredDeadTris
+    private fun liveCons(s: BodyState) = s.conCount - s.deferredDeadCons
+    private fun keptTriIds(s: BodyState) =
+        (0 until s.triCount).map { s.triId[it] }.filter { it >= s.triSettled.size || !s.triSettled[it] }.toIntArray()
+
     private fun assertTopology(s: BodyState) {
         val use = IntArray(s.baked.edgeCount)
         for (t in s.baked.triAlive.indices) if (s.baked.triAlive[t])
@@ -53,7 +61,8 @@ class TriangleDamageTest {
         val shared = s.baked.edgeOf(1, 2)
         assertTrue(s.conBoundary[s.conOfEdge[shared]])
         s.rebuildAfterTear()
-        assertEquals(1, s.triCount)
+        assertEquals(1, liveTris(s))
+        assertArrayEquals(intArrayOf(1), keptTriIds(s))
         assertEquals(5, s.conCount)
         assertEquals(5, s.lnkCount)
         assertEquals(5, s.boundCount)
@@ -93,13 +102,14 @@ class TriangleDamageTest {
         s.px[3] = -1.0f
         repeat(7) { s.removePersistentInversions() }
         s.rebuildAfterTear()
-        assertArrayEquals(intArrayOf(1), s.triId.copyOf(s.triCount))
+        assertArrayEquals(intArrayOf(1), keptTriIds(s))
         assertEquals(7, s.baked.invertedTicks[1].toInt())
         repeat(3) { s.removePersistentInversions() }
         assertTrue(s.baked.triAlive[1])
         s.removePersistentInversions()
         s.rebuildAfterTear()
-        assertEquals(0, s.triCount)
+        assertEquals(0, liveTris(s))
+        assertEquals(0, keptTriIds(s).size)
         assertTopology(s)
         s.resetState()
         assertEquals(2, s.triCount)
@@ -117,8 +127,10 @@ class TriangleDamageTest {
         s.killEdgeNow(s.baked.edgeOf(1, 2))
         assertTopology(s)
         s.rebuildAfterTear()
-        assertEquals(0, s.triCount)
-        assertEquals(4, s.conCount)
+        assertEquals(0, liveTris(s))
+        assertEquals(4, liveCons(s))
+        // Связи погибшего ребра вынуты из цепочки ребра — как полная упаковка строит её только из оставшихся.
+        assertEquals(-1, s.conOfEdge[s.baked.edgeOf(1, 2)])
         assertEquals(1, s.tornTotal)
         assertTopology(s)
     }
