@@ -14,10 +14,15 @@ class NeuralReplay(
     override fun reset() = log.reset()
 
     override fun copy() {
-        val amount = neuralEntity.aliveList.size
-        val record = log.beginTick(amount)
+        // По lastId, а не по числу живых, как в NeuralLinkReplay и SpecialModDataReplay: читают
+        // запись по номеру нейрона (слоту), а слоты идут с дырками от удалённых. Нейрон стал
+        // листом — его слот освободился, и следующий нейрон с номером выше числа живых в запись
+        // не попадал: диалог клетки падал на «a is null» (отчёты 28.11, a5b351d26124, Android).
+        // Дырок — единицы: нейронов в теле десятки, запись — изменения по тикам (TickRecordLog).
+        val slots = (neuralEntity.lastId + 1).coerceAtLeast(0)
+        val record = log.beginTick(slots)
         var o = 0
-        for (i in 0 until amount) {
+        for (i in 0 until slots) {
             record[o + FUNC] = neuralEntity.activationFuncType[i].toInt()
             record[o + A] = neuralEntity.a[i].toRawBits()
             record[o + B] = neuralEntity.b[i].toRawBits()
