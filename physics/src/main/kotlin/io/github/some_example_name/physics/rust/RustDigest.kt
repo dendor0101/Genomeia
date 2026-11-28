@@ -157,7 +157,9 @@ object RustDigest {
                 writeInts(cb.awake, cb.awake.size)
                 writeInts(cb.links.count, cb.links.count.size); writeInts(cb.links.liveCount, cb.links.liveCount.size)
                 writeInts(cb.areas.count, cb.areas.count.size); writeInts(cb.areas.liveCount, cb.areas.liveCount.size)
-                writeInts(cb.nearCount, cb.nearCount.size); writeInts(cb.triangleSlot, cb.triangleSlot.size)
+                // Места треугольников — по номеру треугольника описания; массив с запасом ёмкости (Capacity.kt), живая
+                // длина — число треугольников описания, как у Rust.
+                writeInts(cb.nearCount, cb.nearCount.size); writeInts(cb.triangleSlot, minOf(cb.triangleSlot.size, st.body.triCount))
             }
             val ct = contacts
             if (ct != null) {

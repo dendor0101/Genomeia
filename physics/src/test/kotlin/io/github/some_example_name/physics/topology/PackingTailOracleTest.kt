@@ -130,7 +130,8 @@ class PackingTailOracleTest {
         for (round in 0 until 6) {
             for (w in worlds) {
                 val st = w.state
-                if (st.conGrowTarget.size < st.conA.size) st.conGrowTarget = st.conGrowTarget.copyOf(st.conA.size)
+                // Как startLinkGrowth: длина — по числу связей описания.
+                if (st.conGrowTarget.size < st.body.linkCount) st.conGrowTarget = st.conGrowTarget.copyOf(st.body.linkCount)
                 val first = w.bodyFirst(g); val count = w.bodyCount(g)
                 for (c in 0 until st.conCount) {
                     val i = st.conA[c]

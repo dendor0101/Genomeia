@@ -158,10 +158,12 @@ internal fun BodyState.refreshTriangleFiber(t: Int) {
  */
 internal fun BodyState.ensureFiberSize() {
     if (!fibersOn) return
-    if (conFiberC2.size < conA.size) {
+    // Длина — по числу связей описания (до 29.11 это и была длина conA), а не по ёмкости списка: от неё зависит окно
+    // коротких массивов после нового тела (DeferredPacking.auxListsShort).
+    if (conFiberC2.size < body.linkCount) {
         // Ещё не посчитанные — «вдоль волокна» (как мышца без волокна), а не «поперёк» (нули копии).
         val old = conFiberC2.size
-        conFiberC2 = conFiberC2.copyOf(conA.size)
+        conFiberC2 = conFiberC2.copyOf(body.linkCount)
         java.util.Arrays.fill(conFiberC2, old, conFiberC2.size, 1f)
     }
     if (triFiberById.size < body.triCount) triFiberById = triFiberById.copyOf(body.triCount)
@@ -170,7 +172,7 @@ internal fun BodyState.ensureFiberSize() {
 /** cos² у связи [c] — вместе с её множителем мышцы (refreshCellScaleAround, recomputeCellScales). */
 internal fun BodyState.refreshLinkFiber(c: Int) {
     if (!fibersOn) return
-    if (conFiberC2.size < conA.size) ensureFiberSize()
+    if (conFiberC2.size < body.linkCount) ensureFiberSize()
     conFiberC2[c] = linkFiberC2(c)
 }
 
