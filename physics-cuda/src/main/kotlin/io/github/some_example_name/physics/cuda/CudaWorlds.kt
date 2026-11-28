@@ -36,6 +36,17 @@ class CudaWorlds(private val worlds: List<PhysicsWorld>) : AutoCloseable {
         for (f in futures) f.get()
     }
 
+    /**
+     * Свободный ход: каждый мир в своём потоке делает [ticks] тиков подряд ([step] мира k с номером тика), не дожидаясь
+     * других; возврат — когда закончат все. Так шагает отбор: событие держит только свой мир (биты те же — миры ничего
+     * не делят).
+     */
+    fun runEach(ticks: Int, step: (Int, Int) -> Unit) {
+        val futures = ArrayList<Future<*>>(worlds.size)
+        for (k in worlds.indices) futures.add(threads[k].submit { for (t in 0 until ticks) step(k, t) })
+        for (f in futures) f.get()
+    }
+
     /** Тик всех миров по одному: мир k шагает в своём потоке, следующий — после него (для замера: биты те же). */
     fun stepOneByOne(step: (Int) -> Unit) {
         for (k in worlds.indices) threads[k].submit { step(k) }.get()

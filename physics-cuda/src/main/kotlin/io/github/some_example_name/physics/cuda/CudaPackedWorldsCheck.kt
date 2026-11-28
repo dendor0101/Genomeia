@@ -145,6 +145,52 @@ private fun packedWorlds(count: Int, shards: Int): Boolean {
                 }
             }
         }
+        // СВОБОДНЫЙ ХОД (шарды): ещё PACKED_TICKS тиков, каждый мир — свои тики в своём потоке, не дожидаясь других (так
+        // шагает отбор: событие держит только свой мир). Время — от начала до конца всех миров; Kotlin — одиночные миры
+        // так же, свои тики каждый, на 8 потоках. Сверка — хэш физики каждого мира каждый тик против двойника.
+        if (many != null) {
+            val ticks = PACKED_TICKS
+            val cardHash = Array(shards) { LongArray(ticks) }
+            val mid0 = (0 until shards).sumOf { device(it).midTicks }
+            val f0 = System.nanoTime()
+            many.runEach(ticks) { s, i ->
+                if (members[s].isNotEmpty()) {
+                    val w = worlds[s]
+                    for (k in members[s]) stroke(w, packedBodies[k]!!, k, PACKED_TICKS + i)
+                    w.step()
+                    val st = w.world.state
+                    cardHash[s][i] = CudaTick.physicsHash(st.px, st.py, st.vx, st.vy, st.n)
+                }
+            }
+            val f1 = System.nanoTime()
+            val soloRuns = live.map { k ->
+                threads.submit { val (w, b) = solo[k]!!; for (i in 0 until ticks) { stroke(w, b, k, PACKED_TICKS + i); w.step() } }
+            }
+            for (f in soloRuns) f.get()
+            val f2 = System.nanoTime()
+            val twinHash = Array(shards) { LongArray(ticks) }
+            val twinRuns = (0 until shards).filter { members[it].isNotEmpty() }.map { s ->
+                threads.submit {
+                    val tw = twins[s]
+                    for (i in 0 until ticks) {
+                        for (k in members[s]) stroke(tw, twinBodies[k]!!, k, PACKED_TICKS + i)
+                        tw.step()
+                        val st = tw.world.state
+                        twinHash[s][i] = CudaTick.physicsHash(st.px, st.py, st.vx, st.vy, st.n)
+                    }
+                }
+            }
+            for (f in twinRuns) f.get()
+            for (s in 0 until shards) for (i in 0 until ticks) if (members[s].isNotEmpty() && cardHash[s][i] != twinHash[s][i]) {
+                println("CUDA_SUBSTEP упакованные миры свободным ходом ($count существ в $shards): мир $s, тик ${PACKED_TICKS + i + 1} — " +
+                    "хэш карты и двойника Kotlin разошёлся; ${device(s).report()}")
+                return false
+            }
+            val mids = (0 until shards).sumOf { device(it).midTicks } - mid0
+            println(("CUDA_SUBSTEP свободный ход: ${live.size} существ в $shards мир(ах), ещё $ticks тиков — каждый мир побитово " +
+                "(хэш каждого тика) со своим двойником Kotlin; событий посреди тика $mids; тик всех существ в среднем: карта %.2f мс, " +
+                "Kotlin — одиночные миры, свои тики каждый, на 8 потоках %.2f мс").format((f1 - f0) / 1e6 / ticks, (f2 - f1) / 1e6 / ticks))
+        }
     } finally {
         if (single != null) { worlds[0].world.tickDevice = null; single.close() }
         many?.close()
