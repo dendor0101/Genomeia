@@ -156,7 +156,9 @@ tasks.register('legacyLocaleAssets', Copy) {
   into "$buildDir/generated/legacyLocaleAssets/ui/i18n"
   rename { 'MyBundle_in.properties' }
 }
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+// Каталог копии читают слияние ассетов и проверка lint (у неотлаживаемых сборок — perf, release, releaseCheck — она идёт
+// при сборке): без явной зависимости Gradle 9 отказывается собирать (28.11: generatePerfLintVitalReportModel).
+tasks.matching { (it.name.startsWith("merge") && it.name.endsWith("Assets")) || it.name.toLowerCase(Locale.ROOT).contains("lint") }.configureEach {
   it.dependsOn 'legacyLocaleAssets'
 }
 
