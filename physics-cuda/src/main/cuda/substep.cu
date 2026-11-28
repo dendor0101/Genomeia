@@ -1390,47 +1390,99 @@ __device__ __forceinline__ void ct_apply_one(int k) {
     W.py[k] = __fadd_rn(W.py[k], __fmul_rn(wk, fy));
 }
 
+// How many touched cells of one bone ct_rigid lists in shared memory (more - lane 0 walks the members for each rank).
+#define RIGID_TOUCHED 128
+
+// The force of touched cell [i] of a bone into its sums: shift ([x], [y]) and torque about the centre ([cx], [cy]).
+__device__ __forceinline__ void rigidAdd(int i, float cx, float cy, float& x, float& y, float& torque) {
+    const float jx = C.frcX[i], jy = C.frcY[i];
+    const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);
+    x = __fadd_rn(x, jx); y = __fadd_rn(y, jy);
+    torque = __fadd_rn(torque, __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx)));
+}
+
 // RigidContactBatch: per bone, the forces of its touched cells in the order of their first touch (frcList), then the rigid
 // move of all its cells - the shift and the turn by StrictMath sin/cos (fdlibm), the centre follows the shift.
+//
+// One block of 32 (a warp) per bone, the bones by block stride: the whole warp walks the members (the touched ones into a
+// shared list), lane 0 sorts them by rank (unique - the order of the first touch) and sums in that order (the arithmetic of
+// one thread), then all lanes move the members (each on its own). One thread per bone walked its members alone at ~9%
+// occupancy: ~1.8 ms a substep on a world of a million (28.11). More touched cells than the list holds: lane 0 walks the
+// members for each next rank, as before.
 extern "C" __global__ void ct_rigid(int fixedPass) {
+    __shared__ int tIdx[RIGID_TOUCHED], tRank[RIGID_TOUCHED];
+    __shared__ int tn, sMove;
+    __shared__ float sTx, sTy, sSn, sCm1;
     if (fxIdle(fixedPass)) return;
-    const int b = blockIdx.x * blockDim.x + threadIdx.x;
-    if (b >= C.nb || C.boneM[b] <= 0.0f) return;
-    const int q0 = W.memberStart[b], q1 = W.memberStart[b + 1];
-    const float cx = C.boneCx[b], cy = C.boneCy[b];
-    float x = 0.0f, y = 0.0f, torque = 0.0f;
-    int lastRank = -1;
-    while (true) { // the touched cells by ascending rank: a few per bone
-        int next = -1, nextRank = 0x7fffffff;
-        for (int q = q0; q < q1; q++) {
+    const int lane = threadIdx.x;
+    for (int b = blockIdx.x; b < C.nb; b += gridDim.x) {
+        if (C.boneM[b] <= 0.0f) continue;
+        const int q0 = W.memberStart[b], q1 = W.memberStart[b + 1];
+        const float cx = C.boneCx[b], cy = C.boneCy[b];
+        if (lane == 0) tn = 0;
+        __syncthreads();
+        for (int q = q0 + lane; q < q1; q += blockDim.x) {
             const int i = W.members[q];
             if (W.boneOf[i] != b || C.cnt[i] == 0 || (C.frcX[i] == 0.0f && C.frcY[i] == 0.0f)) continue;
-            const int r = C.rank[i];
-            if (r > lastRank && r < nextRank) { nextRank = r; next = i; }
+            const int slot = atomicAdd(&tn, 1);
+            if (slot < RIGID_TOUCHED) { tIdx[slot] = i; tRank[slot] = C.rank[i]; }
         }
-        if (next < 0) break;
-        lastRank = nextRank;
-        const float jx = C.frcX[next], jy = C.frcY[next];
-        const float rx = __fsub_rn(W.px[next], cx), ry = __fsub_rn(W.py[next], cy);
-        x = __fadd_rn(x, jx); y = __fadd_rn(y, jy);
-        torque = __fadd_rn(torque, __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx)));
+        __syncthreads();
+        if (lane == 0) {
+            float x = 0.0f, y = 0.0f, torque = 0.0f;
+            const int count = tn;
+            if (count <= RIGID_TOUCHED) {
+                for (int k = 1; k < count; k++) {
+                    const int r = tRank[k], i = tIdx[k];
+                    int p = k;
+                    while (p > 0 && tRank[p - 1] > r) { tRank[p] = tRank[p - 1]; tIdx[p] = tIdx[p - 1]; p--; }
+                    tRank[p] = r; tIdx[p] = i;
+                }
+                for (int k = 0; k < count; k++) rigidAdd(tIdx[k], cx, cy, x, y, torque);
+            } else {
+                int lastRank = -1;
+                while (true) {
+                    int next = -1, nextRank = 0x7fffffff;
+                    for (int q = q0; q < q1; q++) {
+                        const int i = W.members[q];
+                        if (W.boneOf[i] != b || C.cnt[i] == 0 || (C.frcX[i] == 0.0f && C.frcY[i] == 0.0f)) continue;
+                        const int r = C.rank[i];
+                        if (r > lastRank && r < nextRank) { nextRank = r; next = i; }
+                    }
+                    if (next < 0) break;
+                    lastRank = nextRank;
+                    rigidAdd(next, cx, cy, x, y, torque);
+                }
+            }
+            sMove = 0;
+            if (!(x == 0.0f && y == 0.0f && torque == 0.0f)) {
+                const float mass = C.boneM[b], inertia = C.boneI[b];
+                const float tx = __fdiv_rn(x, mass), ty = __fdiv_rn(y, mass);
+                const float angle = inertia > __fmul_rn(mass, C.minBoneArm2) ? __fdiv_rn(torque, inertia) : 0.0f;
+                const double a = (double)angle;
+                if (!fdlibmSmall(a)) atomicOr(W.err, ERR_BIG_ANGLE);
+                else {
+                    sTx = tx; sTy = ty;
+                    sSn = __double2float_rn(fdlibmKernelSin(a));
+                    sCm1 = __fsub_rn(__double2float_rn(fdlibmKernelCos(a)), 1.0f);
+                    sMove = 1;
+                }
+            }
+        }
+        __syncthreads();
+        if (sMove) {
+            const float tx = sTx, ty = sTy, sn = sSn, cm1 = sCm1;
+            for (int q = q0 + lane; q < q1; q += blockDim.x) {
+                const int i = W.members[q];
+                if (W.invMass[i] <= 0.0f) continue;
+                const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);
+                W.px[i] = __fadd_rn(W.px[i], __fsub_rn(__fadd_rn(tx, __fmul_rn(cm1, rx)), __fmul_rn(sn, ry)));
+                W.py[i] = __fadd_rn(W.py[i], __fadd_rn(__fadd_rn(ty, __fmul_rn(sn, rx)), __fmul_rn(cm1, ry)));
+            }
+            if (lane == 0) { C.boneCx[b] = __fadd_rn(cx, tx); C.boneCy[b] = __fadd_rn(cy, ty); }
+        }
+        __syncthreads();
     }
-    const float mass = C.boneM[b], inertia = C.boneI[b];
-    if (x == 0.0f && y == 0.0f && torque == 0.0f) return;
-    const float tx = __fdiv_rn(x, mass), ty = __fdiv_rn(y, mass);
-    const float angle = inertia > __fmul_rn(mass, C.minBoneArm2) ? __fdiv_rn(torque, inertia) : 0.0f;
-    const double a = (double)angle;
-    if (!fdlibmSmall(a)) { atomicOr(W.err, ERR_BIG_ANGLE); return; }
-    const float sn = __double2float_rn(fdlibmKernelSin(a));
-    const float cm1 = __fsub_rn(__double2float_rn(fdlibmKernelCos(a)), 1.0f);
-    for (int q = q0; q < q1; q++) {
-        const int i = W.members[q];
-        if (W.invMass[i] <= 0.0f) continue;
-        const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);
-        W.px[i] = __fadd_rn(W.px[i], __fsub_rn(__fadd_rn(tx, __fmul_rn(cm1, rx)), __fmul_rn(sn, ry)));
-        W.py[i] = __fadd_rn(W.py[i], __fadd_rn(__fadd_rn(ty, __fmul_rn(sn, rx)), __fmul_rn(cm1, ry)));
-    }
-    C.boneCx[b] = __fadd_rn(cx, tx); C.boneCy[b] = __fadd_rn(cy, ty);
 }
 
 // fdlibm sin and cos of the angles in[0..n) (|x| <= pi/4) into out[2k], out[2k + 1]: the check against StrictMath.
@@ -1745,27 +1797,16 @@ __device__ __forceinline__ void ccd_pairs_one(int p) {
     C.ccdState[0] = 1;
 }
 
-// The hit cells (time of impact below 1) in contour order into hitList, their number into ccdState[2]: one block of 1024
-// threads, as ct_scan.
-extern "C" __global__ void ccd_list() {
-    __shared__ int part[1024];
-    if (C.ccdState[0] == 0) return; // no impact (the chain launches it always; the host check skips it)
-    const int n = C.vertCount, t = threadIdx.x, T = blockDim.x;
-    const int per = (n + T - 1) / T;
-    const int from = min(t * per, n), to = min(from + per, n);
-    int s = 0;
-    for (int k = from; k < to; k++) s += C.toi[C.verts[k]] < 1.0f ? 1 : 0;
-    part[t] = s;
-    __syncthreads();
-    for (int off = 1; off < T; off <<= 1) {
-        const int v = t >= off ? part[t - off] : 0;
-        __syncthreads();
-        part[t] += v;
-        __syncthreads();
-    }
-    int run = t > 0 ? part[t - 1] : 0;
-    for (int k = from; k < to; k++) { const int v = C.verts[k]; if (C.toi[v] < 1.0f) C.hitList[run++] = v; }
-    if (t == T - 1) C.ccdState[2] = part[T - 1];
+// The hit cells (time of impact below 1) in contour order into hitList, their number into ccdState[2]: the flags
+// (ccd_flags; none without an impact), their scan (gscan_*, the total into ccdState[2]), the writes at their places
+// (ccd_write). Before: one block of 1024 threads over the whole contour - 0.5 ms a substep on a world of a million.
+extern "C" __global__ void ccd_flags(int* flag) {
+    const bool any = C.ccdState[0] != 0;
+    GRID_EACH(k, C.vertCount) flag[k] = any && C.toi[C.verts[k]] < 1.0f ? 1 : 0;
+}
+
+extern "C" __global__ void ccd_write(const int* flag, const int* start) {
+    GRID_EACH(k, C.vertCount) if (flag[k]) C.hitList[start[k]] = C.verts[k];
 }
 
 __device__ __forceinline__ int ccdRoot(int v) {

@@ -77,7 +77,35 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val jointProbeKernel = cu.function(module, "joint_probe")
     private val ccdResetKernel = cu.function(module, "ccd_reset")
     private val ccdPairsKernel = cu.function(module, "ccd_pairs")
-    private val ccdListKernel = cu.function(module, "ccd_list")
+    private val ccdFlagsKernel = cu.function(module, "ccd_flags")
+    private val ccdWriteKernel = cu.function(module, "ccd_write")
+    private val gscanTilesKernel = cu.function(module, "gscan_tiles")
+    private val gscanPartialsKernel = cu.function(module, "gscan_partials")
+    private val gscanApplyKernel = cu.function(module, "gscan_apply")
+    private var dCcdFlag = 0L; private var dCcdStart = 0L; private var dCcdScanPart = 0L
+    private var ccdVerts = 0; private var ccdTiles = 1
+
+    /**
+     * Задетые CCD вершины контура в его порядке (hitList) и их число (ccdState[2]): признаки, многоблочный скан, запись по
+     * местам. Без удара признаки нулевые, и список пуст, как у прежнего ядра одним блоком.
+     */
+    private fun ccdList() {
+        if (ccdVerts == 0) return
+        val blocks = minOf((ccdVerts + PARTICLE_THREADS - 1) / PARTICLE_THREADS, GRID_CAP)
+        MemoryStack.stackPush().use { stack -> cu.launch(ccdFlagsKernel, blocks, PARTICLE_THREADS, 0, KernelArgs(stack, 1).ptr(dCcdFlag).done()) }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanTilesKernel, ccdTiles, 1024, 0, KernelArgs(stack, 4).ptr(dCcdFlag).ptr(0L).int(ccdVerts).ptr(dCcdScanPart).done())
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanPartialsKernel, 1, 1024, 0, KernelArgs(stack, 4).ptr(dCcdScanPart).ptr(0L).int(ccdVerts).ptr(dCcdState + 8L).done())
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanApplyKernel, ccdTiles, 1024, 0, KernelArgs(stack, 5).ptr(dCcdFlag).ptr(dCcdStart).ptr(0L).int(ccdVerts).ptr(dCcdScanPart).done())
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(ccdWriteKernel, blocks, PARTICLE_THREADS, 0, KernelArgs(stack, 2).ptr(dCcdFlag).ptr(dCcdStart).done())
+        }
+    }
     private val ccdFinishKernel = cu.function(module, "ccd_finish")
     private val pcBoundsKernel = cu.function(module, "pc_bounds")
     private val pcCountKernel = cu.function(module, "pc_count")
@@ -395,6 +423,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // [4] — есть глубокие с начала подшага (их метит CCD; без CCD на карте — по списку Kotlin): без них и без касаний
         // массы костей не пересчитываются (updateBones)
         dCcdState = i(IntArray(5).also { if (x.startDeep.isNotEmpty()) it[4] = 1 })
+        // Признаки и места задетых для списка CCD (ccdList) — не поля ContactWorld: мимо списка указателей.
+        ccdVerts = verts.size
+        dCcdFlag = cu.uploadInts(IntArray(maxOf(1, ccdVerts))).also { contactOwned.add(it) }
+        dCcdStart = cu.uploadInts(IntArray(maxOf(1, ccdVerts))).also { contactOwned.add(it) }
+        ccdTiles = maxOf(1, (ccdVerts + 4095) / 4096)
+        dCcdScanPart = cu.alloc(4L * ccdTiles).also { contactOwned.add(it) }
         // поиск пробоя (кусок 5з): рёбра контура, подвижные вершины, границы отсева, группы касаний и клетки без касаний;
         // по паре — число и место её рёбер; найденные рёбра (места на max(64, пар) — их бывают единицы); список пробитых
         // рёбер (уже лежащие в нём и место под найденные); состояние
@@ -488,7 +522,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         }
         cu.readInts(dCcdState, state)
         if (state[0] != 0) {
-            MemoryStack.stackPush().use { stack -> cu.launch(ccdListKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+            ccdList()
             MemoryStack.stackPush().use { stack -> cu.launch(ccdFinishKernel, 1, 1, 0, KernelArgs(stack, 0).done()) }
             cu.readInts(dCcdState, state)
         }
@@ -619,7 +653,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         runEach(ctAccumulateKernel, n, fixedPass)
         runEach(ctCapKernel, cap, fixedPass)
         runEach(ctApplyKernel, n, fixedPass)
-        if (bonesOn) runWith(ctRigidKernel, nb, fixedPass, ORG_THREADS)
+        // Кости целиком: варп на кость (ct_rigid), кости шагом сетки — сетка не больше RIGID_GRID блоков.
+        if (bonesOn && nb > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(ctRigidKernel, minOf(nb, RIGID_GRID), 32, 0, KernelArgs(stack, 1).int(fixedPass).done())
+        }
     }
 
     /**
@@ -735,7 +772,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val cap = ctCap; val nb = ctNb
         run(ccdResetKernel, maxOf(b.verts.size, nb))
         runEach(ccdPairsKernel, cap)
-        one(ccdListKernel, 1024)
+        ccdList()
         one(ccdFinishKernel, 1)
         if (b.pierceOn) {
             if (update) run(pcBoundsMoversKernel, b.verts.size)
@@ -1336,6 +1373,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
          * касаний и пар даже на миллионе частиц бывает за подшаг; больше — нить берёт несколько элементов.
          */
         const val GRID_CAP = 1024
+        /** Блоков у ct_rigid (варп на кость, кости шагом сетки). */
+        const val RIGID_GRID = 4096
         /** Плитка многоблочного скана — SCAN_TILE в tick.cuh. */
         const val SCAN_TILE = 4096
         // drag_particle — как DRAG_* в substep.cu.

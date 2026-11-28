@@ -184,8 +184,16 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     fun function(module: Long, name: String): Long = MemoryStack.stackPush().use { stack ->
         val f = stack.callocLong(1)
         call(cuModuleGetFunction, MemoryUtil.memAddress(f), module, MemoryUtil.memAddress(stack.ASCII(name, true)))
-        f.get(0)
+        f.get(0).also { functionNames[it] = name }
     }
+
+    private val functionNames = HashMap<Long, String>()
+
+    /**
+     * Разбор цены по ядрам (замер, не для игры и не для графа): не null — каждый запуск обрамляется событиями CUDA и ждёт
+     * своего конца, время и число запусков копятся по имени ядра (мс, штук).
+     */
+    var kernelProfile: HashMap<String, DoubleArray>? = null
 
     /** Переменная модуля [name] (__constant__ или __device__): адрес на карте и размер в байтах. */
     fun global(module: Long, name: String): Pair<Long, Long> = MemoryStack.stackPush().use { stack ->
@@ -220,9 +228,23 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
      * Запуск ядра на [stream]. [params] — адреса значений аргументов ядра по порядку (как kernelParams у cuLaunchKernel):
      * готовит их [KernelArgs].
      */
-    fun launch(function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) =
+    fun launch(function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) {
+        val prof = kernelProfile
+        if (prof == null) {
+            call(cuLaunchKernel, function, gridX.toLong(), 1L, 1L, blockX.toLong(), 1L, 1L, sharedBytes.toLong(), stream,
+                params.address(), 0L)
+            return
+        }
+        val a = event(); val b = event()
+        record(a)
         call(cuLaunchKernel, function, gridX.toLong(), 1L, 1L, blockX.toLong(), 1L, 1L, sharedBytes.toLong(), stream,
             params.address(), 0L)
+        record(b); waitEvent(b)
+        val ms = elapsedMs(a, b).toDouble()
+        destroyEvent(a); destroyEvent(b)
+        val t = prof.getOrPut(functionNames[function] ?: "?") { DoubleArray(2) }
+        t[0] += ms; t[1] += 1.0
+    }
 
     // --- Потоки и графы (цепочка тика: тик записывается один раз и дальше проигрывается целиком) ---
 

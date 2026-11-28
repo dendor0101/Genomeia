@@ -183,6 +183,12 @@ fun main(args: Array<String>) {
                 chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
                 return@use
             }
+            // -Dcuda.only=chainProfile — цена тика цепочки по ядрам (запусками, с ожиданием каждого): где тратится время.
+            if (only == "chainProfile") {
+                st.contactsOn = true
+                chainProfile(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
+                return@use
+            }
             // -Dcuda.only=joints — только липучки (часть 5б) на этом мире.
             if (only == "joints") {
                 st.contactsOn = false
@@ -744,6 +750,29 @@ private fun chainTimes(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int
     val names = arrayOf("начало", "обход блоков", "пары", "подготовка касаний", "решение касаний", "скорости", "конец")
     println("CUDA_SUBSTEP время тика цепочки ($scene, частиц ${st.n}): графом %.2f мс на тик, запусками по одному %.2f мс (флаги %d, нехватка места %s); по частям (запусками): "
         .format(graph, whole, gpu.errors(), chain.overflow()) + names.indices.joinToString("; ") { "%s %.2f".format(names[it], parts[it] / ticks) })
+    chain.close()
+}
+
+/**
+ * Цена тика цепочки по ядрам: мир [world] заливается, Kotlin делает входы одного тика, дальше карта два тика разогревается
+ * и [ticks] тиков считает с замером каждого запуска (событиями CUDA, с ожиданием его конца — сумма больше времени графа на
+ * цену ожиданий). Печатает ядра по убыванию времени на тик.
+ */
+private fun chainProfile(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, scene: String) {
+    val st = world.world.state
+    val chain = CudaTick(gpu, h)
+    chain.start(st)
+    world.stepInputs()
+    val input = st.exportTickInput(); val joints = st.exportJoints(); val fast = st.velocityFastNow(0)
+    repeat(2) { chain.tick(input, joints, fast) }
+    gpu.driver.synchronize()
+    val prof = HashMap<String, DoubleArray>()
+    gpu.driver.kernelProfile = prof
+    try { repeat(ticks) { chain.tick(input, joints, fast) } } finally { gpu.driver.kernelProfile = null }
+    val total = prof.values.sumOf { it[0] } / ticks
+    println("CUDA_SUBSTEP цена ядер цепочки ($scene, частиц ${st.n}): всего %.2f мс на тик по ядрам".format(total))
+    for ((name, t) in prof.entries.sortedByDescending { it.value[0] }.take(30))
+        println("  %-26s %8.3f мс на тик, запусков %5.0f, %7.1f мкс на запуск".format(name, t[0] / ticks, t[1] / ticks, 1000 * t[0] / t[1]))
     chain.close()
 }
 

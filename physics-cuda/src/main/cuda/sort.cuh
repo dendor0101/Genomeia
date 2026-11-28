@@ -113,16 +113,41 @@ extern "C" __global__ void merge2(const unsigned long long* ka, const int* aa, c
     }
 }
 
-// Exclusive prefix sum of in[0, n) into out (n = *count, or [nConst] when count is null), the total into *total. One
-// block of 1024 threads: each adds up its own stretch, the block adds up the stretches.
-extern "C" __global__ void scan_ints(const int* in, int* out, const int* count, int nConst, int* total) {
+// Exclusive prefix sum of in[0, n) into out (n = *count, or [nConst] when count is null), the total into *total, over
+// tiles of GSCAN_TILE in three launches: the sum of every tile into [tilePart], the scan of the tile sums in one block (the
+// total into [total]), every tile again from its offset. Integer sums - the same result in any order. The grid: tiles of
+// the room of the array; a tile past the count exits. Before: one block of 1024 threads over the whole array (scan_ints) -
+// up to a million elements a scan, several scans an update: 14.5 ms a tick on a world of a million (28.11).
+#define GSCAN_TILE 4096
+#define GSCAN_PER (GSCAN_TILE / 1024)
+
+__device__ __forceinline__ int gscanBlockSum(int* part, int v) {
+    const int t = threadIdx.x;
+    part[t] = v;
+    __syncthreads();
+    for (int off = 512; off > 0; off >>= 1) { if (t < off) part[t] += part[t + off]; __syncthreads(); }
+    const int s = part[0];
+    __syncthreads();
+    return s;
+}
+
+extern "C" __global__ void gscan_tiles(const int* in, const int* count, int nConst, int* tilePart) {
     __shared__ int part[1024];
-    const int n = count != nullptr ? *count : nConst;
-    const int t = threadIdx.x, T = blockDim.x;
-    const int per = (n + T - 1) / T;
-    const int from = min(t * per, n), to = min(from + per, n);
+    const int n = count != nullptr ? *count : nConst, base = blockIdx.x * GSCAN_TILE;
+    if (base >= n) return;
     int s = 0;
-    for (int k = from; k < to; k++) s += in[k];
+    for (int q = 0; q < GSCAN_PER; q++) { const int i = base + threadIdx.x * GSCAN_PER + q; if (i < n) s += in[i]; }
+    const int sum = gscanBlockSum(part, s);
+    if (threadIdx.x == 0) tilePart[blockIdx.x] = sum;
+}
+
+extern "C" __global__ void gscan_partials(int* tilePart, const int* count, int nConst, int* total) {
+    __shared__ int part[1024];
+    const int n = count != nullptr ? *count : nConst, tiles = (n + GSCAN_TILE - 1) / GSCAN_TILE, t = threadIdx.x, T = blockDim.x;
+    const int per = (tiles + T - 1) / T;
+    const int from = min(t * per, tiles), to = min(from + per, tiles);
+    int s = 0;
+    for (int k = from; k < to; k++) s += tilePart[k];
     part[t] = s;
     __syncthreads();
     for (int off = 1; off < T; off <<= 1) {
@@ -132,6 +157,26 @@ extern "C" __global__ void scan_ints(const int* in, int* out, const int* count, 
         __syncthreads();
     }
     int run = t > 0 ? part[t - 1] : 0;
-    for (int k = from; k < to; k++) { const int v = in[k]; out[k] = run; run += v; }
+    for (int k = from; k < to; k++) { const int v = tilePart[k]; tilePart[k] = run; run += v; }
     if (t == T - 1) *total = part[T - 1];
+}
+
+extern "C" __global__ void gscan_apply(const int* in, int* out, const int* count, int nConst, const int* tilePart) {
+    __shared__ int part[1024];
+    const int n = count != nullptr ? *count : nConst, base = blockIdx.x * GSCAN_TILE, t = threadIdx.x;
+    if (base >= n) return;
+    const int first = base + t * GSCAN_PER;
+    int v[GSCAN_PER];
+    int s = 0;
+    for (int q = 0; q < GSCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < 1024; off <<= 1) {
+        const int w = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += w;
+        __syncthreads();
+    }
+    int run = tilePart[blockIdx.x] + (t > 0 ? part[t - 1] : 0);
+    for (int q = 0; q < GSCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
 }

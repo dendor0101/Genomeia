@@ -38,7 +38,12 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     private val sortMergeKernel = fn("sort_merge")
     private val sortCopyKernel = fn("sort_copy")
     private val merge2Kernel = fn("merge2")
-    private val scanKernel = fn("scan_ints")
+    private val gscanTilesKernel = fn("gscan_tiles")
+    private val gscanPartialsKernel = fn("gscan_partials")
+    private val gscanApplyKernel = fn("gscan_apply")
+    /** Суммы плиток многоблочного скана (gscan_*) — на наибольшее место сканируемых массивов. */
+    private var dScanPart = 0L
+    private var scanTiles = 1
     private val worldAddress: Long
     private val worldBytes: Long
 
@@ -109,6 +114,9 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         val count = IntArray(COUNTS)
         count[MOVERS] = x.movers.size; count[GRID] = x.gridKey.size; count[STATIC] = x.staticKey.size; count[OLD] = oldN
         dCount = i(count)
+        // Сканы — по месту самого длинного сканируемого массива (вершины, записи сетки, старые пары), плитками по 4096.
+        scanTiles = maxOf(1, (maxOf(v1, roomEntries, oldCap) + GSCAN_TILE - 1) / GSCAN_TILE)
+        dScanPart = cu.alloc(4L * scanTiles).also { owned.add(it) } // не поле PairWorld: мимо списка указателей мира
         val ints = intArrayOf(n, verts, x.full.i(), x.staticRebuild.i(), (x.cellGroup != null).i(), x.restTouchOn.i(),
             roomEntries, roomStatic, roomPairs)
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
@@ -157,10 +165,21 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
 
     private fun countAt(k: Int) = dCount + 4L * k
 
-    /** Префиксная сумма [inp] → [out] (n — счётчик карты [countIdx] или [nConst]), итог — в счётчик [totalIdx]. */
-    private fun scan(inp: Long, out: Long, countIdx: Int, nConst: Int, totalIdx: Int) = MemoryStack.stackPush().use { stack ->
-        cu.launch(scanKernel, 1, 1024, 0, KernelArgs(stack, 5).ptr(inp).ptr(out)
-            .ptr(if (countIdx >= 0) countAt(countIdx) else 0L).int(nConst).ptr(countAt(totalIdx)).done())
+    /**
+     * Префиксная сумма [inp] → [out] (n — счётчик карты [countIdx] или [nConst]), итог — в счётчик [totalIdx]. Тремя
+     * запусками по плиткам (gscan_*): одним блоком на весь массив (scan_ints) на мире в миллион это было 14.5 мс на тик.
+     */
+    private fun scan(inp: Long, out: Long, countIdx: Int, nConst: Int, totalIdx: Int) {
+        val count = if (countIdx >= 0) countAt(countIdx) else 0L
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanTilesKernel, scanTiles, 1024, 0, KernelArgs(stack, 4).ptr(inp).ptr(count).int(nConst).ptr(dScanPart).done())
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanPartialsKernel, 1, 1024, 0, KernelArgs(stack, 4).ptr(dScanPart).ptr(count).int(nConst).ptr(countAt(totalIdx)).done())
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(gscanApplyKernel, scanTiles, 1024, 0, KernelArgs(stack, 5).ptr(inp).ptr(out).ptr(count).int(nConst).ptr(dScanPart).done())
+        }
     }
 
     /** Проверка места между шагами обновления (bp_room): итог сверх места урезается, ставится BP_OVER и нужное место. */
@@ -325,6 +344,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     private companion object {
         const val THREADS = 256
         const val SORT_TILE = 1024
+        /** Плитка многоблочного скана — GSCAN_TILE в sort.cuh. */
+        const val GSCAN_TILE = 4096
         // Счётчики карты — как BP_* в pairs.cuh.
         const val MOVERS = 0; const val MOVED = 1; const val GRID = 2; const val GRID_KEPT = 3; const val NEW_ENT = 4
         const val STATIC = 5; const val KEPT = 6; const val NEW = 7; const val LOW = 8; const val PAIRS = 9; const val OLD = 10
