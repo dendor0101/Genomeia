@@ -44,6 +44,23 @@ import java.io.File
 open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
 
     private lateinit var game: MyGame
+    private val pendingResults = HashMap<Int, (Int, Intent?) -> Unit>()
+    private var nextRequestCode = 20_000
+
+    fun startForResult(intent: Intent, callback: (Int, Intent?) -> Unit) {
+        val code = nextRequestCode++
+        pendingResults[code] = callback
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, code)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        pendingResults.remove(requestCode)?.invoke(resultCode, data)
+    }
+
     private var stopScreenshotDetection: (() -> Unit)? = null
 
     override fun onStart() {
@@ -70,9 +87,27 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         lateinit var editText: EditText
     }
 
+    /**
+     * Отладочные свойства игры (DevStartup, DevTour) из extras интента:
+     * `adb shell am start -n …/.AndroidLauncher --es genomeia.tour GoMenu,GoSettings`.
+     * На ПК их дают через -D; на телефоне иначе в System.getProperty не попасть.
+     * Только в отлаживаемой сборке: чужое приложение не должно управлять игрой игрока.
+     */
+    private fun applyDevExtras() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val extras = intent?.extras ?: return
+        for (key in extras.keySet()) {
+            if (!key.startsWith("genomeia.")) continue
+            val value = extras.get(key)?.toString() ?: continue
+            System.setProperty(key, value)
+            Log.i("DevStartup", "$key=$value")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        applyDevExtras()
         configureSimulationThreads()
 
         val config = AndroidApplicationConfiguration().apply {

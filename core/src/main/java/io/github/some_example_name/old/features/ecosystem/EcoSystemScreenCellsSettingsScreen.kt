@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.ecosystem
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Screen
 import com.badlogic.gdx.files.FileHandle
@@ -64,17 +65,17 @@ class EcoSystemScreenCellsSettingsScreen: Screen {
         errorLabel = VisLabel("")
 //        errorLabel.color = Color.RED
 ////        game.applyCustomFontMedium(errorLabel)
-//        table.add(errorLabel).height(16f * Gdx.graphics.density).pad(10f)
+//        table.add(errorLabel).height(16f * uiDensity).pad(10f)
 //        table.row()
 
         settings = loadJson()
 
-        gridTable.defaults().pad(10f * Gdx.graphics.density)
+        gridTable.defaults().pad(10f * uiDensity)
 
-        val actualPanelWidth = (panelSize * 1.35f) * Gdx.graphics.density
-        val panelHeight = panelSize * Gdx.graphics.density
+        val actualPanelWidth = (panelSize * 1.35f) * uiDensity
+        val panelHeight = panelSize * uiDensity
 
-        val panelSpacing = 20f * Gdx.graphics.density
+        val panelSpacing = 20f * uiDensity
 
         val countRows = (Gdx.graphics.width / (actualPanelWidth + panelSpacing)).toInt().coerceAtLeast(1)
 
@@ -134,7 +135,7 @@ class EcoSystemScreenCellsSettingsScreen: Screen {
                 saveJson()
             }
         })
-        buttonsTable.add(saveButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(saveButton).height(60f * uiDensity)
 
         val resetButton = VisTextButton(bundle.get("button.reset"), roundStyle)
         game.applyCustomFont(resetButton)
@@ -143,7 +144,7 @@ class EcoSystemScreenCellsSettingsScreen: Screen {
                 resetToDefault()
             }
         })
-        buttonsTable.add(resetButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(resetButton).height(60f * uiDensity)
 
         val menuButton = VisTextButton(bundle.get("button.back"), roundStyle)
         game.applyCustomFont(menuButton)
@@ -152,7 +153,7 @@ class EcoSystemScreenCellsSettingsScreen: Screen {
                 navigationCommandsManager.performCommand(GoBack)
             }
         })
-        buttonsTable.add(menuButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(menuButton).height(60f * uiDensity)
 
         val scrollTable = VisScrollPane(gridTable)
         scrollTable.setFadeScrollBars(false);
@@ -256,9 +257,9 @@ class EcoSystemScreenCellsSettingsScreen: Screen {
         gridTable.clearChildren()
 
         // 2. Делаем расчеты на основе НОВОЙ ширины (width), пришедшей в метод
-        val actualPanelWidth = (panelSize * 1.35f) * Gdx.graphics.density
-        val panelHeight = panelSize * Gdx.graphics.density
-        val cellSpacing = 20f * Gdx.graphics.density
+        val actualPanelWidth = (panelSize * 1.35f) * uiDensity
+        val panelHeight = panelSize * uiDensity
+        val cellSpacing = 20f * uiDensity
 
         // Используем width из параметров метода resize
         val countColumns = (width / (actualPanelWidth + cellSpacing)).toInt().coerceAtLeast(1)

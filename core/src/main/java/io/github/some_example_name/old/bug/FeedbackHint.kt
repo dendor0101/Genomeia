@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.bug
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.Pixmap
@@ -22,7 +23,7 @@ import io.github.some_example_name.old.core.ui.visLabel
 /** Как и окно отчёта, эта подсказка не меняет игру и не входит в журнал команд. */
 internal class FeedbackHint(onClose: () -> Unit) : Group(), Disposable {
     private val textures = mutableListOf<Texture>()
-    private val density = Gdx.graphics.density
+    private val density = uiDensity
     private val card = VisTable()
     private val arrow = Image(makeArrow()).apply { touchable = Touchable.disabled }
     private val close = makeStyledButton(bundle.get("bug.hint.close"), game, textures)

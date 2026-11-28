@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
@@ -461,7 +462,7 @@ class WorldSettingsPanel(
         }
         return VisImageButton(style).also {
             it.image.setScaling(Scaling.fit)
-            it.pad(sizeDp * 0.2f * Gdx.graphics.density)
+            it.pad(sizeDp * 0.2f * uiDensity)
         }
     }
 

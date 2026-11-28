@@ -4,9 +4,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <application>
     <profileable android:shell="true"/>
+    <!-- configChanges: density, fontScale, uiMode, locale и smallestScreenSize игра тоже
+         переживает сама. Без них Android пересоздаёт окно при смене размера экрана или шрифта,
+         тёмной темы, языка системы; MyGame.create() идёт второй раз в том же процессе и падает
+         на VisUI.load («VisUI cannot be loaded twice»; воспроизведено 28.11: wm density 340
+         при запущенной игре). -->
     <activity
         android:name="io.github.some_example_name.android.PhonePerfLauncher"
-        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
+        android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|fontScale|uiMode|locale|layoutDirection"
         android:exported="true"
         android:launchMode="singleTop"/>
   </application>

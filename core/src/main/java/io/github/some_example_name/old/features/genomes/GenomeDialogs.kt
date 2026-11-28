@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.genomes
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.scenes.scene2d.Stage
 import com.badlogic.gdx.scenes.scene2d.ui.Image
@@ -76,7 +77,7 @@ class GenomeCardDialog(
 
     companion object {
         /** Сторона крупного превью; на телефоне окно не должно вылезать за экран. */
-        val PREVIEW_DP: Float get() = minOf(280f, w * 0.6f / Gdx.graphics.density)
+        val PREVIEW_DP: Float get() = minOf(280f, w * 0.6f / uiDensity)
     }
 }
 

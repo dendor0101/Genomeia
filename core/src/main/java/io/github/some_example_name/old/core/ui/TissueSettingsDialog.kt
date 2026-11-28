@@ -42,7 +42,7 @@ class TissueSettingsDialog(game:MyGame, bundle:I18NBundle, settings:MicroscopeSe
 
     init {
         isModal=true;isMovable=true;setupTitleSize(game)
-        val d=Gdx.graphics.density
+        val d=uiDensity
         val panelWidth=(minOf(720f*d,Gdx.graphics.width*.9f)-padLeft-padRight).coerceAtLeast(1f)
         val body=VisCompose.table {
             val pane=visScrollPane(
