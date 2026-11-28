@@ -3,6 +3,8 @@ package io.github.some_example_name.old.physics.bridge
 import io.github.some_example_name.old.commands.WorldCommandType
 import io.github.some_example_name.old.commands.WorldCommandsManager
 import io.github.some_example_name.old.core.DEBUG_CHECKS
+import io.github.some_example_name.old.core.PhysicsDevice
+import io.github.some_example_name.physics.TickDevice
 import io.github.some_example_name.old.entities.CellEntity
 import io.github.some_example_name.old.entities.LinkEntity
 import io.github.some_example_name.old.entities.OrganEntity
@@ -154,11 +156,40 @@ class WorldPhysics(
         syncSubstances()
         sticks.sync(bridge.world)
         pushEnvironment()
+        syncDevice()
         bridge.step()
         publish()
         reportDeaths()
         syncSurface()
         updateGrid()
+    }
+
+    /** Устройство тика на карте (PhysicsDevice): одно на мир игры, переживает [reset] (новый мир физики). */
+    private var device: TickDevice? = null
+    /** Устройство не завелось (драйвер, память карты): больше не пробовать до перезапуска. */
+    private var deviceFailed = false
+
+    /**
+     * Физика мира на карте — по выключателю игрока (PhysicsDevice.wanted), раз в тик до шага. Биты мира от этого не
+     * зависят (PhysicsWorld.tickDevice): устройство берёт тик ровно как Kotlin или отдаёт его Kotlin.
+     */
+    private fun syncDevice() {
+        val w = bridge.world
+        if (PhysicsDevice.wanted && !deviceFailed) {
+            if (w.tickDevice != null) return
+            val d = device ?: try {
+                PhysicsDevice.factory!!.invoke().also { device = it; PhysicsDevice.last = it }
+            } catch (t: Throwable) {
+                deviceFailed = true
+                println("[WorldPhysics] физика на карте не завелась, считает процессор: $t")
+                return
+            }
+            w.tickDevice = d
+        } else if (device != null) {
+            w.tickDevice = null
+            device!!.close()
+            device = null
+        }
     }
 
     /**

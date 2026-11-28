@@ -127,6 +127,7 @@ object CommandRegistry {
         t<SettingsIntent.SetShowDebugInfo>(308),
         t<SettingsIntent.OpenGpuSettings>(309),
         t<SettingsIntent.SetAutoSendCrash>(310),
+        t<SettingsIntent.SetGpuPhysics>(311),
 
         // --- Поддержка ---
         t<SupportIntent.CopyAddress>(400),

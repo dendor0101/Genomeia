@@ -42,6 +42,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private var chain: CudaTick? = null
     private var thread: Thread? = null
     private var stale = true
+    private var lastWorld: PhysicsWorld? = null
     private var structure = 0
     private var sleepVer = 0
     private var version = 0
@@ -62,6 +63,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     val deviceName: String get() = cu?.let { it.deviceName(dev) } ?: "—"
 
     override fun tick(world: PhysicsWorld): Boolean {
+        // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
+        if (world !== lastWorld) { lastWorld = world; stale = true }
         val st = world.state
         val r = st.deviceTickRefusal()
         if (r != DEVICE_TAKES) { refusals[r]++; stale = true; return false }
@@ -79,7 +82,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val input = st.exportTickInput()
         val joints = st.exportJoints()
         val fast = st.velocityFastNow(0)
-        if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.synchronize() }
+        if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
         val why = dropReason(g, c)
         if (why != null) { dropped++; lastDrop = why; stale = true; return false }
         accept(st, g)
@@ -147,7 +150,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     }
 
     /** Счётчики одной строкой: тики карты, отброшенные, заливки, отказы по причинам. */
-    fun report(): String = "на карте $deviceTicks, отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
+    override fun report(): String = "на карте $deviceTicks, отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
         "заливок $uploads, отказов " + (1 until refusals.size).filter { refusals[it] > 0 }
             .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" }
 

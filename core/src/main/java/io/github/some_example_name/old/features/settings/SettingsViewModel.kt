@@ -7,6 +7,7 @@ import com.badlogic.gdx.Gdx
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.PlatformWindow
 import io.github.some_example_name.old.core.PlatformGraphics
+import io.github.some_example_name.old.core.PhysicsDevice
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.journal.CommandSource
@@ -65,6 +66,16 @@ sealed interface SettingsIntent : GameCommand {
     data class SetShowDebugInfo(val visible: Boolean) : SettingsIntent {
         override val name get() = "SetShowDebugInfo"
         override val detail get() = visible.toString()
+    }
+
+    /**
+     * Физика мира на видеокарте (PhysicsDevice; только ПК с картой NVIDIA). Скорость, а не мир: биты мира те же, повтор
+     * .bug от выключателя не зависит.
+     */
+    @Serializable
+    data class SetGpuPhysics(val enabled: Boolean) : SettingsIntent {
+        override val name get() = "SetGpuPhysics"
+        override val detail get() = enabled.toString()
     }
 
     @Serializable
@@ -153,6 +164,12 @@ class SettingsViewModel {
                 UserPreferences.save()
             }
 
+            is SettingsIntent.SetGpuPhysics -> {
+                GlobalSettings.GPU_PHYSICS = intent.enabled
+                PhysicsDevice.settingOn = intent.enabled
+                UserPreferences.save()
+            }
+
             is SettingsIntent.SetFullscreen -> if (!BugReplay.isActive) PlatformWindow.setFullscreen(intent.enabled)
             is SettingsIntent.OpenGpuSettings -> if (!BugReplay.isActive) {
                 gpuSettingsFailed = PlatformGraphics.gpuSettings?.open() != true
@@ -236,5 +253,11 @@ object GlobalSettings {
      * по фазам. Выключено — только FPS и UPS. Только вид: на мир и повтор .bug не влияет.
      */
     var SHOW_DEBUG_INFO = false
+
+    /**
+     * Физика мира на видеокарте (PhysicsDevice, ПК с картой NVIDIA). Только скорость: биты мира и повтор .bug от неё не
+     * зависят.
+     */
+    var GPU_PHYSICS = false
     var currentLanguageTag: String = Locale.getDefault().toLanguageTag()
 }
