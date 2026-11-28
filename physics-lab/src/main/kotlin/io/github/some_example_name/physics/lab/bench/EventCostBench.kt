@@ -70,10 +70,15 @@ fun main(args: Array<String>) {
     val appendParts = LongArray(if (partsOn) st.dbgAppendNs.size else 0)
     var deep = CrowdScene.HASH_SEED
     var round = 0
+    // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
+    val trace = System.getProperty("event.trace") != null
+    var traceStep = 0
     fun stepInto(acc: LongArray): Long {
         val before = st.dbgTimeNs.copyOf()
         val t = timeStep(world)
         if (round >= from) for (s in 0 until stages) acc[s] += st.dbgTimeNs[s] - before[s]
+        if (trace) println("EVENT_TRACE %d %d %016x %016x".format(round, traceStep++,
+            CrowdScene.hash(CrowdScene.HASH_SEED, st.n, st.px, st.py, st.vx, st.vy), deepHash(CrowdScene.HASH_SEED, st)))
         return t
     }
     var hash = CrowdScene.HASH_SEED
@@ -116,6 +121,28 @@ fun main(args: Array<String>) {
         if (r >= from && partsOn) for (k in appendParts.indices) appendParts[k] += st.dbgAppendNs[k]
         // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
         deep = deepHash(deep, st)
+        if (trace) {
+            val sections = io.github.some_example_name.physics.RustDigest.sections(io.github.some_example_name.physics.RustDigest.of(st))
+            println("EVENT_SECTIONS $r " + sections.entries.joinToString(" ") { (k, v) -> "$k=%08x".format(v.contentHashCode()) })
+            var stale = 0; var first = -1
+            for (c in 0 until st.conCount) {
+                val e = st.conEdge[c]
+                val want = !st.baked.edgeDead[e] && st.baked.triUse[e] <= 1
+                if (st.conBoundary[c] != want) { stale++; if (first < 0) first = c }
+            }
+            println("EVENT_BOUNDARY $r stale=$stale first=$first conCount=${st.conCount}")
+            // Структура топологии по живым длинам (в отпечатке RustDigest её нет — она выводится из описания).
+            val b = st.baked; val nn = st.n; val m = b.edgeCount; val tc = st.body.triCount
+            fun hi(a: IntArray, len: Int) = a.copyOf(len).contentHashCode()
+            println("EVENT_TOPO $r vertStart=%08x vertOther=%08x vertEdge=%08x vertexTriStart=%08x vertexTriangles=%08x triEdge=%08x linkEdge=%08x m=$m".format(
+                hi(b.vertStart, nn + 1), hi(b.vertOther, b.vertStart[nn]), hi(b.vertEdge, b.vertStart[nn]),
+                hi(b.vertexTriStart, nn + 1), hi(b.vertexTriangles, b.vertexTriStart[nn]),
+                hi(b.triEdge, 3 * tc), hi(b.linkEdge, st.body.linkCount)))
+            System.getProperty("event.dump")?.let { dir ->
+                for ((k, v) in sections) java.io.File(dir, "r$r-$k.bin").writeBytes(v)
+                java.io.File(dir, "r$r-counts.txt").writeText("n=${st.n} conCount=${st.conCount} triCount=${st.triCount} edges=${st.baked.edgeCount}\n")
+            }
+        }
         afterNs[7][r] = stepInto(afterStage[7])
         callNs[5][r] = time { world.removeBody(ids[kr]) }; afterNs[5][r] = stepInto(afterStage[5])
         ids[kr] = fresh

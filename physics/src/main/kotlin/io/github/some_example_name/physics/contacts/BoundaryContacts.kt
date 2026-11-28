@@ -482,7 +482,9 @@ class BoundaryContacts(
      * тоже нет. Снизить цену можно только числом проверок, а это уже другая физика.
      */
     private fun findPierce(px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
-        if (bndStart.size != n + 1) return
+        // Поверхность подключена под нынешнее число частиц: её начала строк — начала строк топологии, а они с
+        // запасом ёмкости (Capacity.kt, 29.11.2026) — длина не меньше n + 1, а не ровно.
+        if (bndStart.size < n + 1) return
         val org = organismOf ?: return
         // ДВА ОГРАНИЧИТЕЛЯ, без которых правило рвёт тело само по себе.
         //
@@ -2366,7 +2368,7 @@ class BoundaryContacts(
     private fun fusedPrepareAllowed(continuing: Boolean): Boolean {
         val w = workers
         return !continuing && optionPierceTear && w != null && w.count > 1 && nearA === pairA && nearN == pairN &&
-            pairN >= PARALLEL_PAIRS_MIN && pierceWatch < 0 && bndStart.size == n + 1 && organismOf != null
+            pairN >= PARALLEL_PAIRS_MIN && pierceWatch < 0 && bndStart.size >= n + 1 && organismOf != null
     }
 
     /**
