@@ -69,19 +69,43 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     lap(1)
 
     // --- частицы ---
+    // Необязательные массивы (их размер у кода — признак «заведён»: ловушки, сон, давление, раздавленные) — новой копией
+    // точно по n, как прежде (p). Постоянные — сдвигом на месте (q, 29.11.2026, «без пересборок мира»): номера только
+    // уменьшаются, поэтому прямой проход безопасен; ёмкость остаётся, на весь мир ничего не выделяется. Значения
+    // оставшихся — те же, хвост за новым n — нули, как у копии прежде.
     fun p(a: FloatArray) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew)
     fun p(a: BooleanArray) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew)
     fun p(a: IntArray, values: IntArray? = null) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew, values)
-    cellDead = p(cellDead); cellUnborn = p(cellUnborn); cellScale = p(cellScale); cellScaleTarget = p(cellScaleTarget); dragScale = p(dragScale)
-    cellSoftness = p(cellSoftness); cellNoContact = p(cellNoContact); cellGroup = p(cellGroup)
-    cellFiberX = p(cellFiberX); cellFiberY = p(cellFiberY) // волокно мышцы (MuscleFiber.kt)
-    cellGrip = p(cellGrip); gripsDirty = true
-    cellHomeCompliance = p(cellHomeCompliance); cellHomeX = p(cellHomeX); cellHomeY = p(cellHomeY)
-    px = p(px); py = p(py); prevX = p(prevX); prevY = p(prevY); vx = p(vx); vy = p(vy)
-    invMass = p(invMass); restInvMass = p(restInvMass); matchWeight = p(matchWeight)
-    inContact = p(inContact); radius = p(radius); isFree = p(isFree)
-    probe = p(probe); probeAngle = p(probeAngle); crushedCell = p(crushedCell)
-    boneOf = p(boneOf, bNew); boneClusterOf = p(boneClusterOf, bNew); muscleOf = p(muscleOf, mNew); organismOf = p(organismOf, oNew)
+    fun q(a: FloatArray): FloatArray {
+        if (a.size < nOld) return a
+        for (i in 0 until nOld) { val j = pNew[i]; if (j >= 0) a[j] = a[i] }
+        java.util.Arrays.fill(a, nNew, nOld, 0.0f); return a
+    }
+    fun q(a: BooleanArray): BooleanArray {
+        if (a.size < nOld) return a
+        for (i in 0 until nOld) { val j = pNew[i]; if (j >= 0) a[j] = a[i] }
+        java.util.Arrays.fill(a, nNew, nOld, false); return a
+    }
+    fun q(a: IntArray, values: IntArray? = null): IntArray {
+        if (a.size < nOld) return a
+        for (i in 0 until nOld) {
+            val j = pNew[i]
+            if (j < 0) continue
+            val v = a[i]
+            a[j] = if (values == null || v < 0) v else values[v]
+        }
+        java.util.Arrays.fill(a, nNew, nOld, 0); return a
+    }
+    cellDead = q(cellDead); cellUnborn = q(cellUnborn); cellScale = q(cellScale); cellScaleTarget = q(cellScaleTarget); dragScale = q(dragScale)
+    cellSoftness = q(cellSoftness); cellNoContact = q(cellNoContact); cellGroup = q(cellGroup)
+    cellFiberX = q(cellFiberX); cellFiberY = q(cellFiberY) // волокно мышцы (MuscleFiber.kt)
+    cellGrip = q(cellGrip); gripsDirty = true
+    cellHomeCompliance = q(cellHomeCompliance); cellHomeX = q(cellHomeX); cellHomeY = q(cellHomeY)
+    px = q(px); py = q(py); prevX = q(prevX); prevY = q(prevY); vx = q(vx); vy = q(vy)
+    invMass = q(invMass); restInvMass = q(restInvMass); matchWeight = q(matchWeight)
+    inContact = q(inContact); radius = q(radius); isFree = q(isFree)
+    probe = q(probe); probeAngle = q(probeAngle); crushedCell = p(crushedCell)
+    boneOf = q(boneOf, bNew); boneClusterOf = q(boneClusterOf, bNew); muscleOf = q(muscleOf, mNew); organismOf = q(organismOf, oNew)
     trapTicks = p(trapTicks); trapOrg = p(trapOrg, oNew); foldTicks = p(foldTicks)
     sleepAnchorX = p(sleepAnchorX); sleepAnchorY = p(sleepAnchorY)
     tickJitterX = p(tickJitterX); tickJitterY = p(tickJitterY)
@@ -97,10 +121,18 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
 
     // --- организмы: ёмкость по числу частиц, как при загрузке ---
     fun o(a: FloatArray) = pick(a, oNew, orgCount, nNew)
-    organismSize = pick(organismSize, oNew, orgCount, nNew); organismMass = o(organismMass)
-    flowVX = o(flowVX); flowVY = o(flowVY)
+    // Постоянные по организмам — сдвигом на месте, как частицы (номера организмов тоже только уменьшаются).
+    fun qo(a: FloatArray): FloatArray {
+        for (k in 0 until orgCount) { val j = oNew[k]; if (j >= 0) a[j] = a[k] }
+        java.util.Arrays.fill(a, orgNewCount, orgCount, 0.0f); return a
+    }
+    for (k in 0 until orgCount) { val j = oNew[k]; if (j >= 0) organismSize[j] = organismSize[k] }
+    java.util.Arrays.fill(organismSize, orgNewCount, orgCount, 0)
+    organismMass = qo(organismMass)
+    flowVX = qo(flowVX); flowVY = qo(flowVY)
     if (orgSleepDrift2.size >= orgCount) orgSleepDrift2 = o(orgSleepDrift2)
-    comAccX = FloatArray(nNew); comAccY = FloatArray(nNew)
+    // Накопители центра масс — нули, как у новых массивов прежде.
+    java.util.Arrays.fill(comAccX, 0.0f); java.util.Arrays.fill(comAccY, 0.0f)
     if (orgPrev.isNotEmpty()) { orgPrev = IntArray(nNew); orgSeed = IntArray(nNew) }
     if (orgFlowX.isNotEmpty()) { orgFlowX = FloatArray(nNew); orgFlowY = FloatArray(nNew) }
     organismCount = orgNewCount

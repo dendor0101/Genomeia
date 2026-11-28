@@ -224,11 +224,14 @@ class TempLinksTest {
         b.read(DataInputStream(ByteArrayInputStream(bytes)))
         assertTrue(b.state.body.hasTempLinks)
         repeat(20) { a.step(); b.step() }
-        assertArrayEquals("x из снимка", a.state.px, b.state.px, 0.0f)
+        // По живой длине: массивы мира — с запасом ёмкости (Capacity.kt), у прочитанного из снимка — точно по n.
+        fun live(st: BodyState, v: FloatArray) = v.copyOf(st.n)
+        assertEquals("частиц", a.state.n, b.state.n)
+        assertArrayEquals("x из снимка", live(a.state, a.state.px), live(b.state, b.state.px), 0.0f)
         a.activate(first + 1); b.activate(first + 1)
         repeat(20) { a.step(); b.step() }
-        assertArrayEquals("x после снятия", a.state.px, b.state.px, 0.0f)
-        assertArrayEquals("y после снятия", a.state.py, b.state.py, 0.0f)
+        assertArrayEquals("x после снятия", live(a.state, a.state.px), live(b.state, b.state.px), 0.0f)
+        assertArrayEquals("y после снятия", live(a.state, a.state.py), live(b.state, b.state.py), 0.0f)
         assertEquals(a.state.tornTotal, b.state.tornTotal)
     }
 }

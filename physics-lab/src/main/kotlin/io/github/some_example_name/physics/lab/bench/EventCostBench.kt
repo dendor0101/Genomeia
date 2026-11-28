@@ -147,7 +147,8 @@ fun main(args: Array<String>) {
         callNs[5][r] = time { world.removeBody(ids[kr]) }; afterNs[5][r] = stepInto(afterStage[5])
         ids[kr] = fresh
         callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }
-        if (r >= from && partsOn) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
+        // Части уплотнения есть и у сборок до 28.11 (dbgCompactNs) — их печатают обе стороны пары.
+        if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
         afterNs[6][r] = stepInto(afterStage[6])
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
