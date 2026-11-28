@@ -46,6 +46,31 @@ internal fun CudaDriver.uploadDoubles(a: DoubleArray, count: Int = a.size): Long
     return ptr
 }
 
+/**
+ * Массивы карты, которые переливаются каждый тик (входы тика, липучки): место только растёт и между тиками не
+ * освобождается. Выделить и освободить память карты на каждый массив каждый тик — десятки микросекунд на штуку, а
+ * cuMemFree ещё и ждёт карту (замер 28.11: ~0.8 мс на тик у входов тика). Слот [k] — поле структуры по порядку.
+ */
+internal class ReusedDeviceArrays(private val cu: CudaDriver, slots: Int) {
+    private val ptr = LongArray(slots)
+    private val room = LongArray(slots)
+
+    /** Слот [k] не меньше [bytes] байт: тот же адрес, если места хватает. */
+    private fun ensure(k: Int, bytes: Long): Long {
+        if (ptr[k] == 0L || bytes > room[k]) {
+            cu.free(ptr[k]); ptr[k] = 0L
+            room[k] = maxOf(bytes, 64L, 2 * room[k]); ptr[k] = cu.alloc(room[k])
+        }
+        return ptr[k]
+    }
+
+    fun floats(k: Int, a: FloatArray): Long = ensure(k, 4L * a.size).also { cu.writeFloats(it, a) }
+    fun ints(k: Int, a: IntArray): Long = ensure(k, 4L * a.size).also { cu.writeInts(it, a) }
+    fun bytes(k: Int, a: ByteArray): Long = ensure(k, a.size.toLong()).also { cu.writeBytes(it, a) }
+
+    fun free() { for (k in ptr.indices) { cu.free(ptr[k]); ptr[k] = 0L; room[k] = 0L } }
+}
+
 /** 64-битные ключи (ячейки, пары широкой фазы): [room] — место на карте не меньше [count] (остаток — нули). */
 internal fun CudaDriver.uploadLongs(a: LongArray, count: Int = a.size, room: Int = count): Long {
     val ptr = alloc(8L * maxOf(room, count))

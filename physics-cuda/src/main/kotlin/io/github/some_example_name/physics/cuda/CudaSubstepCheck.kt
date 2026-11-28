@@ -122,8 +122,9 @@ fun main(args: Array<String>) {
     val only = System.getProperty("cuda.only")
     // -Dcuda.only=device — только часть 10: мир с устройством тика на карте рядом с миром Kotlin (CudaDeviceCheck.kt).
     // -Dcuda.only=worlds — только часть 11: много миров (существа отбора) на карте разом (CudaWorldsCheck.kt).
-    if (only == "device" || only == "worlds") {
-        val ok = if (only == "device") deviceScenes(pool) else worldsCheck()
+    // -Dcuda.only=packed — только часть 12: существа упакованы в один мир на карте против одиночных миров Kotlin.
+    if (only == "device" || only == "worlds" || only == "packed") {
+        val ok = when (only) { "device" -> deviceScenes(pool); "worlds" -> worldsCheck(); else -> packedWorldsCheck() }
         println("CUDA_SUBSTEP ИТОГ: " + if (ok) "всё побитово" else "РАСХОЖДЕНИЯ")
         exitProcess(if (ok) 0 else 1)
     }
@@ -224,9 +225,11 @@ fun main(args: Array<String>) {
             st.contactsOn = true
             if (allOk && !chainTicks(world, gpu, h, CHAIN_TICKS, "мир геномов", { t -> breathe(world, breathing, warm + 100 + t) })) allOk = false
             if (allOk) chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
-            // Части 10 и 11 (этапы 3 и 4): мир с устройством тика рядом с миром Kotlin; много миров на карте разом.
+            // Части 10–12 (этапы 3 и 4): мир с устройством тика рядом с миром Kotlin; много миров на карте разом; существа,
+            // упакованные в один мир и в шарды (64 существа — в одном мире и в четырёх).
             if (allOk && !deviceScenes(pool)) allOk = false
             if (allOk && !worldsCheck()) allOk = false
+            if (allOk && !packedWorldsCheck(intArrayOf(64), intArrayOf(1, 4))) allOk = false
             st.contactsOn = false
             // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
             st.contactsOn = false
@@ -758,7 +761,7 @@ private fun chainTimes(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int
  * и [ticks] тиков считает с замером каждого запуска (событиями CUDA, с ожиданием его конца — сумма больше времени графа на
  * цену ожиданий). Печатает ядра по убыванию времени на тик.
  */
-private fun chainProfile(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, scene: String) {
+internal fun chainProfile(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, scene: String) {
     val st = world.world.state
     val chain = CudaTick(gpu, h)
     chain.start(st)

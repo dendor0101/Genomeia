@@ -354,50 +354,74 @@ private fun BodyState.exportOrient(layout: ConstraintBlocks): OrientExport {
 /** Вход тика для карты (см. TickInputExport): звать после входов тика (PhysicsWorld.stepInputs), до подшагов. */
 fun BodyState.exportTickInput(): TickInputExport {
     val slot = constraintBlocks?.triangleSlot ?: error("нет раскладки блоков: мир ещё не собран")
+    // Списки — в два прохода (счёт, затем запись в массивы точной длины). Через ArrayList<Int>/<Float> каждое число
+    // упаковывалось в объект: 4–5 мс на тик у мира, где мышцы двигают каждый тик (упакованные миры, замер 28.11).
     // Плавность мышцы клетки: связи цепочки ребра получают одно значение (lerpEdgeRange), треугольник — если он рабочий.
-    val sl = ArrayList<Int>(); val sf = ArrayList<Float>(); val st = ArrayList<Float>()
+    var count = 0
+    for (k in 0 until lerpEdgeN) { var c = conOfEdge[lerpEdgeIds[k]]; while (c >= 0) { count++; c = conNextForEdge[c] } }
+    val sl = IntArray(count); val sf = FloatArray(count); val st = FloatArray(count)
+    var at = 0
     for (k in 0 until lerpEdgeN) {
         var c = conOfEdge[lerpEdgeIds[k]]
-        while (c >= 0) { sl.add(c); sf.add(lerpEdgeFrom[k]); st.add(lerpEdgeTo[k]); c = conNextForEdge[c] }
+        while (c >= 0) { sl[at] = c; sf[at] = lerpEdgeFrom[k]; st[at] = lerpEdgeTo[k]; at++; c = conNextForEdge[c] }
     }
-    val tw = ArrayList<Int>(); val tf = ArrayList<Float>(); val tt = ArrayList<Float>()
+    count = 0
+    for (k in 0 until lerpTriN) if (slot[lerpTriIds[k]] in 0 until triCount) count++
+    val tw = IntArray(count); val tf = FloatArray(count); val tt = FloatArray(count)
+    at = 0
     for (k in 0 until lerpTriN) {
         val w = slot[lerpTriIds[k]]
         if (w !in 0 until triCount) continue
-        tw.add(w); tf.add(lerpTriFrom[k]); tt.add(lerpTriTo[k])
+        tw[at] = w; tf[at] = lerpTriFrom[k]; tt[at] = lerpTriTo[k]; at++
     }
     // Дорастание: записи ребра — по его цепочке связей подряд; порванное ребро — целиком мимо (applyGrowthLerp).
-    val gl = ArrayList<Int>(); val gf = ArrayList<Float>(); val gt = ArrayList<Float>()
+    count = 0
     var k = 0
     while (k < growLerpN) {
         val e = growLerpEdge[k]
         var c = if (baked.edgeDead[e]) -1 else conOfEdge[e]
         while (k < growLerpN && growLerpEdge[k] == e) {
-            if (c >= 0) { gl.add(c); gf.add(growLerpFrom[k]); gt.add(growLerpTo[k]); c = conNextForEdge[c] }
+            if (c >= 0) { count++; c = conNextForEdge[c] }
             k++
         }
     }
-    val gw = ArrayList<Int>(); val gwf = ArrayList<Float>(); val gwt = ArrayList<Float>()
+    val gl = IntArray(count); val gf = FloatArray(count); val gt = FloatArray(count)
+    at = 0; k = 0
+    while (k < growLerpN) {
+        val e = growLerpEdge[k]
+        var c = if (baked.edgeDead[e]) -1 else conOfEdge[e]
+        while (k < growLerpN && growLerpEdge[k] == e) {
+            if (c >= 0) { gl[at] = c; gf[at] = growLerpFrom[k]; gt[at] = growLerpTo[k]; at++; c = conNextForEdge[c] }
+            k++
+        }
+    }
+    count = 0
+    for (q in 0 until growLerpTriN) {
+        val id = growLerpTri[q]
+        if (slot[id] in 0 until triCount && baked.triAlive[id]) count++
+    }
+    val gw = IntArray(count); val gwf = FloatArray(count); val gwt = FloatArray(count)
+    at = 0
     for (q in 0 until growLerpTriN) {
         val id = growLerpTri[q]
         val w = slot[id]
         if (w !in 0 until triCount || !baked.triAlive[id]) continue
-        gw.add(w); gwf.add(growLerpTriFrom[q]); gwt.add(growLerpTriTo[q])
+        gw[at] = w; gwf[at] = growLerpTriFrom[q]; gwt[at] = growLerpTriTo[q]; at++
     }
     check(muscleScaleOf.size == muscleActivation.size) { "мышц-кластеров ${muscleActivation.size}, а множителей ${muscleScaleOf.size}" }
     val prev = if (muscleActivationPrev.size == muscleActivation.size) muscleActivationPrev.copyOf() else FloatArray(muscleActivation.size)
     val fibers = fibersOn; val soft = softnessOn
     return TickInputExport(
-        scaleLink = sl.toIntArray(), scaleLinkFrom = sf.toFloatArray(), scaleLinkTo = st.toFloatArray(),
+        scaleLink = sl, scaleLinkFrom = sf, scaleLinkTo = st,
         scaleLinkC2 = if (fibers) FloatArray(sl.size) { conFiberC2[sl[it]] } else FloatArray(0),
         scaleLinkSoft = if (soft) FloatArray(sl.size) { conSoftness[sl[it]] } else FloatArray(0),
-        scaleTri = tw.toIntArray(), scaleTriFrom = tf.toFloatArray(), scaleTriTo = tt.toFloatArray(),
+        scaleTri = tw, scaleTriFrom = tf, scaleTriTo = tt,
         scaleTriId = IntArray(tw.size) { triId[tw[it]] },
         scaleTriFiber = if (fibers) ByteArray(tw.size) { if (triFiberById[triId[tw[it]]]) 1 else 0 } else ByteArray(0),
         scaleTriSoft = if (soft) FloatArray(tw.size) { triSoftness[tw[it]] } else FloatArray(0),
-        growLink = gl.toIntArray(), growLinkFrom = gf.toFloatArray(), growLinkTo = gt.toFloatArray(),
+        growLink = gl, growLinkFrom = gf, growLinkTo = gt,
         growLinkTarget = FloatArray(gl.size) { conGrowTarget[gl[it]] },
-        growTri = gw.toIntArray(), growTriFrom = gwf.toFloatArray(), growTriTo = gwt.toFloatArray(),
+        growTri = gw, growTriFrom = gwf, growTriTo = gwt,
         activationPrev = prev, activation = muscleActivation.copyOf(), contraction = muscleContraction,
         fibersOn = fibers, softnessOn = soft,
     )
@@ -406,22 +430,31 @@ fun BodyState.exportTickInput(): TickInputExport {
 private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport {
     // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
     val pc = passChunks()
-    val pairs = ArrayList<IntArray>() // (организм, от, до), в порядке кусков
+    // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
+    // куске, до — последняя + 1. Массивами по организму с меткой куска, без словаря и упаковки чисел (~9 мс на заливку
+    // мира в 36 тыс. частиц, замер 28.11).
+    val seenIn = IntArray(organismCount) { -1 }
+    val slotOf = IntArray(organismCount)
+    var qOrg = IntArray(64); var qFrom = IntArray(64); var qTo = IntArray(64); var qN = 0
     for (k in 0 until pc.count) {
         check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "кусок из нескольких частей (острова): выгрузка — только мира целиком" }
         val p = pc.partStart[k]
-        val seen = LinkedHashMap<Int, IntArray>()
         for (i in pc.partFrom[p] until pc.partTo[p]) {
             val o = organismOf[i]
             check(o in 0 until organismCount) { "бодрствующая частица $i без организма ($o)" }
-            seen.getOrPut(o) { intArrayOf(o, i, i + 1) }[2] = i + 1
+            if (seenIn[o] == k) { qTo[slotOf[o]] = i + 1; continue }
+            if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
+            seenIn[o] = k; slotOf[o] = qN
+            qOrg[qN] = o; qFrom[qN] = i; qTo[qN] = i + 1; qN++
         }
-        pairs.addAll(seen.values)
     }
-    val sorted = pairs.sortedBy { it[0] } // устойчиво: у организма — в порядке кусков
+    // Устойчиво по организму (у организма — в порядке кусков): раскладкой подсчётом.
     val orgPairStart = IntArray(organismCount + 1)
-    for (q in sorted) orgPairStart[q[0] + 1]++
+    for (q in 0 until qN) orgPairStart[qOrg[q] + 1]++
     for (o in 0 until organismCount) orgPairStart[o + 1] += orgPairStart[o]
+    val pairOrg = IntArray(qN); val pairFrom = IntArray(qN); val pairTo = IntArray(qN)
+    val fill = orgPairStart.copyOf()
+    for (q in 0 until qN) { val at = fill[qOrg[q]]++; pairOrg[at] = qOrg[q]; pairFrom[at] = qFrom[q]; pairTo[at] = qTo[q] }
     val hTick = h * SUBSTEPS // как в solveSubsteps: applyNormalDrag(h * SUBSTEPS)
     // Доли запаса — те же выражения, что в applyNormalDrag.
     var kd = FLOW_DECAY * hTick
@@ -442,8 +475,7 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport
         organismMass = organismMass.copyOf(organismCount), flowVX = flowVX.copyOf(organismCount),
         flowVY = flowVY.copyOf(organismCount),
         calmZero = ByteArray(organismCount) { if (calm.isNotEmpty() && calm[it] == 0) 1 else 0 },
-        pairOrg = IntArray(sorted.size) { sorted[it][0] }, pairFrom = IntArray(sorted.size) { sorted[it][1] },
-        pairTo = IntArray(sorted.size) { sorted[it][2] }, orgPairStart = orgPairStart,
+        pairOrg = pairOrg, pairFrom = pairFrom, pairTo = pairTo, orgPairStart = orgPairStart,
         edges = edges, boundA = boundA.copyOf(boundCount), boundB = boundB.copyOf(boundCount),
         invDt = 1.0f / DT, hTick = hTick, kf = kf, kd = kd, flowMass = FLOW_MASS,
         normalDrag = environment.normalDrag, normalDragQ = environment.normalDragQuadratic, tangentDrag = tangentDrag,
@@ -480,22 +512,32 @@ private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks): Veloci
 
 /** Связи набора [b] в порядке обхода вязкости (applyViscosity, viscousLinksOf): по списку набора, без пустых мест. */
 private fun viscOrder(layout: ConstraintBlocks, b: Int): IntArray {
-    val list = layout.links; val from = list.start[b]
-    return (from until from + list.count[b]).map { list.items[it] }.filter { it >= 0 }.toIntArray()
+    val list = layout.links
+    return liveItems(list.items, list.start[b], list.count[b])
+}
+
+/** Номера [items] с [from] по [from] + [count] без пустых мест (< 0), по порядку — без упаковки чисел в объекты. */
+private fun liveItems(items: IntArray, from: Int, count: Int): IntArray {
+    var m = 0
+    for (i in from until from + count) if (items[i] >= 0) m++
+    val out = IntArray(m)
+    var at = 0
+    for (i in from until from + count) { val v = items[i]; if (v >= 0) out[at++] = v }
+    return out
 }
 
 /** Связи набора [b] в порядке решателя (solveBlockLinks): по цветам или по списку, без пустых мест. */
 private fun BodyState.linkOrder(layout: ConstraintBlocks, b: Int): IntArray {
     val list = layout.links; val from = list.start[b]
     if (colorOrderOn) { val ids = coloredLinks(layout, b); return ids.copyOfRange(from, from + list.colorCount[b]) }
-    return (from until from + list.count[b]).map { list.items[it] }.filter { it >= 0 }.toIntArray()
+    return liveItems(list.items, from, list.count[b])
 }
 
 /** Площади набора [b] в порядке решателя (solveBlockAreas). */
 private fun BodyState.areaOrder(layout: ConstraintBlocks, b: Int): IntArray {
     val list = layout.areas; val from = list.start[b]
     if (colorOrderOn) { val ids = coloredAreas(layout, b); return ids.copyOfRange(from, from + list.colorCount[b]) }
-    return (from until from + list.count[b]).map { list.items[it] }.filter { it >= 0 }.toIntArray()
+    return liveItems(list.items, from, list.count[b])
 }
 
 /** Изгибы или створки набора [b] в порядке решателя: по цветам ([colored]) или по связному списку набора. */
@@ -512,15 +554,20 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
         val stamp = IntArray(n) { -1 }
         val parts = IntArray(4)
         val bucketGroup = IntArray(buckets + 1)
-        val starts = ArrayList<Int>()
-        val items = ArrayList<Int>()
+        // Растущие массивы без упаковки чисел и раскладка набора по уровням подсчётом, а не перебор набора на каждый
+        // уровень: у вязкости в порядке списка уровней сотни, и перебор стоил 23.6 мс из 103 мс выгрузки мира в 36 тыс.
+        // частиц (с подсчётом — 2.5 мс; связи и площади 46 → 34 мс; замер 28.11 — выгрузка идёт при каждой заливке).
+        var starts = IntArray(256); var startN = 0
+        var items = IntArray(1024); var itemN = 0
+        var levelOf = IntArray(64)
+        var levelAt = IntArray(16)
         for (b in 0 until buckets) {
-            bucketGroup[b] = starts.size
+            bucketGroup[b] = startN
             val ids = order(b)
-            val levelOf = IntArray(ids.size)
+            if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
             var levels = 0
-            for ((k, id) in ids.withIndex()) {
-                val p = particles(id, parts)
+            for (k in ids.indices) {
+                val p = particles(ids[k], parts)
                 var level = 0
                 for (q in 0 until p) { val v = parts[q]; if (stamp[v] == b) level = maxOf(level, lastLevel[v] + 1) }
                 for (q in 0 until p) { val v = parts[q]; stamp[v] = b; lastLevel[v] = level }
@@ -528,14 +575,20 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
                 if (level + 1 > levels) levels = level + 1
             }
             // Устойчиво по уровню: внутри шага — порядок решателя.
-            for (l in 0 until levels) {
-                starts.add(items.size)
-                for (k in ids.indices) if (levelOf[k] == l) items.add(ids[k])
-            }
+            if (levelAt.size < levels + 1) levelAt = IntArray(maxOf(levels + 1, 2 * levelAt.size))
+            levelAt.fill(0, 0, levels + 1)
+            for (k in ids.indices) levelAt[levelOf[k] + 1]++
+            for (l in 0 until levels) levelAt[l + 1] += levelAt[l]
+            if (starts.size < startN + levels + 1) starts = starts.copyOf(maxOf(startN + levels + 1, 2 * starts.size))
+            for (l in 0 until levels) starts[startN++] = itemN + levelAt[l]
+            if (items.size < itemN + ids.size) items = items.copyOf(maxOf(itemN + ids.size, 2 * items.size))
+            for (k in ids.indices) { val l = levelOf[k]; items[itemN + levelAt[l]] = ids[k]; levelAt[l]++ }
+            itemN += ids.size
         }
-        bucketGroup[buckets] = starts.size
-        starts.add(items.size)
-        return StageSteps(bucketGroup, starts.toIntArray(), items.toIntArray())
+        bucketGroup[buckets] = startN
+        if (starts.size < startN + 1) starts = starts.copyOf(startN + 1)
+        starts[startN++] = itemN
+        return StageSteps(bucketGroup, starts.copyOf(startN), items.copyOf(itemN))
     }
 }
 

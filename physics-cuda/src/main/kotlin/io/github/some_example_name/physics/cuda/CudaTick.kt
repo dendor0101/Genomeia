@@ -49,6 +49,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
             val px = st.exportContactPairs()
+            gpu.limitFixedTo(px.verts)
             gpu.broadphase.upload(px, resident = true)
             gpu.contactUpload(st.exportContacts(chain = true), st.exportContactPrepare(chain = true), gpu.broadphase)
             gpu.chainStart()

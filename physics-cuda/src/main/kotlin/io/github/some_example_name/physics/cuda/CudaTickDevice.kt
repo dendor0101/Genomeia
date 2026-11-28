@@ -82,15 +82,19 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         if (r != DEVICE_TAKES) { refusals[r]++; stale = true; return false }
         val g = open()
         val c = chain!!
+        val tStart = System.nanoTime() // время — только для отчёта (timeReport), на логику не влияет
         // Постоянные мира карты (признаки и числа заливки): их меняют и без смены топологии — мягкий старт касаний при
         // дорастании, первая команда мышцы (множители клеток), среда мира.
         val constants = st.deviceConstantsStamp()
+        var tUp = 0L
         if (stale || st.structureStamp() != structure || st.sleepStamp() != sleepVer || st.deviceVersion != version ||
             st.n != count || constants != constantsStamp) {
+            val t = System.nanoTime()
             c.start(st); uploads++
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
             constantsStamp = constants
             stale = false
+            tUp = System.nanoTime() - t; timeUpload += tUp; uploadsTimed++
         } else {
             g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
             g.writeCalmZero(st.sleep.calmTicks)
@@ -102,7 +106,10 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val input = st.exportTickInput()
         val joints = st.exportJoints()
         val fast = st.velocityFastNow(0)
+        val tGpu = System.nanoTime()
         if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
+        val tAfter = System.nanoTime()
+        timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
         val why = dropReason(g, c)
         if (why != null) {
             // Событие посреди тика (разрыв, раздавливание, гибель, пробой, удар по спящему): подшаги до него — с карты, тик
@@ -112,14 +119,37 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
                 // Kotlin продолжает тик с той же фазы обновления, что у тика целиком (с нечётного разошлись бы биты).
                 val s = g.firstErrStep()
                 val from = s - s % 2
-                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) return true
+                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) { timeMid += System.nanoTime() - tAfter; return true }
             }
             dropped++; lastDrop = why; stale = true; return false
         }
         accept(st, g)
+        val tAccepted = System.nanoTime()
         st.finishDeviceTick(c.sweepBackwards)
+        timeAccept += tAccepted - tAfter; timeTail += System.nanoTime() - tAccepted
         deviceTicks++
         return true
+    }
+
+    // Время по частям (нс, только для отчёта): заливки мира, входы тика, тик карты, приём итога, конец тика у процессора, тики
+    // с событием посреди тика (заливка заново, карта до события, Kotlin дальше). Считается с [resetTimes].
+    private var timeUpload = 0L; private var uploadsTimed = 0L; private var timedTicks = 0L
+    private var timeIn = 0L; private var timeGpu = 0L; private var timeAccept = 0L; private var timeTail = 0L; private var timeMid = 0L
+
+    /** Начать замер времени по частям заново (после разогрева: первая заливка и запись графа — разовая цена). */
+    fun resetTimes() {
+        timeUpload = 0L; uploadsTimed = 0L; timedTicks = 0L
+        timeIn = 0L; timeGpu = 0L; timeAccept = 0L; timeTail = 0L; timeMid = 0L
+    }
+
+    /** Время устройства по частям, мс на тик (в среднем за тики с [resetTimes]); заливки — ещё и мс на одну. */
+    fun timeReport(): String {
+        val ticks = maxOf(1L, timedTicks).toDouble()
+        fun ms(ns: Long) = "%.2f".format(ns / 1e6 / ticks)
+        return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по %.1f мс), входы ${ms(timeIn)}, тик карты ${ms(timeGpu)}, "
+            .format(timeUpload / 1e6 / maxOf(1L, uploadsTimed)) +
+            "приём итога ${ms(timeAccept)}, конец тика ${ms(timeTail)}, события посреди тика ${ms(timeMid)} мс на тик " +
+            "(тиков $timedTicks)"
     }
 
     /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */

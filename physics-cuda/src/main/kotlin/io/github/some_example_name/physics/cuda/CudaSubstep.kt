@@ -179,6 +179,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         freeAll()
         clearJoints()
         e = export
+        fixedPossible = false
+        for (i in 0 until export.n) if (export.invMass[i] <= 0.0f) { fixedPossible = true; break }
         val widest = maxOf(e.links.widest, e.areas.widest, e.bends.widest, e.flaps.widest)
         threads = System.getProperty("cuda.threads")?.toIntOrNull() ?: if (widest > 64) 128 else 32
         // Пределы длины кусками по числу нитей: их общая память в ядре — на MAX_THREADS (block.cuh), не меньше варпа.
@@ -261,7 +263,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     // --- вход тика (кусок 4) ---
 
-    private val tickOwned = ArrayList<Long>()
+    private val tickArrays = ReusedDeviceArrays(cu, TICK_INPUT_ARRAYS)
     private var tickPointers: List<Long> = emptyList()
     private var tickInts = IntArray(0)
     private var tickContraction = 0.0f
@@ -272,12 +274,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * записал (tick_input); плавность идёт по подшагам ([substepLerps]).
      */
     fun tickInput(t: TickInputExport) {
-        for (ptr in tickOwned) cu.free(ptr)
-        tickOwned.clear()
-        val p = ArrayList<Long>()
-        fun f(a: FloatArray) = cu.uploadFloats(a).also { tickOwned.add(it); p.add(it) }
-        fun i(a: IntArray) = cu.uploadInts(a).also { tickOwned.add(it); p.add(it) }
-        fun b(a: ByteArray) = cu.uploadBytes(a).also { tickOwned.add(it); p.add(it) }
+        val p = ArrayList<Long>(TICK_INPUT_ARRAYS)
+        fun f(a: FloatArray) { p.add(tickArrays.floats(p.size, a)) }
+        fun i(a: IntArray) { p.add(tickArrays.ints(p.size, a)) }
+        fun b(a: ByteArray) { p.add(tickArrays.bytes(p.size, a)) }
         // Порядок — как поля TickInput в substep.cu.
         i(t.scaleLink); f(t.scaleLinkFrom); f(t.scaleLinkTo); f(t.scaleLinkC2); f(t.scaleLinkSoft)
         i(t.scaleTri); f(t.scaleTriFrom); f(t.scaleTriTo); i(t.scaleTriId); b(t.scaleTriFiber); f(t.scaleTriSoft)
@@ -823,13 +823,37 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (x.killOn) run(ctStartDeepFlagsKernel, b.verts.size)
         runEach(ctSolveKernel, cap)
         passForces(cap, n, nb, x.bonesOn, 0)
-        one(fxListKernel, 1024)
-        for (sweep in 0 until FIXED_SWEEPS) {
-            runEach(fxSweepClearKernel, maxOf(n, cap))
-            runEach(fxZKernel, cap, 0); runEach(fxZKernel, cap, 1); runEach(fxSolveKernel, cap, sweep)
-            passForces(cap, n, nb, x.bonesOn, 1)
+        if (fixedPossible) {
+            one(fxListKernel, 1024)
+            for (sweep in 0 until FIXED_SWEEPS) {
+                runEach(fxSweepClearKernel, maxOf(n, cap))
+                runEach(fxZKernel, cap, 0); runEach(fxZKernel, cap, 1); runEach(fxSolveKernel, cap, sweep)
+                passForces(cap, n, nb, x.bonesOn, 1)
+            }
         }
         run(ctEventsKernel, n)
+    }
+
+    /**
+     * В залитом мире есть неподвижные частицы (обратная масса ≤ 0): упоры (contactKind → KIND_FIXED) бывают только с ними.
+     * Без них проходы упоров пустые (fx_list находит ноль, ядра проходов выходят сразу, отскок упоров ничего не делает), а в
+     * графе тика это ~55 узлов на подшаг из ~110: тик карты −9% у мира 8 существ (13.3 → 12.1 мс), −4…5% у 64 и 256 (пустой
+     * узел графа стоит около микросекунды; замер 28.11, часть 12). Обратную массу на
+     * карте пишет только заливка (ядра её лишь читают; гибель посреди тика — событие, и подшаги с него карта отбрасывает),
+     * так что признак верен до следующей заливки, а граф после заливки записывается заново. После заливки — по всем
+     * частицам; цепочка уточняет его по вершинам контура ([limitFixedTo]).
+     */
+    private var fixedPossible = true
+
+    /**
+     * Упоры — только если неподвижна какая-то из вершин контура [verts] (BoundaryContacts.verts): касания строятся из пар
+     * широкой фазы, а пары — из этих вершин. Неподвижные частицы вне контура (пустые слоты свободных частиц у мира стенда —
+     * 256 штук с обратной массой 0) упором не станут. Вершины контура между заливками те же (смена контура — заливка).
+     */
+    fun limitFixedTo(verts: IntArray) {
+        var any = false
+        for (v in verts) if (v in 0 until e.n && e.invMass[v] <= 0.0f) { any = true; break }
+        fixedPossible = any
     }
 
     /** Число касаний цепочки на карте (итог сборки) — для разбора; заодно его видят [contactList] и [contactResult]. */
@@ -847,7 +871,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val x = ce ?: return
         if (x.restitution <= 0.0f) return
         one(rsSolveKernel, RS_THREADS)
-        one(fxRestitutionKernel, RS_THREADS)
+        if (fixedPossible) one(fxRestitutionKernel, RS_THREADS)
     }
 
     private val plasticOwned = ArrayList<Long>()
@@ -1062,7 +1086,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     // --- липучки (кусок 6) ---
 
-    private val jointOwned = ArrayList<Long>()
+    private val jointArrays = ReusedDeviceArrays(cu, JOINT_ARRAYS)
     private var jointN = 0
     private var jointSeams = false
     private var jointSlot = IntArray(0)
@@ -1074,12 +1098,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * жива ли — в порядке активных; порог разрыва. Звать после заливки мира ([upload] их сбрасывает).
      */
     fun joints(x: JointsExport) {
-        clearJoints()
         jointN = x.a.size; jointSeams = x.seamsLimit; jointSlot = x.slot
-        val p = ArrayList<Long>()
-        fun i(a: IntArray) = cu.uploadInts(a).also { jointOwned.add(it); p.add(it) }
-        fun f(a: FloatArray) = cu.uploadFloats(a).also { jointOwned.add(it); p.add(it) }
-        fun b(a: ByteArray) = cu.uploadBytes(a).also { jointOwned.add(it); p.add(it) }
+        val p = ArrayList<Long>(JOINT_ARRAYS)
+        fun i(a: IntArray) = jointArrays.ints(p.size, a).also { p.add(it) }
+        fun f(a: FloatArray) = jointArrays.floats(p.size, a).also { p.add(it) }
+        fun b(a: ByteArray) = jointArrays.bytes(p.size, a).also { p.add(it) }
         // Порядок — как поля JointWorld в substep.cu.
         i(x.a); i(x.b); f(x.rest); f(x.compliance); dJointLive = b(x.live)
         dJointTorn = i(IntArray(maxOf(1, jointN))); dJointState = i(IntArray(1))
@@ -1087,7 +1110,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         jointProbed = true
     }
 
-    private fun clearJoints() { for (ptr in jointOwned) cu.free(ptr); jointOwned.clear(); jointN = 0 }
+    /** Липучек нет (их массивы карты остаются под следующие — место только растёт). */
+    private fun clearJoints() { jointN = 0 }
 
     /** Порванные липучки с их заливки ([joints]) — слоты в порядке разрыва (так Kotlin освобождает их, freeJoint). */
     fun jointTorn(): IntArray {
@@ -1356,8 +1380,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     override fun close() {
         freeAll()
-        for (ptr in tickOwned) cu.free(ptr)
-        tickOwned.clear()
+        tickArrays.free()
+        jointArrays.free()
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
         clearJoints()
@@ -1393,6 +1417,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val RIGID_GRID = 4096
         /** Плитка многоблочного скана — SCAN_TILE в tick.cuh. */
         const val SCAN_TILE = 4096
+        /** Массивов во входе тика (указатели TickInput в substep.cu; число сверяет writeTick). */
+        const val TICK_INPUT_ARRAYS = 20
+        /** Массивов у липучек (указатели JointWorld). */
+        const val JOINT_ARRAYS = 7
         // drag_particle — как DRAG_* в substep.cu.
         const val DRAG_TICK_BEGIN = 0
         const val DRAG_RESTORE = 1

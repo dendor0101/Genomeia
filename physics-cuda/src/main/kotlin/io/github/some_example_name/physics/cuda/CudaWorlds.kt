@@ -44,6 +44,9 @@ class CudaWorlds(private val worlds: List<PhysicsWorld>) : AutoCloseable {
     /** Счётчики устройства мира [k]. */
     fun report(k: Int): String = devices[k].report()
 
+    /** Устройство мира [k] (счётчики и время по частям). */
+    fun device(k: Int): CudaTickDevice = devices[k]
+
     /** Тиков на карте у всех миров вместе. */
     val deviceTicks: Long get() = devices.sumOf { it.deviceTicks }
 
