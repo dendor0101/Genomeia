@@ -218,6 +218,9 @@ fun main(args: Array<String>) {
             st.contactsOn = true
             if (allOk && !chainTicks(world, gpu, h, CHAIN_TICKS, "мир геномов", { t -> breathe(world, breathing, warm + 100 + t) })) allOk = false
             if (allOk) chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
+            // Части 10 и 11 (этапы 3 и 4): мир с устройством тика рядом с миром Kotlin; много миров на карте разом.
+            if (allOk && !deviceScenes(pool)) allOk = false
+            if (allOk && !worldsCheck()) allOk = false
             st.contactsOn = false
             // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
             st.contactsOn = false
