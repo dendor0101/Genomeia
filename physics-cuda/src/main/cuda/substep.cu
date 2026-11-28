@@ -160,12 +160,20 @@ struct ContactWorld {
     // the hit bones; the island sums; the state (any impact, clamped cells, hit cells, hit bones)
     const int* verts; float* toi; int* ccdParent; unsigned char* deep; int* hitList; float* boneT; int* boneRep;
     int* boneHit; float* islM; float* islX; float* islY; int* ccdState;
+    // pierce search (piece 5h): the contour edges of each cell ([bndStart, bndEnd) in bndOther, the inner vertex bndOpp),
+    // the movable contour cells, the bounds of the search (kept between substeps), the touch groups and the cells without
+    // contacts; per pair - the number and the place of its pierced edges; the edges found; the list of the pierced edges;
+    // the state (edges found, length of the list)
+    const int* bndStart; const int* bndEnd; const int* bndOther; const int* bndOpp; const int* movers;
+    float* pReach; float* pMove; const int* cellGroup; const unsigned char* noContact;
+    int* pcCount; int* pcStart; int* pcFound; int* pierceA; int* pierceB; int* pierceState;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
     int nearN; int restOn; int orgOn; int rampOn; int vertCount;
+    int pierceOn; int boundsNow; int moverN; int groupOn; int noContactOn; int pierceN0; int pcCap;
     // ---- floats
     float killDepth; float minBoneArm2; float cap; float omegaPair; float compliance; float h; float restitution;
-    float ccdCore; float ccdGate;
+    float ccdCore; float ccdGate; float minMove;
 };
 
 __constant__ ContactWorld C;
@@ -1348,11 +1356,11 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.ccdState;
+    out[1] = (long long)C.pierceState;
     out[2] = C.m;
-    out[3] = C.vertCount;
+    out[3] = C.pcCap;
     out[4] = __float_as_int(C.killDepth);
-    out[5] = __float_as_int(C.ccdGate);
+    out[5] = __float_as_int(C.minMove);
     out[6] = (long long)sizeof(ContactWorld);
 }
 
@@ -1535,6 +1543,165 @@ extern "C" __global__ void ccd_finish() {
     }
     C.ccdState[1] = clamps;
     C.ccdState[3] = bonesHit;
+}
+
+// ---------------------------------------------------------------- contacts: the pierce search (piece 5h)
+//
+// BoundaryContacts.findPierce after CCD: the centre of a cell of another organism that went from outside to inside through
+// a contour edge within the substep (inward: the sign in the frame of the edge, at the start and at the end of the
+// substep) pierced the membrane; the edge goes to the list, and the body owner tears its link (a topology event, not done
+// on the card). The bounds of the cut by distance (pierceBoundsRange: half the longest edge of a movable contour cell plus
+// thrice the largest move around it) are made when the list of pairs is renewed and serve two substeps. Per candidate pair
+// of different organisms, in parallel: the cut (the bound of the neighbour plus the own move), then the edges of the
+// neighbour; the edges found keep the pair order (count, places by prefix sum, write) and go into the list without repeats
+// in one thread - pierces are rare (once in 3840 substeps on the push stand), and the order of the list is the order of
+// the tears.
+
+// pierceBoundsRange, one thread per movable contour cell: its own move and the bound of the search around it.
+extern "C" __global__ void pc_bounds() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= C.moverN) return;
+    const int v = C.movers[a];
+    const float mx = __fsub_rn(W.px[v], W.prevX[v]), my = __fsub_rn(W.py[v], W.prevY[v]);
+    const float own2 = __fadd_rn(__fmul_rn(mx, mx), __fmul_rn(my, my));
+    float maxMove2 = own2, maxLen2 = 0.0f;
+    for (int s = C.bndStart[v]; s < C.bndEnd[v]; s++) {
+        const int o = C.bndOther[s];
+        const float ex = __fsub_rn(W.px[o], W.px[v]), ey = __fsub_rn(W.py[o], W.py[v]);
+        const float len2 = __fadd_rn(__fmul_rn(ex, ex), __fmul_rn(ey, ey));
+        if (len2 > maxLen2) maxLen2 = len2;
+        const float ox = __fsub_rn(W.px[o], W.prevX[o]), oy = __fsub_rn(W.py[o], W.prevY[o]);
+        const float move2 = __fadd_rn(__fmul_rn(ox, ox), __fmul_rn(oy, oy));
+        if (move2 > maxMove2) maxMove2 = move2;
+    }
+    C.pMove[v] = __fsqrt_rn(own2);
+    C.pReach[v] = __fadd_rn(__fmul_rn(0.5f, __fsqrt_rn(maxLen2)), __fmul_rn(3.0f, __fsqrt_rn(maxMove2)));
+}
+
+// staticReach: the bound of an immovable contour cell, half its longest edge (its neighbours do not move either).
+__device__ __forceinline__ float pcStaticReach(int v) {
+    float maxLen2 = 0.0f;
+    for (int s = C.bndStart[v]; s < C.bndEnd[v]; s++) {
+        const int o = C.bndOther[s];
+        const float ex = __fsub_rn(W.px[o], W.px[v]), ey = __fsub_rn(W.py[o], W.py[v]);
+        const float len2 = __fadd_rn(__fmul_rn(ex, ex), __fmul_rn(ey, ey));
+        if (len2 > maxLen2) maxLen2 = len2;
+    }
+    return __fmul_rn(0.5f, __fsqrt_rn(maxLen2));
+}
+
+// inward: cell i went through edge (a, b) from outside to inside within the substep - the outer normal of the edge from
+// its inner vertex [opp], at the start and at the end, and the crossing across the edge, not past its ends.
+__device__ bool pcInward(int i, int a, int b, int opp) {
+    if (opp < 0) return false;
+    const float ex0 = __fsub_rn(W.prevX[b], W.prevX[a]), ey0 = __fsub_rn(W.prevY[b], W.prevY[a]);
+    const float ex1 = __fsub_rn(W.px[b], W.px[a]), ey1 = __fsub_rn(W.py[b], W.py[a]);
+    if (__fadd_rn(__fmul_rn(ex0, ex0), __fmul_rn(ey0, ey0)) < 1e-18f ||
+        __fadd_rn(__fmul_rn(ex1, ex1), __fmul_rn(ey1, ey1)) < 1e-18f) return false;
+    float n0x = -ey0, n0y = ex0;
+    if (__fadd_rn(__fmul_rn(n0x, __fsub_rn(W.prevX[opp], W.prevX[a])), __fmul_rn(n0y, __fsub_rn(W.prevY[opp], W.prevY[a]))) > 0.0f) {
+        n0x = -n0x; n0y = -n0y;
+    }
+    float n1x = -ey1, n1y = ex1;
+    if (__fadd_rn(__fmul_rn(n1x, __fsub_rn(W.px[opp], W.px[a])), __fmul_rn(n1y, __fsub_rn(W.py[opp], W.py[a]))) > 0.0f) {
+        n1x = -n1x; n1y = -n1y;
+    }
+    const float s0 = __fadd_rn(__fmul_rn(n0x, __fsub_rn(W.prevX[i], W.prevX[a])), __fmul_rn(n0y, __fsub_rn(W.prevY[i], W.prevY[a])));
+    const float s1 = __fadd_rn(__fmul_rn(n1x, __fsub_rn(W.px[i], W.px[a])), __fmul_rn(n1y, __fsub_rn(W.py[i], W.py[a])));
+    const float el2 = __fadd_rn(__fmul_rn(ex1, ex1), __fmul_rn(ey1, ey1));
+    const float t = __fdiv_rn(__fadd_rn(__fmul_rn(__fsub_rn(W.px[i], W.px[a]), ex1), __fmul_rn(__fsub_rn(W.py[i], W.py[a]), ey1)), el2);
+    if (s0 <= 0.0f || s1 >= 0.0f) return false;
+    return t > -0.1f && t < 1.1f;
+}
+
+// pierceAround(i, j): the edges of contour cell j that cell i pierced, counted, or written to [out] (two ends each) when
+// it is not null.
+__device__ int pcAround(int i, int j, int* out) {
+    if (C.orgKey[i] == C.orgKey[j]) return 0;
+    if (C.groupOn && C.cellGroup[j] != 0) return 0;
+    int c = 0;
+    for (int s = C.bndStart[j]; s < C.bndEnd[j]; s++) {
+        const int o = C.bndOther[s];
+        if (C.noContactOn && C.noContact[o]) continue;
+        if (o != i && C.orgKey[o] == C.orgKey[j] && pcInward(i, j, o, C.bndOpp[s])) {
+            if (out) { out[2 * c] = j; out[2 * c + 1] = o; }
+            c++;
+        }
+    }
+    return c;
+}
+
+// The length of the path of cell v within the substep.
+__device__ __forceinline__ float pcMove(int v) {
+    const float dx = __fsub_rn(W.px[v], W.prevX[v]), dy = __fsub_rn(W.py[v], W.prevY[v]);
+    return __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
+}
+
+// findPierceRange for candidate pair p: its pierced edges counted, or written to [out] when it is not null.
+__device__ int pcPair(int p, int* out) {
+    const int i = C.nearA[p], j = C.nearB[p];
+    if (C.orgKey[i] == C.orgKey[j]) return 0;
+    if (C.groupOn && (C.cellGroup[i] != 0 || C.cellGroup[j] != 0)) return 0;
+    const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+    const float d2 = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy));
+    const float mi = pcMove(i), mj = pcMove(j);
+    int c = 0;
+    const float ri = __fadd_rn(W.invMass[j] > 0.0f ? C.pReach[j] : pcStaticReach(j), mi);
+    if (mi > C.minMove && d2 <= __fmul_rn(ri, ri)) c += pcAround(i, j, out);
+    const float rj = __fadd_rn(W.invMass[i] > 0.0f ? C.pReach[i] : pcStaticReach(i), mj);
+    if (mj > C.minMove && d2 <= __fmul_rn(rj, rj)) c += pcAround(j, i, out ? out + 2 * c : nullptr);
+    return c;
+}
+
+extern "C" __global__ void pc_count() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= C.nearN) return;
+    C.pcCount[p] = pcPair(p, nullptr);
+}
+
+// Exclusive prefix sum of the counts into pcStart, the edges found into pierceState[0]: one block of 1024 threads.
+extern "C" __global__ void pc_scan() {
+    __shared__ int part[1024];
+    const int n = C.nearN, t = threadIdx.x, T = blockDim.x;
+    const int per = (n + T - 1) / T;
+    const int from = min(t * per, n), to = min(from + per, n);
+    int s = 0;
+    for (int p = from; p < to; p++) s += C.pcCount[p];
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int run = t > 0 ? part[t - 1] : 0;
+    for (int p = from; p < to; p++) { C.pcStart[p] = run; run += C.pcCount[p]; }
+    if (t == T - 1) C.pierceState[0] = part[T - 1];
+}
+
+extern "C" __global__ void pc_write() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= C.nearN || C.pcCount[p] == 0) return;
+    const int at = C.pcStart[p];
+    if (at + C.pcCount[p] > C.pcCap) { atomicOr(W.err, ERR_PIERCE_ROOM); return; }
+    pcPair(p, C.pcFound + 2 * at);
+}
+
+// addPierces / pierce, one thread: the edges found in pair order into the list after the ones already there (pierceN0),
+// an edge met before (either way round) skipped; the length of the list into pierceState[1].
+extern "C" __global__ void pc_list() {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    int n = C.pierceN0;
+    const int found = min(C.pierceState[0], C.pcCap);
+    for (int k = 0; k < found; k++) {
+        const int a = C.pcFound[2 * k], b = C.pcFound[2 * k + 1];
+        bool seen = false;
+        for (int q = 0; q < n && !seen; q++) seen = (C.pierceA[q] == a && C.pierceB[q] == b) || (C.pierceA[q] == b && C.pierceB[q] == a);
+        if (seen) continue;
+        C.pierceA[n] = a; C.pierceB[n] = b; n++;
+    }
+    C.pierceState[1] = n;
 }
 
 // ---------------------------------------------------------------- contacts: the build of the list (piece 5f)

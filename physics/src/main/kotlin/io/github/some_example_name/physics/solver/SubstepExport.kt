@@ -774,8 +774,33 @@ class ContactPrepareExport(
     val orgOn: Boolean,
     /** Плавный старт в силе (BoundaryContacts.contactRamp не null). */
     val rampOn: Boolean,
+    /** Поиск пробоя (кусок 5з) идёт: CT_PIERCE, рёбра контура на каждую клетку, организмы известны. */
+    val pierceOn: Boolean,
+    /** Рёбра контура клетки: [bndStart[i], bndEnd[i]) в bndOther (второй конец) и bndOpp (внутренняя вершина, −1 у голого). */
+    val bndStart: IntArray, val bndEnd: IntArray, val bndOther: IntArray, val bndOpp: IntArray,
+    /** Подвижные вершины контура: их границы отсева пробоя пересчитываются, когда обновляется список пар. */
+    val movers: IntArray,
+    /** Границы отсева пробоя сейчас (pierceReach, pierceMove): в подшаге без пересчёта поиск идёт по ним. */
+    val pierceReach: FloatArray, val pierceMove: FloatArray,
+    /** Границы пересчитываются в этом подшаге (список пар обновляется: !skipCandidatesNow). */
+    val boundsNow: Boolean,
+    /** Группы касаний (террейн) и клетки без касаний; null — нет ни у кого. */
+    val cellGroup: IntArray?, val noContact: ByteArray?,
+    /** Наименьший сдвиг клетки за подшаг, при котором она ищет пробой (1e-3 средней длины связи). */
+    val minMove: Float,
+    /** Пробитые рёбра, уже лежащие в списке (до разбора хозяином тела; обычно их нет). */
+    val pierceA: IntArray, val pierceB: IntArray,
 ) {
     val nearN: Int get() = nearA.size
+}
+
+/** Итог поиска пробоя у Kotlin после подготовки (кусок 5з): список пробитых рёбер и границы отсева. */
+class PierceSnapshot(val pierceA: IntArray, val pierceB: IntArray, val reach: FloatArray, val move: FloatArray)
+
+fun BodyState.pierceSnapshot(): PierceSnapshot {
+    val ct = contacts ?: error("нет касаний")
+    fun take(a: FloatArray) = FloatArray(n) { if (it < a.size) a[it] else 0.0f }
+    return PierceSnapshot(ct.pierceA.copyOf(ct.pierceN), ct.pierceB.copyOf(ct.pierceN), take(ct.pierceReach), take(ct.pierceMove))
 }
 
 /**
@@ -786,8 +811,12 @@ fun BodyState.exportContactPrepare(): ContactPrepareExport {
     val ct = contacts ?: error("нет касаний")
     check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
     check(!ct.optionXpbdWarmStart) { "перенос множителей касаний (CT_WARM=1) на карту не перенесён" }
+    check(ct.nearIsPairs) { "список пар острова (IslandBroadphase) на карту не перенесён" }
     val nn = ct.nearN
     val rp = ct.rest
+    val pierceOn = ct.pierceSearchOn
+    fun take(a: FloatArray) = FloatArray(n) { if (it < a.size) a[it] else 0.0f }
+    val nc = ct.noContact
     // Записи покоя заводятся на клетки при сборке контура: у клетки без них пустой отрезок.
     val start = IntArray(n + 1) { rp.start[minOf(it, rp.start.size - 1)] }
     val state = ct.restState
@@ -798,6 +827,16 @@ fun BodyState.exportContactPrepare(): ContactPrepareExport {
         restSpacing = ByteArray(state.size) { if (state[it].toInt() == BoundaryContacts.REST_SPACING) 1 else 0 },
         restOn = BoundaryContacts.CONTACT_REST_SPACING && !ct.abLegacy && ct.restSpacingN > 0,
         orgOn = ct.organismOf != null, rampOn = ct.contactRamp != null,
+        pierceOn = pierceOn,
+        bndStart = if (pierceOn) ct.bndStart.copyOf() else IntArray(0),
+        bndEnd = if (pierceOn) IntArray(n) { if (it < ct.bndEnd.size) ct.bndEnd[it] else ct.bndStart[it] } else IntArray(0),
+        bndOther = if (pierceOn) ct.bndOther.copyOf() else IntArray(0), bndOpp = if (pierceOn) ct.bndOpp.copyOf() else IntArray(0),
+        movers = ct.movers.copyOf(ct.moverCount), pierceReach = take(ct.pierceReach), pierceMove = take(ct.pierceMove),
+        boundsNow = !ct.skipCandidatesNow,
+        cellGroup = ct.group?.let { g -> IntArray(n) { if (it < g.size) g[it] else 0 } },
+        noContact = nc?.let { a -> ByteArray(n) { if (it < a.size && a[it]) 1 else 0 } },
+        minMove = 1e-3f * ct.meanLink,
+        pierceA = ct.pierceA.copyOf(ct.pierceN), pierceB = ct.pierceB.copyOf(ct.pierceN),
     )
 }
 

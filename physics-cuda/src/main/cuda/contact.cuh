@@ -10,6 +10,7 @@
 #define KIND_OWN_PUSHED 4
 
 #define ERR_BIG_ANGLE 32   // a bone turned by more than pi/4 in one contact pass: StrictMath sin/cos only ported below it
+#define ERR_PIERCE_ROOM 64 // more pierced edges found in a substep than the room for them (pcCap): the list is not made
 
 // ---------------------------------------------------------------- StrictMath.sin / cos (fdlibm)
 //

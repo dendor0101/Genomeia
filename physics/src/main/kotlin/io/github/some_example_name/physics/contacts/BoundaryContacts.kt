@@ -60,7 +60,7 @@ class BoundaryContacts(
     /** Трение касания; клиент меняет его на ходу (WorldEnvironment.contactFriction, PhysicsWorld.setEnvironment). */
     internal var friction: Float,
     /** Средняя длина связи — масштаб, в котором задан потолок поправки. */
-    private val meanLink: Float,
+    internal val meanLink: Float,
     /** Потолок поправки контакта за подшаг, в долях средней связи. */
     private val contactMaxStep: Float,
     /**
@@ -100,7 +100,7 @@ class BoundaryContacts(
     internal val optionCtSweepFlip = config.CT_SWEEP_FLIP
     private val optionCcdAlways = config.CCD_ALWAYS
     internal val optionCcdGate = config.CCD_GATE
-    private val optionPierceTear = config.PIERCE_TEAR
+    internal val optionPierceTear = config.PIERCE_TEAR
     private val optionPierceDepth = config.PIERCE_DEPTH
     private val optionRestFull = config.REST_FULL
     private val optionBpCheck = config.BP_CHECK
@@ -264,10 +264,10 @@ class BoundaryContacts(
         private set
 
     /** Граничные рёбра каждой клетки: bndStart[i]..bndStart[i+1] — номера в bndOther. */
-    private var bndStart = IntArray(0)
-    private var bndOther = IntArray(0)
+    internal var bndStart = IntArray(0)
+    internal var bndOther = IntArray(0)
     /** Внутренняя вершина ребра, параллельно bndOther. -1 у голого ребра. */
-    private var bndOpp = IntArray(0)
+    internal var bndOpp = IntArray(0)
 
     /** Хозяин тела разобрал пробои — список можно чистить. */
     fun clearPierce() { pierceN = 0 }
@@ -410,8 +410,8 @@ class BoundaryContacts(
      * работы впустую. Длина ребра — настоящая, чтобы не терять редкие случаи на длинных рёбрах.
      * Цена: проход по вершинам контура за подшаг и 16 байт на частицу мира.
      */
-    private var pierceReach = FloatArray(0)
-    private var pierceMove = FloatArray(0)
+    internal var pierceReach = FloatArray(0)
+    internal var pierceMove = FloatArray(0)
 
     internal val moverVertexCount: Int get() = moverCount
     internal val boundsStale: Boolean get() = skipCandidatesNow
@@ -694,7 +694,7 @@ class BoundaryContacts(
     internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
     private var adjEnd = IntArray(n) { adjStart[it + 1] }
-    private var bndEnd = IntArray(n)
+    internal var bndEnd = IntArray(n)
     private var maxRadius = 0.0f
     /** Наибольший радиус касания нынешнего контура — запас разбиения на острова (TickScope.kt). */
     internal val maxContactRadiusNow: Float get() = maxRadius
@@ -1396,8 +1396,12 @@ class BoundaryContacts(
      * строится заново при полной перестройке, а засыпание, пробуждение и гибель её и
      * вызывают (invalidateBroadphase, invalidateStatic).
      */
-    private var movers = IntArray(0)
-    private var moverCount = 0
+    internal var movers = IntArray(0)
+    internal var moverCount = 0
+    /** Ближние — это весь список пар (у мира всегда; у острова свой список, IslandBroadphase). Нужно выгрузке для карты. */
+    internal val nearIsPairs: Boolean get() = nearA === pairA && nearN == pairN
+    /** Поиск пробоя идёт (условия prepare и findPierce: CT_PIERCE, рёбра контура на каждую клетку, организмы). */
+    internal val pierceSearchOn: Boolean get() = optionPierceTear && bndStart.size == n + 1 && organismOf != null
 
     /** Вершины, которые перекладываются в этом подшаге, и пометка «перекладывается». */
     internal var moved = IntArray(0); private set

@@ -16,6 +16,7 @@ import io.github.some_example_name.physics.contactSolveSnapshot
 import io.github.some_example_name.physics.contactStats
 import io.github.some_example_name.physics.ContactPrepareExport
 import io.github.some_example_name.physics.ccdResult
+import io.github.some_example_name.physics.pierceSnapshot
 import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
 import io.github.some_example_name.physics.dragSnapshot
@@ -849,10 +850,12 @@ private class PrepareCheck {
     val cut: Int get() = cutTouching + cutExcluded
     /** CCD: подшагов с ударом, обрезанных клеток, задетых клеток и костей, меток «глубоко с начала подшага». */
     var ccdSteps = 0; var clamped = 0L; var hitCells = 0L; var hitBones = 0; var deepMarks = 0L
+    /** Пробой: подшагов с поиском, из них с пересчётом границ отсева, с пробитыми рёбрами; пробитых рёбер; найдено с повторами. */
+    var pierceSteps = 0; var boundsSteps = 0; var piercedSteps = 0; var pierced = 0; var pierceFound = 0
     private var pending: ContactPrepareExport? = null
     private var ccdState = IntArray(3)
 
-    /** Ловушка beforeCcd: мир и подготовка Kotlin до CCD — на карту, CCD на карте. Без ближних пар — ничего. */
+    /** Ловушка beforeCcd: мир и подготовка Kotlin до CCD — на карту, CCD и поиск пробоя на карте. Без ближних пар — ничего. */
     fun beforeCcd(state: BodyState, gpu: CudaSubstep, h: Float) {
         pending = null
         val bx = state.exportContactPrepare()
@@ -860,7 +863,21 @@ private class PrepareCheck {
         gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
         gpu.contactUpload(state.exportContacts(), bx)
         ccdState = gpu.contactCcd()
+        gpu.contactPierce()
         pending = bx
+    }
+
+    /** Список пробитых рёбер (длина и порядок) и границы отсева пробоя на карте против Kotlin после подготовки. */
+    private fun samePierce(state: BodyState, gpu: CudaSubstep, bx: ContactPrepareExport, name: String): Boolean {
+        val k = state.pierceSnapshot()
+        val (ga, gb) = gpu.pierceList()
+        if (!ga.contentEquals(k.pierceA) || !gb.contentEquals(k.pierceB)) {
+            println("CUDA_SUBSTEP $name: пробитые рёбра на карте ${ga.indices.map { ga[it] to gb[it] }}, у Kotlin " +
+                "${k.pierceA.indices.map { k.pierceA[it] to k.pierceB[it] }}"); return false
+        }
+        if (!bx.pierceOn) return true
+        val (gr, gm) = gpu.pierceBounds()
+        return sameFloats(name, "границы отсева пробоя (граница, сдвиг)", state.n, { i -> gr[i] to gm[i] }, { i -> k.reach[i] to k.move[i] })
     }
 
     /**
@@ -880,6 +897,14 @@ private class PrepareCheck {
         if (ccdState[0] != clamps) { println("CUDA_SUBSTEP $name: обрезок CCD на карте ${ccdState[0]}, у Kotlin $clamps"); return null }
         if (clamps > 0) ccdSteps++
         clamped += clamps; hitCells += ccdState[1]; hitBones += ccdState[2]; deepMarks += deep.size
+        if (!noErrors(gpu, "$name, пробой", state, deadLinks(state)) || !samePierce(state, gpu, bx, "$name, пробой")) return null
+        if (bx.pierceOn) {
+            pierceSteps++
+            if (bx.boundsNow) boundsSteps++
+            val count = state.pierceSnapshot().pierceA.size
+            if (count > 0) { piercedSteps++; pierced += count }
+            pierceFound += gpu.pierceFound
+        }
         val x = state.exportContacts()
         val m = gpu.contactBuild()
         if (!noErrors(gpu, name, state, deadLinks(state)) || !sameBuild(gpu.contactList(), x, name)) return null
@@ -898,6 +923,9 @@ private class PrepareCheck {
         println("CUDA_SUBSTEP CCD ($scene): подшагов $builds, из них с обрезкой $ccdSteps — обрезано клеток $clamped (задетых " +
             "$hitCells, костей целиком $hitBones), глубоких с начала подшага $deepMarks — побитово: положения всех частиц, " +
             "глубокие с начала подшага, число обрезок")
+        println("CUDA_SUBSTEP пробой ($scene): подшагов с поиском $pierceSteps, из них с пересчётом границ $boundsSteps, с " +
+            "пробитыми рёбрами $piercedSteps — пробитых рёбер $pierced (найдено по парам с повторами $pierceFound) — побитово: " +
+            "список пробитых рёбер (длина, порядок), границы отсева")
         println("CUDA_SUBSTEP сборка касаний ($scene): подшагов $builds, ближних пар $nearPairs, касаний $built (обычных " +
             "${kinds[0]}, своего организма ${kinds[3]}, упоров ${kinds[1]}); упор урезан у $cut пар ближе суммы радиусов " +
             "(касаются $cutTouching, исключены $cutExcluded), расстояние покоя бывших соседей в силе в $restSteps подшагах, " +

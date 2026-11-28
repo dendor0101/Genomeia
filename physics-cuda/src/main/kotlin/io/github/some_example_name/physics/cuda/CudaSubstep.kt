@@ -20,8 +20,8 @@ import java.nio.ByteOrder
  * - [tickBegin], [normalDrag] — сопротивление среды раз в тик (кусок 2б): положения начала тика и последний подшаг;
  * - [momentumBegin], [momentumCancel] — учёт импульса за тик (кусок 3): начало тика и конец последнего подшага;
  *   [momentumNote] — касания подшага в нём (кусок 5д): слияние групп и удержание;
- * - [contactUpload], [contactCcd], [contactBuild], [contactSolve] — касания подшага: заливка, CCD (кусок 5ж), сборка
- *   списка (5е), позиционный проход.
+ * - [contactUpload], [contactCcd], [contactPierce], [contactBuild], [contactSolve] — касания подшага: заливка, CCD (кусок
+ *   5ж), поиск пробоя (5з), сборка списка (5е), позиционный проход.
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
@@ -62,6 +62,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val ccdPairsKernel = cu.function(module, "ccd_pairs")
     private val ccdListKernel = cu.function(module, "ccd_list")
     private val ccdFinishKernel = cu.function(module, "ccd_finish")
+    private val pcBoundsKernel = cu.function(module, "pc_bounds")
+    private val pcCountKernel = cu.function(module, "pc_count")
+    private val pcScanKernel = cu.function(module, "pc_scan")
+    private val pcWriteKernel = cu.function(module, "pc_write")
+    private val pcListKernel = cu.function(module, "pc_list")
     private val cbFlagsKernel = cu.function(module, "cb_flags")
     private val cbScanKernel = cu.function(module, "cb_scan")
     private val cbWriteKernel = cu.function(module, "cb_write")
@@ -339,12 +344,72 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(verts); f(FloatArray(n)); i(IntArray(n)); dCcdDeep = b(ByteArray(n)); i(IntArray(maxOf(1, verts.size)))
         f(FloatArray(nb)); i(IntArray(nb)); i(IntArray(nb)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n))
         dCcdState = i(IntArray(4))
+        // поиск пробоя (кусок 5з): рёбра контура, подвижные вершины, границы отсева, группы касаний и клетки без касаний;
+        // по паре — число и место её рёбер; найденные рёбра (места на max(64, пар) — их бывают единицы); список пробитых
+        // рёбер (уже лежащие в нём и место под найденные); состояние
+        val pcCap = if (build != null) maxOf(64, near) else 0
+        val pierce0 = build?.pierceA ?: IntArray(0)
+        i(build?.bndStart ?: IntArray(0)); i(build?.bndEnd ?: IntArray(0)); i(build?.bndOther ?: IntArray(0))
+        i(build?.bndOpp ?: IntArray(0)); i(build?.movers ?: IntArray(0))
+        dPReach = f(build?.pierceReach ?: FloatArray(0)); dPMove = f(build?.pierceMove ?: FloatArray(0))
+        i(build?.cellGroup ?: IntArray(0)); b(build?.noContact ?: ByteArray(0))
+        i(IntArray(near)); i(IntArray(near)); i(IntArray(2 * pcCap))
+        dPierceA = i(pierce0.copyOf(pierce0.size + pcCap)); dPierceB = i((build?.pierceB ?: IntArray(0)).copyOf(pierce0.size + pcCap))
+        dPierceState = i(IntArray(2))
         ctPointers = p
         ctInts = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb,
-            near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i(), verts.size)
+            near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i(), verts.size,
+            (build?.pierceOn ?: false).i(), (build?.boundsNow ?: false).i(), build?.movers?.size ?: 0,
+            (build?.cellGroup != null).i(), (build?.noContact != null).i(), pierce0.size, pcCap)
         ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution,
-            build?.ccdCore ?: 0.0f, build?.ccdGate ?: 0.0f)
+            build?.ccdCore ?: 0.0f, build?.ccdGate ?: 0.0f, build?.minMove ?: 0.0f)
         writeContactWorld()
+    }
+
+    private var dPReach = 0L; private var dPMove = 0L; private var dPierceA = 0L; private var dPierceB = 0L
+    private var dPierceState = 0L
+
+    /**
+     * Поиск пробоя на карте (findPierce, кусок 5з; после [contactCcd] — по положениям после обрезки): границы отсева, когда
+     * обновляется список пар, пробитые рёбра по парам в порядке пар, список без повторов. Возвращает длину списка
+     * пробитых рёбер (читается с карты).
+     */
+    fun contactPierce(): Int {
+        val b = cb ?: error("касания залиты без подготовки")
+        if (!b.pierceOn) return b.pierceA.size
+        fun run(kernel: Long, count: Int) = MemoryStack.stackPush().use { stack ->
+            cu.launch(kernel, (count + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 0).done())
+        }
+        if (b.boundsNow && b.movers.isNotEmpty()) run(pcBoundsKernel, b.movers.size)
+        if (b.nearN > 0) {
+            run(pcCountKernel, b.nearN)
+            MemoryStack.stackPush().use { stack -> cu.launch(pcScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+            run(pcWriteKernel, b.nearN)
+        }
+        MemoryStack.stackPush().use { stack -> cu.launch(pcListKernel, 1, 1, 0, KernelArgs(stack, 0).done()) }
+        val s = IntArray(2); cu.readInts(dPierceState, s)
+        pierceFound = s[0]; pierceCount = s[1]
+        return s[1]
+    }
+
+    private var pierceCount = 0
+
+    /** Пробитых рёбер, найденных последним [contactPierce] по парам, с повторами (до отсева повторов в список). */
+    var pierceFound = 0; private set
+
+    /** Список пробитых рёбер на карте после [contactPierce]: концы рёбер в порядке списка. */
+    fun pierceList(): Pair<IntArray, IntArray> {
+        val a = IntArray(pierceCount); val bb = IntArray(pierceCount)
+        if (pierceCount > 0) { cu.readInts(dPierceA, a, pierceCount); cu.readInts(dPierceB, bb, pierceCount) }
+        return a to bb
+    }
+
+    /** Границы отсева пробоя на карте (по частице): граница поиска и сдвиг за подшаг. */
+    fun pierceBounds(): Pair<FloatArray, FloatArray> {
+        val n = e.n
+        val r = FloatArray(n); val m = FloatArray(n)
+        if ((cb?.pierceReach?.size ?: 0) == n && n > 0) { cu.readFloats(dPReach, r, n); cu.readFloats(dPMove, m, n) }
+        return r to m
     }
 
     private var dCcdDeep = 0L; private var dCcdState = 0L
@@ -801,7 +866,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     /**
      * Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии,
-     * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — кусок сумм снятия импульса длиннее PASS_CHUNK.
+     * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — кусок сумм снятия импульса длиннее PASS_CHUNK; касания (contact.cuh):
+     * 32 — поворот кости за проход больше π/4, 64 — пробитых рёбер за подшаг больше места под них.
      */
     fun errors(): Int { val a = IntArray(1); cu.readInts(dErr, a); return a[0] }
     fun capHits(): Int { val a = IntArray(1); cu.readInts(dCapHits, a); return a[0] }
