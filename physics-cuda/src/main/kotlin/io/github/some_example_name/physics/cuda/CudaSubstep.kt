@@ -68,6 +68,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val fxZKernel = cu.function(module, "fx_z")
     private val fxSolveKernel = cu.function(module, "fx_solve")
     private val fxRestitutionKernel = cu.function(module, "fx_restitution")
+    private val scanTilesKernel = cu.function(module, "scan_tiles")
+    private val scanPartialsKernel = cu.function(module, "scan_partials")
+    private val scanApplyKernel = cu.function(module, "scan_apply")
     private val jointSolveKernel = cu.function(module, "joint_solve")
     private val jointNoteKernel = cu.function(module, "joint_note")
     private val jointProbeKernel = cu.function(module, "joint_probe")
@@ -265,12 +268,15 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * списки пустеют, как у Kotlin (активации остаются: Kotlin пересчитывает их каждый подшаг из тех же чисел).
      */
     fun substepLerps(step: Int) {
-        val n = maxOf(tickInts[0], tickInts[1], tickInts[2], tickInts[3], tickInts[4])
+        // В графе тика ([lerpsFixed]) запуск один на все тики, а входы тика разные: на наибольший размер списков (ядро само
+        // сверяет границы каждого), и вход тика внутри тика не переписывается (его и так заливает каждый тик).
+        val n = if (lerpsFixed) maxOf(e.muscleScaleOf.size, e.conRest.size, e.triRest2.size)
+                else maxOf(tickInts[0], tickInts[1], tickInts[2], tickInts[3], tickInts[4])
         if (n > 0) MemoryStack.stackPush().use { stack ->
             cu.launch(lerpsKernel, (n + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
                 KernelArgs(stack, 2).int(step).int(SUBSTEPS).done())
         }
-        if (step == SUBSTEPS - 1 && (tickInts[0] or tickInts[1] or tickInts[2] or tickInts[3]) != 0) {
+        if (!lerpsFixed && step == SUBSTEPS - 1 && (tickInts[0] or tickInts[1] or tickInts[2] or tickInts[3]) != 0) {
             for (k in 0..3) tickInts[k] = 0
             writeTick()
         }
@@ -332,8 +338,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val n = e.n; val nb = x.boneM.size
         ctM = m; ctNb = nb
         ctBackwards = if (x.sweepFlip) !x.backwards else x.backwards
+        // Таблица «кость — сосед»: ключей не больше касаний с клеткой кости. В цепочке место касаний огромно (16 пар на вершину
+        // контура), а таблицу чистят каждый подшаг — по клеткам костей (8 соседей на клетку с запасом); полна — флаг 1024.
+        val boneMembers = if (e.memberStart.isEmpty()) 0 else e.memberStart.last()
+        val btKeys = if (chain != null) minOf(cap, 8 * boneMembers + 64) else cap
         var table = 64
-        while (table < 4 * maxOf(1, cap)) table *= 2
+        while (table < 4 * maxOf(1, btKeys)) table *= 2
         ctTable = table
         val p = ArrayList<Long>()
         fun f(a: FloatArray) = cu.uploadFloats(a).also { contactOwned.add(it); p.add(it) }
@@ -398,6 +408,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (build != null) p.add(dCbCount) else i(intArrayOf(m))
         if (chain != null) p.add(chain.pairCountPtr) else i(intArrayOf(near))
         dCtDir = i(intArrayOf(ctBackwards.i()))
+        i(IntArray(maxOf(n, cap) / SCAN_TILE + 2)) // суммы плиток многоблочных сканов
         ctPointers = p
         ctInts = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb,
             near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i(), verts.size,
@@ -563,11 +574,49 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     }
 
     /** Запуск по частице или касанию с одним числом-аргументом ядра. */
-    private fun runWith(kernel: Long, count: Int, arg: Int) {
+    private fun runWith(kernel: Long, count: Int, arg: Int, threads: Int = PARTICLE_THREADS) {
         if (count <= 0) return
         MemoryStack.stackPush().use { stack ->
-            cu.launch(kernel, (count + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 1).int(arg).done())
+            cu.launch(kernel, (count + threads - 1) / threads, threads, 0, KernelArgs(stack, 1).int(arg).done())
         }
+    }
+
+    /**
+     * Запуск ядра с обходом шагом сетки (GRID_EACH в substep.cu): сетка — по месту [room], но не больше [GRID_CAP] блоков;
+     * нить идёт по своим элементам до числа на карте. [arg] — единственный аргумент ядра или null.
+     */
+    private fun runEach(kernel: Long, room: Int, arg: Int? = null) {
+        if (room <= 0) return
+        val blocks = minOf((room + PARTICLE_THREADS - 1) / PARTICLE_THREADS, GRID_CAP)
+        MemoryStack.stackPush().use { stack ->
+            val args = if (arg == null) KernelArgs(stack, 0) else KernelArgs(stack, 1).int(arg)
+            cu.launch(kernel, blocks, PARTICLE_THREADS, 0, args.done())
+        }
+    }
+
+    /**
+     * Списки частиц прохода, суммы с потолком, урезание множителей, приложение, кости целиком (вторая половина
+     * solveContacts / прохода упоров): касаний — на [cap], [fixedPass] 1 — проход упоров (без упоров ядра сразу выходят).
+     */
+    /**
+     * Многоблочный скан (tick.cuh): [which] 0 — списки частиц (по [room] = частицам), 1 — касания сборки, 2 — рёбра пробоя
+     * (по месту пар); [fixedPass] — проход упоров (без упоров сразу выходит).
+     */
+    private fun scanMulti(which: Int, fixedPass: Int, room: Int) {
+        val tiles = maxOf(1, (room + SCAN_TILE - 1) / SCAN_TILE)
+        MemoryStack.stackPush().use { stack -> cu.launch(scanTilesKernel, tiles, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
+        MemoryStack.stackPush().use { stack -> cu.launch(scanPartialsKernel, 1, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
+        MemoryStack.stackPush().use { stack -> cu.launch(scanApplyKernel, tiles, 1024, 0, KernelArgs(stack, 2).int(which).int(fixedPass).done()) }
+    }
+
+    private fun passForces(cap: Int, n: Int, nb: Int, bonesOn: Boolean, fixedPass: Int) {
+        runEach(ctCountKernel, cap, fixedPass)
+        scanMulti(0, fixedPass, n)
+        runEach(ctFillKernel, cap, fixedPass)
+        runEach(ctAccumulateKernel, n, fixedPass)
+        runEach(ctCapKernel, cap, fixedPass)
+        runEach(ctApplyKernel, n, fixedPass)
+        if (bonesOn) runWith(ctRigidKernel, nb, fixedPass, ORG_THREADS)
     }
 
     /**
@@ -585,13 +634,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (x.killOn) run(ctStartDeepKernel, x.startDeep.size)
         if (m == 0) return
         run(ctSolveKernel, m)
-        run(ctCountKernel, m)
-        MemoryStack.stackPush().use { stack -> cu.launch(ctScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
-        run(ctFillKernel, m)
-        runWith(ctAccumulateKernel, n, 0)
-        run(ctCapKernel, m)
-        run(ctApplyKernel, n)
-        if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        passForces(m, n, nb, x.bonesOn, 0)
         fixedSweeps(x, n, m, nb)
     }
 
@@ -611,13 +654,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             run(fxSweepClearKernel, maxOf(n, m))
             runWith(fxZKernel, stops, 0); runWith(fxZKernel, stops, 1)
             runWith(fxSolveKernel, stops, sweep)
-            run(ctCountKernel, m)
-            MemoryStack.stackPush().use { stack -> cu.launch(ctScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
-            run(ctFillKernel, m)
-            runWith(ctAccumulateKernel, n, 1)
-            run(ctCapKernel, m)
-            run(ctApplyKernel, n)
-            if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+            passForces(m, n, nb, x.bonesOn, 1)
         }
     }
 
@@ -694,15 +731,15 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (ce == null) return
         val cap = ctCap; val nb = ctNb
         run(ccdResetKernel, maxOf(b.verts.size, nb))
-        run(ccdPairsKernel, cap)
+        runEach(ccdPairsKernel, cap)
         one(ccdListKernel, 1024)
         one(ccdFinishKernel, 1)
         if (b.pierceOn) {
             if (update) run(pcBoundsMoversKernel, b.verts.size)
-            run(pcCountKernel, cap); one(pcScanKernel, 1024); run(pcWriteKernel, cap); one(pcListKernel, 1)
+            runEach(pcCountKernel, cap); scanMulti(2, 0, cap); runEach(pcWriteKernel, cap); one(pcListKernel, 1)
         }
-        run(cbFlagsKernel, cap); one(cbScanKernel, 1024); run(cbWriteKernel, cap)
-        if (e.cancelSpinOn) run(momNoteKernel, cap)
+        runEach(cbFlagsKernel, cap); scanMulti(1, 0, cap); runEach(cbWriteKernel, cap)
+        if (e.cancelSpinOn) runEach(momNoteKernel, cap)
     }
 
     /** Часть стадии касаний цепочки: направление обхода, массы костей, решение, упоры, события. */
@@ -713,20 +750,15 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (x.sweepFlip) chainBackwards = !chainBackwards
         MemoryStack.stackPush().use { stack -> cu.launch(ctSetDirKernel, 1, 1, 0, KernelArgs(stack, 1).int(chainBackwards.i()).done()) }
         run(ctClearKernel, n)
-        if (x.bonesOn && nb > 0) { run(ctBonesKernel, nb, ORG_THREADS); run(ctBtClearKernel, ctTable); run(ctBtCountKernel, cap) }
+        if (x.bonesOn && nb > 0) { run(ctBonesKernel, nb, ORG_THREADS); run(ctBtClearKernel, ctTable); runEach(ctBtCountKernel, cap) }
         if (x.killOn) run(ctStartDeepFlagsKernel, b.verts.size)
-        run(ctSolveKernel, cap)
-        run(ctCountKernel, cap); one(ctScanKernel, 1024); run(ctFillKernel, cap)
-        runWith(ctAccumulateKernel, n, 0)
-        run(ctCapKernel, cap); run(ctApplyKernel, n)
-        if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        runEach(ctSolveKernel, cap)
+        passForces(cap, n, nb, x.bonesOn, 0)
         one(fxListKernel, 1024)
         for (sweep in 0 until FIXED_SWEEPS) {
-            run(fxSweepClearKernel, maxOf(n, cap))
-            runWith(fxZKernel, cap, 0); runWith(fxZKernel, cap, 1); runWith(fxSolveKernel, cap, sweep)
-            run(ctCountKernel, cap); one(ctScanKernel, 1024); run(ctFillKernel, cap)
-            runWith(ctAccumulateKernel, n, 1); run(ctCapKernel, cap); run(ctApplyKernel, n)
-            if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+            runEach(fxSweepClearKernel, maxOf(n, cap))
+            runEach(fxZKernel, cap, 0); runEach(fxZKernel, cap, 1); runEach(fxSolveKernel, cap, sweep)
+            passForces(cap, n, nb, x.bonesOn, 1)
         }
         run(ctEventsKernel, n)
     }
@@ -737,7 +769,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Частицы касаний для быстрого прохода скоростей в цепочке (markVelocityTouched): на место касаний. */
     fun chainMarkTouched() {
         if (ce == null) return
-        run(rsTouchedKernel, ctCap)
+        runEach(rsTouchedKernel, ctCap)
         if (ctNb > 0) run(rsTouchedBonesKernel, ctNb, ORG_THREADS)
     }
 
@@ -1176,6 +1208,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     }
 
     /** [reps] запусков [run] подряд; время карты на запуск, мс (события CUDA). */
+    /** Плавность для графа тика: см. [substepLerps]. */
+    var lerpsFixed = false
+
+    /** Драйвер — цепочке тика (потоки и графы, CudaTick). */
+    internal val driver: CudaDriver get() = cu
+
     /** Метка времени карты (событие CUDA в очереди) — для замера частей тика ([elapsed], затем [dropStamp]). */
     fun stamp(): Long { val ev = cu.event(); cu.record(ev); return ev }
     fun elapsed(a: Long, b: Long): Float { cu.waitEvent(b); return cu.elapsedMs(a, b) }
@@ -1222,6 +1260,13 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val RS_THREADS = 256
         /** Проходов упоров в неподвижное — как FIXED_SWEEPS в substep.cu (сверка с законом — в init). */
         const val FIXED_SWEEPS = 4
+        /**
+         * Наибольшая сетка ядер с обходом шагом сетки (runEach): 1024 блока по 256 нитей — 262 тыс. нитей, больше чем
+         * касаний и пар даже на миллионе частиц бывает за подшаг; больше — нить берёт несколько элементов.
+         */
+        const val GRID_CAP = 1024
+        /** Плитка многоблочного скана — SCAN_TILE в tick.cuh. */
+        const val SCAN_TILE = 4096
         // drag_particle — как DRAG_* в substep.cu.
         const val DRAG_TICK_BEGIN = 0
         const val DRAG_RESTORE = 1

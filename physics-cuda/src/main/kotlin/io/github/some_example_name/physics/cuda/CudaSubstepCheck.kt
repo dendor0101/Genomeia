@@ -618,7 +618,7 @@ private fun chainTicks(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int
         world.stepInputs()
         val fastAllowed = st.velocityFastNow(0)
         if (phased) chain.beginTick(st.exportTickInput(), st.exportJoints())
-        else chain.tick(st.exportTickInput(), st.exportJoints(), fastAllowed)
+        else chain.tickGraph(st.exportTickInput(), st.exportJoints(), fastAllowed)
         if (phased) st.dbgContactHook = chainProbe(chain, gpu, "$name, подшаг", fastAllowed)
         val stamp = st.structureStamp()
         val rest0 = st.conRest.copyOf(st.conCount)
@@ -654,8 +654,9 @@ private fun chainTicks(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int
         if (st.contactStats()[0] > 0) contactTicks++
         for (c in 0 until st.conCount) if (st.conRest[c] != rest0[c]) { plasticMoved++; break }
     }
+    chain.close()
     if (same == 0) { println("CUDA_SUBSTEP тики на карте ($scene): ни одного тика без событий — не проверено"); return false }
-    println("CUDA_SUBSTEP тики на карте ($scene): $same из $ticks тиков подряд целиком цепочкой (с касаниями в конце тика " +
+    println("CUDA_SUBSTEP тики на карте ($scene${if (phased) ", по частям" else ", графом"}): $same из $ticks тиков целиком цепочкой (с касаниями в конце тика " +
         "$contactTicks, с течением пластичности $plasticMoved; заливок заново после событий Kotlin $reuploads) — побитово: x, y, " +
         "prevX, prevY, vx, vy, длины и площади покоя, выдержки пластичности, хэш физики как в StateHash")
     return true
@@ -729,9 +730,11 @@ private fun chainTimes(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int
     val parts = DoubleArray(7)
     repeat(ticks) { chain.tickProfiled(input, joints, fast, parts) }
     val whole = gpu.timed(ticks) { chain.tick(input, joints, fast) }
+    val graph = chain.timedGraph(ticks, input, joints, fast)
     val names = arrayOf("начало", "обход блоков", "пары", "подготовка касаний", "решение касаний", "скорости", "конец")
-    println("CUDA_SUBSTEP время тика цепочки ($scene, частиц ${st.n}): %.2f мс на тик (флаги %d, нехватка места %s); по частям: "
-        .format(whole, gpu.errors(), chain.overflow()) + names.indices.joinToString("; ") { "%s %.2f".format(names[it], parts[it] / ticks) })
+    println("CUDA_SUBSTEP время тика цепочки ($scene, частиц ${st.n}): графом %.2f мс на тик, запусками по одному %.2f мс (флаги %d, нехватка места %s); по частям (запусками): "
+        .format(graph, whole, gpu.errors(), chain.overflow()) + names.indices.joinToString("; ") { "%s %.2f".format(names[it], parts[it] / ticks) })
+    chain.close()
 }
 
 /** Тиков части 9 на сцену. */

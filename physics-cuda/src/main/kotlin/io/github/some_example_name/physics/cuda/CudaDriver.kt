@@ -101,6 +101,15 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuEventElapsedTime = fn("cuEventElapsedTime", T_PTR, T_PTR, T_PTR)
     private val cuEventDestroy = fn("cuEventDestroy_v2", T_PTR)
     private val cuGetErrorName = fn("cuGetErrorName", T_S32, T_PTR)
+    private val cuStreamCreate = fn("cuStreamCreate", T_PTR, T_U32)
+    private val cuStreamDestroy = fn("cuStreamDestroy_v2", T_PTR)
+    private val cuStreamSynchronize = fn("cuStreamSynchronize", T_PTR)
+    private val cuStreamBeginCapture = fn("cuStreamBeginCapture_v2", T_PTR, T_U32)
+    private val cuStreamEndCapture = fn("cuStreamEndCapture", T_PTR, T_PTR)
+    private val cuGraphInstantiate = fn("cuGraphInstantiateWithFlags", T_PTR, T_PTR, T_U64)
+    private val cuGraphLaunch = fn("cuGraphLaunch", T_PTR, T_PTR)
+    private val cuGraphExecDestroy = fn("cuGraphExecDestroy", T_PTR)
+    private val cuGraphDestroy = fn("cuGraphDestroy", T_PTR)
 
     private fun errorName(code: Int): String = MemoryStack.stackPush().use { stack ->
         val p = stack.mallocPointer(1)
@@ -202,17 +211,45 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     // --- Запуск ---
 
     /**
-     * Запуск ядра на поток по умолчанию. [params] — адреса значений аргументов ядра по порядку (как kernelParams у
-     * cuLaunchKernel): готовит их [KernelArgs].
+     * Поток запусков и меток времени: 0 — поток по умолчанию. Во время записи графа ([beginCapture]) — поток записи
+     * (неблокирующий: не ждёт поток по умолчанию и не ждётся им — порядок с копированиями хоста держит вызывающий).
+     */
+    var stream = 0L
+
+    /**
+     * Запуск ядра на [stream]. [params] — адреса значений аргументов ядра по порядку (как kernelParams у cuLaunchKernel):
+     * готовит их [KernelArgs].
      */
     fun launch(function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) =
-        call(cuLaunchKernel, function, gridX.toLong(), 1L, 1L, blockX.toLong(), 1L, 1L, sharedBytes.toLong(), 0L,
+        call(cuLaunchKernel, function, gridX.toLong(), 1L, 1L, blockX.toLong(), 1L, 1L, sharedBytes.toLong(), stream,
             params.address(), 0L)
+
+    // --- Потоки и графы (цепочка тика: тик записывается один раз и дальше проигрывается целиком) ---
+
+    /** Неблокирующий поток (CU_STREAM_NON_BLOCKING). */
+    fun streamCreate(): Long = outLong(cuStreamCreate, 1L)
+    fun streamDestroy(s: Long) { if (s != 0L) call(cuStreamDestroy, s) }
+    fun streamSync(s: Long) = call(cuStreamSynchronize, s)
+
+    /** Начать запись запусков потока [s] в граф (CU_STREAM_CAPTURE_MODE_RELAXED). */
+    fun beginCapture(s: Long) = call(cuStreamBeginCapture, s, 2L)
+
+    /** Закончить запись: граф. */
+    fun endCapture(s: Long): Long = MemoryStack.stackPush().use { stack ->
+        val p = stack.callocLong(1)
+        call(cuStreamEndCapture, s, MemoryUtil.memAddress(p))
+        p.get(0)
+    }
+
+    fun graphInstantiate(graph: Long): Long = outLong(cuGraphInstantiate, graph, 0L)
+    fun graphLaunch(exec: Long, s: Long) = call(cuGraphLaunch, exec, s)
+    fun graphExecDestroy(exec: Long) { if (exec != 0L) call(cuGraphExecDestroy, exec) }
+    fun graphDestroy(graph: Long) { if (graph != 0L) call(cuGraphDestroy, graph) }
 
     // --- События-таймеры ---
 
     fun event(): Long = outLong(cuEventCreate, 0L)
-    fun record(event: Long) = call(cuEventRecord, event, 0L)
+    fun record(event: Long) = call(cuEventRecord, event, stream)
     fun waitEvent(event: Long) = call(cuEventSynchronize, event)
     fun destroyEvent(event: Long) = call(cuEventDestroy, event)
 

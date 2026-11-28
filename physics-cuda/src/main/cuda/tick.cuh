@@ -88,3 +88,114 @@ extern "C" __global__ void plastic_tris(unsigned char* hold, int count, float k,
     if (hold[t] < holdMax) { hold[t]++; return; }
     W.triRest2[t] = __fmul_rn(rest2, __fadd_rn(1.0f, __fmul_rn(over, k)));
 }
+
+// ---------------------------------------------------------------- multi-block exclusive scans
+//
+// ct_scan, cb_scan and pc_scan read their whole array with one block of 1024 threads: fine for thousands of elements, but
+// on a world of a million (particles, near pairs) each is a fraction of a millisecond, several times a substep. Here in
+// three launches over tiles of SCAN_TILE: the sum of every tile, the scan of the tile sums in one block, every tile again
+// from its offset. Integer sums - the same result in any order. [which]: 0 - the particle lists (cnt -> start, the total
+// into start[n]; [fixedPass] - a sweep of the fixed contacts, idle without stops), 1 - the contacts of the build (cbFlag ->
+// cbStart, total cbCount), 2 - the pierced edges by pair (pcCount -> pcStart, total pierceState[0]).
+#define SCAN_TILE 4096
+#define SCAN_PER (SCAN_TILE / 1024)
+
+__device__ __forceinline__ const int* scanIn(int which) { return which == 0 ? C.cnt : (which == 1 ? C.cbFlag : C.pcCount); }
+__device__ __forceinline__ int* scanOut(int which) { return which == 0 ? C.start : (which == 1 ? C.cbStart : C.pcStart); }
+__device__ __forceinline__ int scanN(int which) { return which == 0 ? W.n : ctNear(); }
+
+// Sum of a 1024-thread block (shared [part]), every thread gets it.
+__device__ __forceinline__ int blockSum(int* part, int v) {
+    const int t = threadIdx.x;
+    part[t] = v;
+    __syncthreads();
+    for (int off = 512; off > 0; off >>= 1) { if (t < off) part[t] += part[t + off]; __syncthreads(); }
+    const int s = part[0];
+    __syncthreads();
+    return s;
+}
+
+extern "C" __global__ void scan_tiles(int which, int fixedPass) {
+    __shared__ int part[1024];
+    if (fxIdle(fixedPass)) return;
+    const int n = scanN(which), base = blockIdx.x * SCAN_TILE;
+    if (base >= n) return;
+    const int* in = scanIn(which);
+    int s = 0;
+    for (int q = 0; q < SCAN_PER; q++) { const int i = base + threadIdx.x * SCAN_PER + q; if (i < n) s += in[i]; }
+    const int total = blockSum(part, s);
+    if (threadIdx.x == 0) C.scanPart[blockIdx.x] = total;
+}
+
+extern "C" __global__ void scan_partials(int which, int fixedPass) {
+    __shared__ int part[1024];
+    if (fxIdle(fixedPass)) return;
+    const int n = scanN(which), tiles = (n + SCAN_TILE - 1) / SCAN_TILE, t = threadIdx.x, T = blockDim.x;
+    const int per = (tiles + T - 1) / T;
+    const int from = min(t * per, tiles), to = min(from + per, tiles);
+    int s = 0;
+    for (int k = from; k < to; k++) s += C.scanPart[k];
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int run = t > 0 ? part[t - 1] : 0;
+    for (int k = from; k < to; k++) { const int v = C.scanPart[k]; C.scanPart[k] = run; run += v; }
+    if (t == T - 1) {
+        const int total = part[T - 1];
+        if (which == 0) C.start[n] = total; else if (which == 1) *C.cbCount = total; else C.pierceState[0] = total;
+    }
+}
+
+extern "C" __global__ void scan_apply(int which, int fixedPass) {
+    __shared__ int part[1024];
+    if (fxIdle(fixedPass)) return;
+    const int n = scanN(which), base = blockIdx.x * SCAN_TILE, t = threadIdx.x;
+    if (base >= n) return;
+    const int* in = scanIn(which);
+    int* out = scanOut(which);
+    const int first = base + t * SCAN_PER;
+    int v[SCAN_PER];
+    int s = 0;
+    for (int q = 0; q < SCAN_PER; q++) { v[q] = first + q < n ? in[first + q] : 0; s += v[q]; }
+    // exclusive scan of the thread sums within the block
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < 1024; off <<= 1) {
+        const int w = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += w;
+        __syncthreads();
+    }
+    int run = C.scanPart[blockIdx.x] + (t > 0 ? part[t - 1] : 0);
+    for (int q = 0; q < SCAN_PER; q++) { if (first + q < n) out[first + q] = run; run += v[q]; }
+}
+
+// ---------------------------------------------------------------- kernels over the contacts and pairs, grid-stride
+//
+// The bodies are the per-element functions above (*_one, each element on its own); the chain launches these on a modest
+// fixed grid (CudaSubstep.runEach) - before, one thread per element of the room (16 pairs per contour cell: ~7 million
+// threads per launch on a world of 1 million, most of them only to see that they are past the count).
+extern "C" __global__ void ccd_pairs() { GRID_EACH(p, ctNear()) ccd_pairs_one(p); }
+extern "C" __global__ void pc_count() { GRID_EACH(p, ctNear()) pc_count_one(p); }
+extern "C" __global__ void pc_write() { GRID_EACH(p, ctNear()) pc_write_one(p); }
+extern "C" __global__ void cb_flags() { GRID_EACH(p, ctNear()) cb_flags_one(p); }
+extern "C" __global__ void cb_write() { GRID_EACH(p, ctNear()) cb_write_one(p); }
+extern "C" __global__ void momentum_note() { GRID_EACH(c, ctM()) momentum_note_one(c); }
+extern "C" __global__ void ct_bt_count() { GRID_EACH(c, ctM()) ct_bt_count_one(c); }
+extern "C" __global__ void ct_solve() { GRID_EACH(c, ctM()) ct_solve_one(c); }
+extern "C" __global__ void ct_count(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_count_one(c); }
+extern "C" __global__ void ct_fill(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_fill_one(c); }
+extern "C" __global__ void ct_cap(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_cap_one(c); }
+extern "C" __global__ void ct_accumulate(int fixedPass) {
+    if (fxIdle(fixedPass)) return;
+    GRID_EACH(k, W.n) ct_accumulate_one(k, fixedPass);
+}
+extern "C" __global__ void ct_apply(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(k, W.n) ct_apply_one(k); }
+extern "C" __global__ void fx_z(int count) { GRID_EACH(k, C.fxCount[0]) fx_z_one(k, count); }
+extern "C" __global__ void fx_solve(int sweep) { GRID_EACH(k, C.fxCount[0]) fx_solve_one(k, sweep); }
+extern "C" __global__ void rs_touched() { GRID_EACH(c, ctM()) rs_touched_one(c); }

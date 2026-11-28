@@ -175,6 +175,8 @@ struct ContactWorld {
     // broad phase) and the direction of the pass (ct_set_dir) - the kernels read them, the host does not; m and nearN
     // below are the room
     const int* mCount; const int* nearCount; int* dir;
+    // the tile sums of the multi-block scans (scan_tiles, tick.cuh)
+    int* scanPart;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
     int nearN; int restOn; int orgOn; int rampOn; int vertCount;
@@ -185,6 +187,11 @@ struct ContactWorld {
 };
 
 __constant__ ContactWorld C;
+
+// Grid-stride over [0, count): a kernel of the tick chain runs on a modest fixed grid (CudaSubstep.GRID_CAP blocks) and each
+// thread takes its elements up to the count on the card - a launch costs the same whatever the room. Each element on its
+// own, as one thread per element did: the same arithmetic, the same results.
+#define GRID_EACH(var, count) for (int var = blockIdx.x * blockDim.x + threadIdx.x, var##End = (count); var < var##End; var += gridDim.x * blockDim.x)
 
 // The counts of the contacts, of the near pairs and the direction of the pass, read on the card.
 __device__ __forceinline__ int ctM() { return *C.mCount; }
@@ -749,9 +756,7 @@ __device__ __forceinline__ void momNotePair(int i, int j) {
     } else momUnite(W.parent, i, j);
 }
 
-extern "C" __global__ void momentum_note() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM()) return;
+__device__ __forceinline__ void momentum_note_one(int c) {
     momNotePair(C.cI[c], C.cJ[c]);
 }
 
@@ -1119,23 +1124,26 @@ __device__ __forceinline__ int ctBtHash(unsigned long long key) {
 }
 
 // The counts are sums: the order of the increments does not matter.
+// The table is sized by the bone cells (CudaSubstep.contactUpload); a full table - the flag ERR_BT_ROOM, not an endless probe.
 __device__ __forceinline__ void ctBtBump(unsigned long long key) {
     int h = ctBtHash(key);
-    while (true) {
+    for (int probe = 0; probe <= C.btMask; probe++) {
         const unsigned long long prev = atomicCAS(&C.btKeys[h], BT_EMPTY, key);
         if (prev == BT_EMPTY || prev == key) { atomicAdd(&C.btVals[h], 1); return; }
         h = (h + 1) & C.btMask;
     }
+    atomicOr(W.err, ERR_BT_ROOM);
 }
 
 __device__ __forceinline__ int ctBtCount(unsigned long long key) {
     int h = ctBtHash(key);
-    while (true) {
+    for (int probe = 0; probe <= C.btMask; probe++) {
         const unsigned long long k = C.btKeys[h];
         if (k == key) return C.btVals[h];
         if (k == BT_EMPTY) return 0;
         h = (h + 1) & C.btMask;
     }
+    return 0; // full table: ERR_BT_ROOM is set by the bump that did not fit
 }
 
 // effInvMassSplit: the inverse mass of i along the normal - of its whole bone with the turn, split between the touches of the
@@ -1199,9 +1207,8 @@ extern "C" __global__ void ct_bt_clear() {
 }
 
 // countBoneContacts: the overlapped contacts with a bone cell, by pairs "bone - neighbour".
-extern "C" __global__ void ct_bt_count() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM() || !C.bone[c]) return;
+__device__ __forceinline__ void ct_bt_count_one(int c) {
+    if (!C.bone[c]) return;
     const int i = C.cI[c], j = C.cJ[c];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float rr = C.rr[c];
@@ -1221,9 +1228,7 @@ extern "C" __global__ void ct_start_deep() {
 
 // solveContactPair for the general pass (XPBD, without the fixed contacts): the contact from the state on entry, its own
 // fields only.
-extern "C" __global__ void ct_solve() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM()) return;
+__device__ __forceinline__ void ct_solve_one(int c) {
     const int i = C.cI[c], j = C.cJ[c];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float d = __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
@@ -1267,16 +1272,20 @@ extern "C" __global__ void ct_solve() {
 
 __device__ __forceinline__ bool ctHasForce(int c) { return C.ax[c] != 0.0f || C.ay[c] != 0.0f; }
 
+// A sweep of the fixed contacts ([fixedPass] 1) with no stop in the list (fx_list): every kernel of the sweep returns at
+// once - Kotlin does no sweep then, and the lists of the general pass stay as they are.
+__device__ __forceinline__ bool fxIdle(int fixedPass) { return fixedPass && C.fxCount[0] == 0; }
+
 // The lists of the particles: counts (any order: sums), offsets (ct_scan), entries (ct_fill), then each list sorted. In a
 // list - the contacts that moved (addForce), the second sum skips those whose force is zero (applyForces).
-extern "C" __global__ void ct_count() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM() || !C.moved[c]) return;
+__device__ __forceinline__ void ct_count_one(int c) {
+    if (!C.moved[c]) return;
     atomicAdd(&C.cnt[C.cI[c]], 1); atomicAdd(&C.cnt[C.cJ[c]], 1);
 }
 
 // Exclusive prefix sum of cnt into start[0..n], one block (1024 threads): integer sums, any order.
-extern "C" __global__ void ct_scan() {
+extern "C" __global__ void ct_scan(int fixedPass) {
+    if (fxIdle(fixedPass)) return;
     __shared__ int part[1024];
     const int n = W.n, t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
@@ -1296,9 +1305,8 @@ extern "C" __global__ void ct_scan() {
     if (t == T - 1) C.start[n] = part[T - 1];
 }
 
-extern "C" __global__ void ct_fill() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM() || !C.moved[c]) return;
+__device__ __forceinline__ void ct_fill_one(int c) {
+    if (!C.moved[c]) return;
     const int i = C.cI[c], j = C.cJ[c];
     C.list[C.start[i] + atomicAdd(&C.fill[i], 1)] = c;
     C.list[C.start[j] + atomicAdd(&C.fill[j], 1)] = c;
@@ -1308,9 +1316,8 @@ extern "C" __global__ void ct_fill() {
 // (addForce: from zero, the largest inverse mass), the rank of the first touch (the frcList order of one thread: 2 * position
 // in the pass, +1 for the second end) and the share left by the ceiling (the first two steps of applyForces). [fixedPass] 1 -
 // a sweep of the fixed contacts (solveFixedContacts): their list goes in ascending contact order, never backwards.
-extern "C" __global__ void ct_accumulate(int fixedPass) {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= W.n || C.cnt[k] == 0) return;
+__device__ __forceinline__ void ct_accumulate_one(int k, int fixedPass) {
+    if (C.cnt[k] == 0) return;
     const bool back = ctBack() && !fixedPass;
     const int s0 = C.start[k], s1 = C.start[k + 1];
     for (int q = s0 + 1; q < s1; q++) {
@@ -1339,11 +1346,10 @@ extern "C" __global__ void ct_accumulate(int fixedPass) {
 }
 
 // The multiplier of a contact the ceiling trimmed: otherwise the next pass counts work that was not done.
-extern "C" __global__ void ct_cap() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+__device__ __forceinline__ void ct_cap_one(int c) {
     // Only the contacts that moved in this pass (in the general pass a force implies it; in a sweep of the fixed contacts
     // the others keep the forces of the general pass, which applyForces of that sweep does not see).
-    if (c >= ctM() || !C.moved[c] || !ctHasForce(c)) return;
+    if (!C.moved[c] || !ctHasForce(c)) return;
     const float si = C.frcS[C.cI[c]], sj = C.frcS[C.cJ[c]];
     const float s = si < sj ? si : sj;
     if (s < 1.0f) {
@@ -1355,9 +1361,8 @@ extern "C" __global__ void ct_cap() {
 
 // Per particle with forces: the capped forces summed in ascending contact order, the contact pressure, then the move of a
 // soft particle; a bone cell keeps its force for ct_rigid (the last two steps of applyForces).
-extern "C" __global__ void ct_apply() {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= W.n || C.cnt[k] == 0) return;
+__device__ __forceinline__ void ct_apply_one(int k) {
+    if (C.cnt[k] == 0) return;
     float fx = 0.0f, fy = 0.0f;
     float pr = C.pressureOn ? C.pressure[k] : 0.0f;
     int pn = C.pressureOn ? C.pressureN[k] : 0;
@@ -1387,7 +1392,8 @@ extern "C" __global__ void ct_apply() {
 
 // RigidContactBatch: per bone, the forces of its touched cells in the order of their first touch (frcList), then the rigid
 // move of all its cells - the shift and the turn by StrictMath sin/cos (fdlibm), the centre follows the shift.
-extern "C" __global__ void ct_rigid() {
+extern "C" __global__ void ct_rigid(int fixedPass) {
+    if (fxIdle(fixedPass)) return;
     const int b = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= C.nb || C.boneM[b] <= 0.0f) return;
     const int q0 = W.memberStart[b], q1 = W.memberStart[b + 1];
@@ -1470,15 +1476,13 @@ extern "C" __global__ void fx_list() {
 
 // Before a sweep: no particle lists, no contact moved (the others keep their forces of the general pass, not seen here).
 extern "C" __global__ void fx_sweep_clear() {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k < W.n) { C.cnt[k] = 0; C.fill[k] = 0; }
-    if (k < ctM()) C.moved[k] = 0;
+    if (fxIdle(1)) return;
+    GRID_EACH(k, W.n) { C.cnt[k] = 0; C.fill[k] = 0; }
+    GRID_EACH(k, ctM()) C.moved[k] = 0;
 }
 
 // bumpZ: the stops of a soft cell overlapping now ([count] 0 - cleared, 1 - counted).
-extern "C" __global__ void fx_z(int count) {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= C.fxCount[0]) return;
+__device__ __forceinline__ void fx_z_one(int k, int count) {
     const int c = C.fxList[k];
     const int i = C.cI[c], j = C.cJ[c];
     if (!count) { C.fxZ[i] = 0; C.fxZ[j] = 0; return; }
@@ -1494,9 +1498,7 @@ __device__ __forceinline__ float fxZOf(int i) { const int z = C.fxZ[i]; return (
 
 // solveContactPair for a stop in sweep [sweep]: as ct_solve, with the mass of a soft end split between its stops, the
 // stiffness of a stop and the death check on the first sweep only (later sweeps push the same pair apart).
-extern "C" __global__ void fx_solve(int sweep) {
-    const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k >= C.fxCount[0]) return;
+__device__ __forceinline__ void fx_solve_one(int k, int sweep) {
     const int c = C.fxList[k];
     const int i = C.cI[c], j = C.cJ[c];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
@@ -1666,7 +1668,7 @@ extern "C" __global__ void fx_restitution() {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.dir;
+    out[1] = (long long)C.scanPart;
     out[2] = C.m;
     out[3] = C.pcCap;
     out[4] = __float_as_int(C.killDepth);
@@ -1701,9 +1703,7 @@ extern "C" __global__ void ccd_reset() {
 // ccdPair for near pair p, the tests and the arithmetic of Kotlin in its order: the mark of a deep start, the skip of a
 // pair too far for its path, the core already reached (the solver's job), parting pairs, the earlier root of the
 // quadratic equation within the substep.
-extern "C" __global__ void ccd_pairs() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= ctNear()) return;
+__device__ __forceinline__ void ccd_pairs_one(int p) {
     const int a = C.nearA[p], j = C.nearB[p];
     const float qax = W.prevX[a], qay = W.prevY[a], qjx = W.prevX[j], qjy = W.prevY[j];
     const float d0x = __fsub_rn(qax, qjx), d0y = __fsub_rn(qay, qjy);
@@ -1969,9 +1969,7 @@ __device__ int pcPair(int p, int* out) {
     return c;
 }
 
-extern "C" __global__ void pc_count() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= ctNear()) return;
+__device__ __forceinline__ void pc_count_one(int p) {
     C.pcCount[p] = pcPair(p, nullptr);
 }
 
@@ -1996,9 +1994,8 @@ extern "C" __global__ void pc_scan() {
     if (t == T - 1) C.pierceState[0] = part[T - 1];
 }
 
-extern "C" __global__ void pc_write() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= ctNear() || C.pcCount[p] == 0) return;
+__device__ __forceinline__ void pc_write_one(int p) {
+    if (C.pcCount[p] == 0) return;
     const int at = C.pcStart[p];
     if (at + C.pcCount[p] > C.pcCap) { atomicOr(W.err, ERR_PIERCE_ROOM); return; }
     pcPair(p, C.pcFound + 2 * at);
@@ -2063,9 +2060,7 @@ __device__ __forceinline__ unsigned char cbKind(int i, int j) {
 
 // contactTouches, one thread per near pair: the flag of the pair and its contact distance for cb_write. The first test
 // is written as Kotlin writes it ("not >=", then "<"): a NaN distance fails both the same way.
-extern "C" __global__ void cb_flags() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= ctNear()) return;
+__device__ __forceinline__ void cb_flags_one(int p) {
     const int i = C.nearA[p], j = C.nearB[p];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float d2 = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy));
@@ -2105,9 +2100,8 @@ extern "C" __global__ void cb_scan() {
 // writeContact, one thread per touching near pair: the normal (along x for pairs in one point), the contact distance, the
 // bone and kind marks, the approach speed - taken before the position pass, it sets the restitution - and the multipliers
 // of a new contact.
-extern "C" __global__ void cb_write() {
-    const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= ctNear() || !C.cbFlag[p]) return;
+__device__ __forceinline__ void cb_write_one(int p) {
+    if (!C.cbFlag[p]) return;
     const int c = C.cbStart[p];
     const int i = C.nearA[p], j = C.nearB[p];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
@@ -2126,9 +2120,7 @@ extern "C" __global__ void cb_write() {
 
 // markVelocityTouched: the ends of every contact of the substep and, with rigid bones, every cell of a bone one of them
 // belongs to (BodyState.boneOf - any bone, as markTouched). Flags: the order does not matter.
-extern "C" __global__ void rs_touched() {
-    const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= ctM()) return;
+__device__ __forceinline__ void rs_touched_one(int c) {
     const int i = C.cI[c], j = C.cJ[c];
     W.touched[i] = 1; W.touched[j] = 1;
     if (!W.bonesRigid) return;

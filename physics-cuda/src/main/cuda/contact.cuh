@@ -11,6 +11,7 @@
 
 #define ERR_BIG_ANGLE 32   // a bone turned by more than pi/4 in one contact pass: StrictMath sin/cos only ported below it
 #define ERR_PIERCE_ROOM 64 // more pierced edges found in a substep than the room for them (pcCap): the list is not made
+#define ERR_BT_ROOM 1024   // the table of the contacts "bone - neighbour" is full (sized by the bone cells): the counts are wrong
 
 // ---------------------------------------------------------------- StrictMath.sin / cos (fdlibm)
 //

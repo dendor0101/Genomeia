@@ -38,6 +38,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     /** Залить мир [st] (между тиками: после тика Kotlin или в начале). */
     fun start(st: BodyState) {
+        dropGraph()
+        ticksSinceStart = 0
         gpu.upload(st.exportSubstep(h), st.momentumSnapshot().blocked)
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
@@ -57,11 +59,79 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      */
     fun tick(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
         beginTick(input, joints)
+        body(fastAllowed)
+        ticksSinceStart++
+    }
+
+    /** Тик без входов: всё, что после заливки входов тика (это и записывает граф). */
+    private fun body(fastAllowed: Boolean) {
+        gpu.chainTickBegin()
+        gpu.tickBegin()
+        gpu.momentumBegin()
         for (step in 0 until SUBSTEPS) {
             blocks(step); pairs(step); prepare(step); solve(); velocities(step, fastAllowed); cancel(step)
         }
         endTick()
     }
+
+    // --- тик графом CUDA ---
+
+    private var ticksSinceStart = 0
+    private var gStream = 0L
+    private var gGraph = 0L
+    private var gExec = 0L
+    private var gKey = ""
+
+    /**
+     * Тот же тик, что [tick], но его запуски записаны графом CUDA один раз и дальше проигрываются целиком: у каждого
+     * запуска на Windows своя цена, а их ~150 на подшаг (замер 28.11: 100 тыс. частиц — 50 мс на тик запусками по одному).
+     * Первый тик после заливки идёт запусками по одному (в нём первая перестройка пар может быть полной, флаги широкой фазы
+     * переписываются с хоста); граф записывается заново, если сменились число липучек или быстрый проход. Входы тика
+     * заливаются до графа, после графа — ожидание его конца (раз в тик: следующие входы перепишут то, что он читает).
+     */
+    fun tickGraph(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
+        if (ticksSinceStart == 0) { tick(input, joints, fastAllowed); gpu.driver.synchronize(); return }
+        val cu = gpu.driver
+        gpu.tickInput(input); gpu.joints(joints)
+        cu.synchronize() // заливка и ядро входа тика (поток по умолчанию) — до графа на своём потоке
+        val key = "${joints.a.size}|$fastAllowed"
+        if (gExec == 0L || key != gKey) {
+            dropGraph()
+            if (gStream == 0L) gStream = cu.streamCreate()
+            gpu.lerpsFixed = true
+            cu.stream = gStream
+            cu.beginCapture(gStream)
+            try { body(fastAllowed) } finally { gGraph = cu.endCapture(gStream); cu.stream = 0L; gpu.lerpsFixed = false }
+            gExec = cu.graphInstantiate(gGraph); gKey = key
+        }
+        cu.graphLaunch(gExec, gStream)
+        cu.streamSync(gStream)
+        ticksSinceStart++
+    }
+
+    /** Время [ticks] тиков графом по событиям карты на потоке графа (вместе с заливкой входов), мс на тик. */
+    fun timedGraph(ticks: Int, input: TickInputExport, joints: JointsExport, fastAllowed: Boolean): Double {
+        val cu = gpu.driver
+        tickGraph(input, joints, fastAllowed) // граф записан
+        val s = gStream
+        val a = cu.event(); val b = cu.event()
+        try {
+            cu.stream = s; cu.record(a); cu.stream = 0L
+            repeat(ticks) { tickGraph(input, joints, fastAllowed) }
+            cu.stream = s; cu.record(b); cu.stream = 0L
+            cu.waitEvent(b)
+            return cu.elapsedMs(a, b).toDouble() / ticks
+        } finally { cu.destroyEvent(a); cu.destroyEvent(b) }
+    }
+
+    private fun dropGraph() {
+        val cu = gpu.driver
+        cu.graphExecDestroy(gExec); cu.graphDestroy(gGraph)
+        gExec = 0L; gGraph = 0L; gKey = ""
+    }
+
+    /** Освободить поток и граф. */
+    fun close() { dropGraph(); gpu.driver.streamDestroy(gStream); gStream = 0L }
 
     // Части тика по порядку solveTick — отдельно, чтобы сверка могла звать их в точках ловушки Kotlin внутри подшага.
 
