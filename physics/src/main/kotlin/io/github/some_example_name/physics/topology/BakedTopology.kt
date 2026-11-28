@@ -311,9 +311,13 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         var m = 0
         for (e in 0 until old.edgeCount) if (eNew[e] >= 0) m++
         edgeCount = m
-        edgeKeys = LongArray(m); useInit = IntArray(m); triUse = IntArray(m); edgeDead = BooleanArray(m)
+        // ЁМКОСТЬ ПРЕЖНЕЙ ТОПОЛОГИИ (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы все
+        // массивы заново. Живые длины те же; признаки нерождённого — точно, как прежде (их размер — признак «заведён»).
+        fun cap(old: Int, need: Int) = maxOf(old, need)
+        edgeKeys = LongArray(cap(old.edgeKeys.size, m)); useInit = IntArray(cap(old.useInit.size, m))
+        triUse = IntArray(cap(old.triUse.size, m)); edgeDead = BooleanArray(cap(old.edgeDead.size, m))
         edgeUnborn = BooleanArray(if (old.edgeUnborn.size >= old.edgeCount) m else 0)
-        edgeTriStart = IntArray(m + 1)
+        edgeTriStart = IntArray(cap(old.edgeTriStart.size, m + 1))
         for (e in 0 until old.edgeCount) {
             val k = eNew[e]
             if (k < 0) continue
@@ -322,17 +326,17 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             if (edgeUnborn.isNotEmpty()) edgeUnborn[k] = old.edgeUnborn[e]
             edgeTriStart[k + 1] = edgeTriStart[k] + (old.edgeTriStart[e + 1] - old.edgeTriStart[e])
         }
-        edgeTris = IntArray(edgeTriStart[m])
+        edgeTris = IntArray(cap(old.edgeTris.size, edgeTriStart[m]))
         for (e in 0 until old.edgeCount) {
             val k = eNew[e]
             if (k < 0) continue
             var w = edgeTriStart[k]
             for (s in old.edgeTriStart[e] until old.edgeTriStart[e + 1]) edgeTris[w++] = tNew[old.edgeTris[s]]
         }
-        linkEdge = IntArray(body.linkCount)
+        linkEdge = IntArray(cap(old.linkEdge.size, body.linkCount))
         run { var l = 0; for (o in linkKept.indices) if (linkKept[o]) linkEdge[l++] = eNew[old.linkEdge[o]] }
-        triEdge = IntArray(tc * 3); restAngles = FloatArray(tc * 3)
-        triAlive = BooleanArray(tc); invertedTicks = ByteArray(tc)
+        triEdge = IntArray(cap(old.triEdge.size, tc * 3)); restAngles = FloatArray(cap(old.restAngles.size, tc * 3))
+        triAlive = BooleanArray(cap(old.triAlive.size, tc)); invertedTicks = ByteArray(cap(old.invertedTicks.size, tc))
         triUnborn = BooleanArray(if (old.triUnborn.size >= old.body.triCount) tc else 0)
         for (t in 0 until old.body.triCount) {
             val k = tNew[t]
@@ -345,14 +349,15 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             triAlive[k] = old.triAlive[t]; invertedTicks[k] = old.invertedTicks[t]
             if (triUnborn.isNotEmpty()) triUnborn[k] = old.triUnborn[t]
         }
-        vertStart = IntArray(n + 1); vertexTriStart = IntArray(n + 1)
+        vertStart = IntArray(cap(old.vertStart.size, n + 1)); vertexTriStart = IntArray(cap(old.vertexTriStart.size, n + 1))
         for (i in 0 until old.body.count) {
             val j = pNew[i]
             if (j < 0) continue
             vertStart[j + 1] = vertStart[j] + (old.vertStart[i + 1] - old.vertStart[i])
             vertexTriStart[j + 1] = vertexTriStart[j] + (old.vertexTriStart[i + 1] - old.vertexTriStart[i])
         }
-        vertOther = IntArray(vertStart[n]); vertEdge = IntArray(vertStart[n]); vertexTriangles = IntArray(vertexTriStart[n])
+        vertOther = IntArray(cap(old.vertOther.size, vertStart[n])); vertEdge = IntArray(cap(old.vertEdge.size, vertStart[n]))
+        vertexTriangles = IntArray(cap(old.vertexTriangles.size, vertexTriStart[n]))
         for (i in 0 until old.body.count) {
             val j = pNew[i]
             if (j < 0) continue
@@ -370,7 +375,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         for (k in 0 until tc) if (triAlive[k]) liveTriangleCount++
         bareEdges = 0
         for (k in 0 until m) if (!edgeDead[k] && triUse[k] == 0) bareEdges++
-        dirtyVertices = IntArray(n); dirty = BooleanArray(n); dirtyCount = 0
+        dirtyVertices = IntArray(cap(old.dirtyVertices.size, n)); dirty = BooleanArray(cap(old.dirty.size, n)); dirtyCount = 0
     }
 
     /** Изменяемое состояние в снимок мира (WorldSnapshot): структура выводится из описания. */
