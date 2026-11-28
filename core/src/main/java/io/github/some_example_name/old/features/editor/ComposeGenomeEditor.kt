@@ -188,7 +188,10 @@ class ComposeGenomeEditor {
                         val viewport = stage.viewport
                         val dialog = object : VisDialog(bundle.get("button.menu")) {
                             override fun getPrefWidth() = minOf(viewport.worldWidth - 8.dp(), 400.dp())
-                            override fun getPrefHeight() = viewport.worldHeight * .85f
+                            // По содержимому, но не выше 85% экрана (дальше — прокрутка). Раньше
+                            // всегда 85%: на телефоне окно с пятью кнопками закрывало весь
+                            // редактор, кнопки висели посередине пустоты (проверка вёрстки 28.11).
+                            override fun getPrefHeight() = minOf(super.getPrefHeight(), viewport.worldHeight * .85f)
                         }
                         dialog.setupTitleSize(game)
                         val scroll = ScrollPane(column)

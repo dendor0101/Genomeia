@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.ecosystem
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Screen
 import com.badlogic.gdx.graphics.GL20
@@ -52,8 +53,8 @@ class EcoSystemScreen : Screen {
         game.applyCustomFont(cellsSettingsButton)
         cellsSettingsButton.isDisabled = true
 
-        buttonsTable.add(cellsSettingsButton).height(120 * Gdx.graphics.density).uniformX().row()
-        buttonsTable.add(globalSettingsButton).height(120 * Gdx.graphics.density).uniformX().row()
+        buttonsTable.add(cellsSettingsButton).height(120 * uiDensity).uniformX().row()
+        buttonsTable.add(globalSettingsButton).height(120 * uiDensity).uniformX().row()
 
         val menuButton = VisTextButton(bundle.get("button.menu"), roundStyle)
         game.applyCustomFont(menuButton)
@@ -62,7 +63,7 @@ class EcoSystemScreen : Screen {
                 navigationCommandsManager.performCommand(GoBack)
             }
         })
-        buttonsTable.add(menuButton).height(60f * Gdx.graphics.density).colspan(2).center()
+        buttonsTable.add(menuButton).height(60f * uiDensity).colspan(2).center()
 
         table.add(buttonsTable).center()
         table.row()

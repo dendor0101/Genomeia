@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.game
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Game
 import com.badlogic.gdx.Gdx
@@ -102,12 +103,17 @@ class MyGame(
         parameter.genMipMaps = true
         parameter.minFilter = TextureFilter.MipMapLinearLinear
         parameter.magFilter = TextureFilter.Linear
-        parameter.characters = FreeTypeFontGenerator.DEFAULT_CHARS + "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"  // Добавляем кириллицу для русского текста
+        // Кириллица для русского; латиница с диакритикой (es) уже в DEFAULT_CHARS (U+0080..U+00FF).
+        // Типографские знаки — из переводов: без них на месте ’ … − — “ ” → был пустой квадрат
+        // (проверка вёрстки 28.11: bug.neverAsk, bug.autoSending, cell.muscle.description).
+        parameter.characters = FreeTypeFontGenerator.DEFAULT_CHARS +
+            "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ" +
+            "‘’“”…−–—•№←→↑↓≈≤≥·"
 
         val MIN_GEN_SIZE = 15
-        val rawDensity = Gdx.graphics.density
         val mobile = Gdx.app.type == Application.ApplicationType.Android
-        val fontDensity = rawDensity.coerceAtLeast(1f)
+        // Не ниже 1 — как у отступов и кнопок (uiDensity), иначе шрифт и рамка в разном масштабе.
+        val fontDensity = uiDensity
 
         // Medium font
         val desiredMediumSize = (16 * fontDensity).toInt()

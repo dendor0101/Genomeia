@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.features.settings.UserPreferences
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
@@ -209,7 +210,7 @@ class SimulationScreen(
         font = BitmapFont()
         // Масштабируем шрифт симуляционной информации под DPI (density)
         // Это обеспечивает корректный размер текста при любом разрешении/DPI
-        font.data.setScale(Gdx.graphics.density)
+        font.data.setScale(uiDensity)
 
         icons = HudIcons()
         renderSystem.showDebugInfo = GlobalSettings.SHOW_DEBUG_INFO
@@ -279,7 +280,7 @@ class SimulationScreen(
             setupTitleSize(game)
             val message = VisLabel(bundle.get("label.loadFailed"))
             game.applyCustomFontMedium(message)
-            contentTable.add(message).pad(16f * Gdx.graphics.density)
+            contentTable.add(message).pad(16f * uiDensity)
             closeOnEscape()
             pack()
             centerWindow()
@@ -425,7 +426,7 @@ class SimulationScreen(
         val label = VisLabel(DIGameGlobalContainer.bundle.get(key))
         game.applyCustomFontMedium(label)
         label.setAlignment(Align.center)
-        val density = Gdx.graphics.density
+        val density = uiDensity
         // Сцена экрана, а не таблицы: у ещё не добавленной таблицы своей сцены нет.
         val screenStage = stage
         val toast = Table().apply {
@@ -510,7 +511,7 @@ class SimulationScreen(
         camera.viewportHeight = height.toFloat()
         camera.update()
 
-        font.data.setScale(Gdx.graphics.density)
+        font.data.setScale(uiDensity)
 
         renderSystem.resize(width, height)
         val uiProjection = fontMatrix.setToOrtho2D(
@@ -677,7 +678,7 @@ class SimulationScreen(
         if (!viewModel.isUiVisible) return
 
         val bundle = DIGameGlobalContainer.bundle
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val size = HUD_BUTTON_DP * density
         val pad = 8f * density
 
@@ -745,7 +746,7 @@ class SimulationScreen(
         makeStyledIconButton(icon, extraTextures, checkedIcon).also {
             // Свой отступ вместо отступов рамки: у скруглённой рамки они почти с саму
             // кнопку, и значку не оставалось места.
-            it.pad(HUD_ICON_INSET_DP * Gdx.graphics.density)
+            it.pad(HUD_ICON_INSET_DP * uiDensity)
             it.imageCell.grow()
         }
 
@@ -848,7 +849,7 @@ class SimulationScreen(
      */
     private fun showWorldPanel(view: WorldRulesView) {
         worldPanel?.remove()
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val top = (HUD_BUTTON_DP + 2 * 8f + 4f) * density
         val height = (stage.height - top - 8f * density).coerceAtLeast(160f * density)
         val panel = WorldSettingsPanel(
@@ -910,7 +911,7 @@ class SimulationScreen(
 
     /** Цифры экранной клавиатуры контроллера — строкой под верхними кнопками. */
     private fun controllerNumbers(): Table {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val keySize = minOf(Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()) * 0.075f
         val numbersTable = Table()
         numbersTable.defaults().pad(3f * density).width(keySize).height(keySize)
@@ -925,7 +926,7 @@ class SimulationScreen(
      * Индексы клавиш — те же, что в [ControllerKeys.KEY_CODES].
      */
     private fun controllerKeyboard(): Table {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val screenW = minOf(Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat())
 
         // Размеры кнопок
@@ -1039,7 +1040,7 @@ class SimulationScreen(
         const val KEYS_BUTTON_WIDTH = 1.35f
 
         /** Место справа сверху под кнопку-жук BugOverlay (36 dp и отступы). */
-        const val BUG_BUTTON_RESERVE_DP = 56f
+        const val BUG_BUTTON_RESERVE_DP = io.github.some_example_name.old.bug.BugOverlay.TOP_RIGHT_RESERVE_DP
 
         val KEYCAP_FILL = Color(0.10f, 0.10f, 0.12f, 0.9f)
         val TOAST_FILL = Color(0.14f, 0.13f, 0.11f, 0.92f)

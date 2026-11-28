@@ -19,7 +19,7 @@ fun VisWindow.setupTitleSize(game: MyGame) {
     addCloseButton()
     transparentCloseButton()
 
-    val d = Gdx.graphics.density
+    val d = uiDensity
     val titleLabel = getTitleLabel()
     game.applyCustomFontLarge(titleLabel)
 

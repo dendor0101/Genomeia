@@ -18,7 +18,8 @@ android {
       aidl.setSrcDirs(['src/main/java', 'src/main/kotlin'])
       renderscript.setSrcDirs(['src/main/java', 'src/main/kotlin'])
       res.setSrcDirs(['res'])
-      assets.setSrcDirs(['../assets'])
+      // Второй каталог — копия индонезийского перевода под старым кодом языка (legacyLocaleAssets).
+      assets.setSrcDirs(['../assets', "$buildDir/generated/legacyLocaleAssets"])
       jniLibs.setSrcDirs(['libs'])
     }
   }
@@ -144,6 +145,19 @@ tasks.register('copyAndroidNatives') {
       }
     }
   }
+}
+
+// Java на Android до сих пор пишет индонезийский старым кодом: Locale("id").language == "in"
+// (на ПК с JDK 17+ — "id"). I18NBundle ищет файл по этому коду, MyBundle_in.properties не было,
+// и игрок с индонезийским языком на телефоне видел английский (проверка вёрстки 28.11).
+// Копия делается при сборке, чтобы перевод правили в одном файле, как и остальные.
+tasks.register('legacyLocaleAssets', Copy) {
+  from('../assets/ui/i18n') { include 'MyBundle_id.properties' }
+  into "$buildDir/generated/legacyLocaleAssets/ui/i18n"
+  rename { 'MyBundle_in.properties' }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+  it.dependsOn 'legacyLocaleAssets'
 }
 
 tasks.matching { it.name.contains("merge") && it.name.contains("JniLibFolders") }.configureEach { packageTask ->

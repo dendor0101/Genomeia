@@ -86,6 +86,7 @@ object DevStartup {
         System.getProperty(CRASH_PROPERTY)?.let { crashTest(it) }
         System.getProperty(RESIZE_PROPERTY)?.let { resizeTest(it) }
         System.getProperty(CLICK_PROPERTY)?.let { clickTest(it) }
+        DevTour.afterRender()
 
         val path = System.getProperty(SCREENSHOT_PROPERTY) ?: return
         if (screenshotTaken) return

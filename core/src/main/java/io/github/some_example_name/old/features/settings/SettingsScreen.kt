@@ -86,7 +86,7 @@ class SettingsScreen : VisDslScreen(
                     onCheckedChange = {
                         if (soundButton.isChecked) switchTo(soundButton, SettingsTab.SOUND)
                     }
-                ) { expandX().fillX() }
+                ) { expandX().fillX().uniformX() }
 
                 graphicsButton = visToggleButton(
                     text = bundle.get("settings.tab.graphics"),
@@ -94,7 +94,7 @@ class SettingsScreen : VisDslScreen(
                     onCheckedChange = {
                         if (graphicsButton.isChecked) switchTo(graphicsButton, SettingsTab.GRAPHICS)
                     }
-                ) { expandX().fillX() }
+                ) { expandX().fillX().uniformX() }
 
                 languageButton = visToggleButton(
                     text = bundle.get("settings.tab.language"),
@@ -102,7 +102,7 @@ class SettingsScreen : VisDslScreen(
                     onCheckedChange = {
                         if (languageButton.isChecked) switchTo(languageButton, SettingsTab.LANGUAGE)
                     }
-                ) { expandX().fillX() }
+                ) { expandX().fillX().uniformX() }
             }
 
             row()

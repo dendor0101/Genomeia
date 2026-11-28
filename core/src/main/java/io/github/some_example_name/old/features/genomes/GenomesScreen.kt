@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.genomes
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.systems.genomics.genome.Genome
 
 import com.badlogic.gdx.Application
@@ -136,13 +137,13 @@ class GenomesScreen : VisDslScreen(
                 checked = viewModel.currentTab == GenomesTab.MINE,
                 // Повторное нажатие на выбранную вкладку сняло бы с неё отметку — select вернёт.
                 onCheckedChange = { select(GenomesTab.MINE) }
-            ) { expandX().fillX() }
+            ) { expandX().fillX().uniformX() }
 
             bundled = visToggleButton(
                 text = bundle.get("button.bundledGenomes"),
                 checked = viewModel.currentTab == GenomesTab.BUNDLED,
                 onCheckedChange = { select(GenomesTab.BUNDLED) }
-            ) { expandX().fillX() }
+            ) { expandX().fillX().uniformX() }
         }
     }
 
@@ -303,6 +304,6 @@ class GenomesScreen : VisDslScreen(
          * Пиксели превью под сторону [dp]: картинка не крупнее, чем её покажут (лишние
          * пиксели — лишняя видеопамять), но и не мельче — иначе мыло на плотных экранах.
          */
-        fun previewPixels(dp: Float): Int = (dp * Gdx.graphics.density).toInt().coerceIn(64, 512)
+        fun previewPixels(dp: Float): Int = (dp * uiDensity).toInt().coerceIn(64, 512)
     }
 }

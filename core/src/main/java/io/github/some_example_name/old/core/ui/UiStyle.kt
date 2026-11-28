@@ -84,7 +84,7 @@ fun makeStyledButton(text: String, game: MyGame, textures: MutableList<Texture>,
         style.checked          = makeStyledNP(BTN_CHK, Color(STYLE_BEIGE), textures)
         style.checkedFontColor = Color.WHITE
     }
-    val d = Gdx.graphics.density
+    val d = uiDensity
     return object : VisTextButton(text, style) {
         override fun getPrefHeight() = maxOf(super.getPrefHeight(), 48.dp())
     }.also { it.pad(4f * d, 8f * d, 4f * d, 8f * d) }
@@ -152,7 +152,7 @@ private fun getDialogBackground(): NinePatchDrawable {
 }
 
 fun VisWindow.roundCorners() {
-    val d = Gdx.graphics.density
+    val d = uiDensity
     val side = 16f * d
 
     // Only replace the background drawable — do NOT call setStyle(), which would
@@ -227,7 +227,7 @@ fun makeStyledSlider(
     min: Float, max: Float, step: Float, vertical: Boolean,
     textures: MutableList<Texture>
 ): VisSlider {
-    val d = Gdx.graphics.density
+    val d = uiDensity
 
     // Track: 64×8, pill-shaped, linear filtered
     val tW = 64; val tH = 8
@@ -377,7 +377,7 @@ fun makeCleanSelectBoxStyle(): SelectBox.SelectBoxStyle {
     val base = VisUI.getSkin().get("default", SelectBox.SelectBoxStyle::class.java)
     val style = SelectBox.SelectBoxStyle(base)
 
-    val d = Gdx.graphics.density
+    val d = uiDensity
 
     // === Главный фон SelectBox ===
     val bg = makeStyledNP(
