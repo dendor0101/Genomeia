@@ -719,8 +719,12 @@ class ContactExport(
     val pierceN: Int,
 )
 
-/** Список касаний подшага для карты: звать из ловушки сверки (ContactSolveHook.before), до solveContacts. */
-fun BodyState.exportContacts(): ContactExport {
+/**
+ * Список касаний подшага для карты: звать из ловушки сверки (ContactSolveHook.before), до solveContacts. [chain] — для
+ * цепочки тика (кусок 7, между тиками): кости касаниям привязывает каждый подшаг (bindBones), поэтому «есть ли кости» —
+ * по самому миру (bonesRigid), а не по последней привязке (у свежего мира её ещё не было).
+ */
+fun BodyState.exportContacts(chain: Boolean = false): ContactExport {
     val ct = contacts ?: error("нет касаний")
     check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
     val m = ct.cN
@@ -741,7 +745,7 @@ fun BodyState.exportContacts(): ContactExport {
         immune = ByteArray(n) { if (it < stamp.size && stamp[it] == ct.immuneNow) 1 else 0 },
         startDeep = ct.startDeep.ids.copyOf(ct.startDeep.count),
         contactRadius = FloatArray(n) { ct.contactRadiusOf(it) }, orgKey = IntArray(n) { org?.get(it) ?: it },
-        bonesOn = bo != null, boneM = bones(ct.boneM), boneCx = bones(ct.boneCx), boneCy = bones(ct.boneCy),
+        bonesOn = if (chain) bonesRigid else bo != null, boneM = bones(ct.boneM), boneCx = bones(ct.boneCx), boneCy = bones(ct.boneCy),
         boneI = bones(ct.boneI), minBoneArm2 = ct.minBoneArm2,
         cap = ct.forceCapPerSubstep, omegaPair = ct.optionContactOmegaPair, compliance = ct.optionContactCompliance,
         pressureOn = pr != null, pressure = if (pr != null) pr.copyOf(n) else FloatArray(0),
@@ -807,14 +811,15 @@ fun BodyState.pierceSnapshot(): PierceSnapshot {
 
 /**
  * Входы CCD и сборки касаний для карты: звать после списка пар (ContactSolveHook.beforeCcd или позже — список ближних
- * до конца подготовки тот же).
+ * до конца подготовки тот же). [chain] — для цепочки тика (кусок 7): ближние там — пары широкой фазы карты, список
+ * Kotlin не нужен (у свежего мира и после островов он и не совпадает с парами мира).
  */
-fun BodyState.exportContactPrepare(): ContactPrepareExport {
+fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport {
     val ct = contacts ?: error("нет касаний")
     check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
     check(!ct.optionXpbdWarmStart) { "перенос множителей касаний (CT_WARM=1) на карту не перенесён" }
-    check(ct.nearIsPairs) { "список пар острова (IslandBroadphase) на карту не перенесён" }
-    val nn = ct.nearN
+    check(chain || ct.nearIsPairs) { "список пар острова (IslandBroadphase) на карту не перенесён" }
+    val nn = if (chain) 0 else ct.nearN
     val rp = ct.rest
     val pierceOn = ct.pierceSearchOn
     fun take(a: FloatArray) = FloatArray(n) { if (it < a.size) a[it] else 0.0f }

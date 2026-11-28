@@ -25,6 +25,9 @@ import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
 import io.github.some_example_name.physics.exportJoints
 import io.github.some_example_name.physics.jointsSnapshot
+import io.github.some_example_name.physics.PLASTIC_HOLD
+import io.github.some_example_name.physics.noSleepers
+import io.github.some_example_name.physics.plasticHolds
 import io.github.some_example_name.physics.dragSnapshot
 import io.github.some_example_name.physics.drainIntegrateMarks
 import io.github.some_example_name.physics.exportSubstep
@@ -114,13 +117,15 @@ fun main(args: Array<String>) {
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
     System.getProperty("cuda.contactScene")?.toIntOrNull()?.let { contactSceneReport(pool, it); exitProcess(0) }
     // -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в), без большого мира: быстрая сверка куска 5.
-    // -Dcuda.only=wall — только поезд в стенку (часть 7г).
+    // -Dcuda.only=wall — только поезд в стенку (часть 7г); -Dcuda.only=chain — только тики целиком на карте (часть 9) на
+    // сценах со столкновением и со стенкой.
     val only = System.getProperty("cuda.only")
-    if (only == "contacts" || only == "wall") {
+    if (only == "contacts" || only == "wall" || only == "chain") {
         val ok = CudaDriver.open().use { cu ->
             cu.usePrimaryContext(cu.device(0))
             CudaSubstep(cu, ptx).use { gpu ->
                 if (only == "wall") contactSolveCheck(pool, gpu, DT / SUBSTEPS, WALL_TICKS, wall = true)
+                else if (only == "chain") chainScenes(pool, gpu, DT / SUBSTEPS)
                 else fdlibmCheck(gpu) && contactSolveCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
                     growthBuildCheck(pool, gpu, DT / SUBSTEPS, GROW_BUILD_TICKS) && ccdCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
                     contactSolveCheck(pool, gpu, DT / SUBSTEPS, WALL_TICKS, wall = true)
@@ -165,6 +170,12 @@ fun main(args: Array<String>) {
         cu.usePrimaryContext(dev)
         CudaSubstep(cu, ptx).use { gpu ->
             println("CUDA_SUBSTEP карта «${cu.deviceName(dev)}», регистров у ядра блока ${gpu.registers}")
+            // -Dcuda.only=chainTime — только время тика цепочки на этом мире (с касаниями), без сверки: -Pcells=1000000.
+            if (only == "chainTime") {
+                st.contactsOn = true
+                chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
+                return@use
+            }
             // -Dcuda.only=joints — только липучки (часть 5б) на этом мире.
             if (only == "joints") {
                 st.contactsOn = false
@@ -195,6 +206,12 @@ fun main(args: Array<String>) {
             if (allOk && !growthBuildCheck(pool, gpu, h, GROW_BUILD_TICKS)) allOk = false
             if (allOk && !ccdCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
             if (allOk && !contactSolveCheck(pool, gpu, h, WALL_TICKS, wall = true)) allOk = false
+            if (allOk && !chainScenes(pool, gpu, h)) allOk = false
+            // Тики целиком на большом мире — с касаниями (у частей 4–6 они выключены) и дыханием.
+            st.contactsOn = true
+            if (allOk && !chainTicks(world, gpu, h, CHAIN_TICKS, "мир геномов", { t -> breathe(world, breathing, warm + 100 + t) })) allOk = false
+            if (allOk) chainTimes(world, gpu, h, CHAIN_TIME_TICKS, "мир геномов")
+            st.contactsOn = false
             // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
             st.contactsOn = false
             times(st, gpu, h, pool)
@@ -567,6 +584,166 @@ private fun jointTicks(world: StandWorld, breathing: List<StandBody>, gpu: CudaS
         "${torn - tornFirst}), групп учёта импульса, слитых липучками, $merged, удержание неподвижной частицей есть — побитово: " +
         "положения, скорости, учёт импульса, общий предел после липучек, живые и порванные (порядок разрыва)")
     return true
+}
+
+/**
+ * Часть 9: тики целиком на карте одной цепочкой (кусок 7, CudaTick). Мир [world] заливается на карту один раз; дальше каждый
+ * тик — входы у Kotlin ([inputs] сцены, затем StandWorld.stepInputs), карте — вход тика и липучки, тик карты цепочкой; тик
+ * Kotlin — весь solveTick (PhysicsWorld.stepSolverOnly). После тика — x, y, prevX, prevY, vx, vy всех частиц, длины и
+ * площади покоя (пластичность), её выдержки и хэш физики, как в StateHash, — побитово. Тик с событием топологии у Kotlin
+ * (или с флагом карты) — не сверяется: мир заливается заново, таких тиков считается отдельно.
+ */
+private fun chainTicks(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, scene: String,
+                       inputs: (Int) -> Unit = {}): Boolean {
+    val st = world.world.state
+    if (!st.noSleepers()) { println("CUDA_SUBSTEP тики на карте ($scene): в мире спящие — цепочка сна не знает"); return false }
+    if (st.boundsOn) { println("CUDA_SUBSTEP тики на карте ($scene): рамка мира — кость у рамки на карту не перенесена"); return false }
+    // Пластичность течёт после PLASTIC_HOLD тиков растяжения подряд — за тики сверки не дождаться: выдержки у обеих сторон
+    // сразу на пороге (состояние мира до заливки), течёт всё, что растянуто сверх порога уже в первом тике.
+    if (st.conHold.size < st.conA.size) st.conHold = st.conHold.copyOf(st.conA.size)   // как в applyPlasticity
+    if (st.triHold.size < st.triA.size) st.triHold = st.triHold.copyOf(st.triA.size)
+    java.util.Arrays.fill(st.conHold, 0, st.conCount, PLASTIC_HOLD.toByte())
+    java.util.Arrays.fill(st.triHold, 0, st.triCount, PLASTIC_HOLD.toByte())
+    val chain = CudaTick(gpu, h)
+    chain.start(st)
+    val n0 = st.n
+    var same = 0; var reuploads = 0; var contactTicks = 0; var plasticMoved = 0
+    val gx = FloatArray(n0); val gy = FloatArray(n0); val qx = FloatArray(n0); val qy = FloatArray(n0)
+    val vx = FloatArray(n0); val vy = FloatArray(n0)
+    // -Dcuda.chainSteps=1 — разбор: части тика карты идут в точках ловушки Kotlin внутри подшага, после каждой — сверка.
+    val phased = System.getProperty("cuda.chainSteps") == "1"
+    for (t in 0 until ticks) {
+        val name = "тики на карте ($scene), тик ${t + 1}"
+        inputs(t)
+        world.stepInputs()
+        val fastAllowed = st.velocityFastNow(0)
+        if (phased) chain.beginTick(st.exportTickInput(), st.exportJoints())
+        else chain.tick(st.exportTickInput(), st.exportJoints(), fastAllowed)
+        if (phased) st.dbgContactHook = chainProbe(chain, gpu, "$name, подшаг", fastAllowed)
+        val stamp = st.structureStamp()
+        val rest0 = st.conRest.copyOf(st.conCount)
+        world.world.stepSolverOnly()
+        if (phased) { st.dbgContactHook = null; chain.endTick() }
+        val err = gpu.errors()
+        if (st.structureStamp() != stamp) {
+            // Событие топологии у Kotlin: его тик карта не повторяет — заливка заново.
+            reuploads++; chain.start(st); continue
+        }
+        if (err != 0 || chain.overflow()) {
+            println("CUDA_SUBSTEP $name: флаги карты $err, нехватка места широкой фазы ${chain.overflow()}, а у Kotlin событий " +
+                "не было"); return false
+        }
+        val n = st.n
+        gpu.readPositions(gx, gy); gpu.readPrev(qx, qy); gpu.readVelocities(vx, vy)
+        fun same(what: String, g: FloatArray, k: FloatArray, count: Int): Boolean {
+            for (i in 0 until count) if (g[i].toRawBits() != k[i].toRawBits()) {
+                println("CUDA_SUBSTEP $name: $what расходится у #$i — карта ${g[i]}, Kotlin ${k[i]}"); return false
+            }
+            return true
+        }
+        val cr = FloatArray(st.conCount); gpu.readConRest(cr)
+        val tr = FloatArray(st.triCount); gpu.readTriRest2(tr)
+        val (gh, gt) = gpu.plasticHolds(); val (kh, kt) = st.plasticHolds()
+        if (!same("x", gx, st.px, n) || !same("y", gy, st.py, n) || !same("prevX", qx, st.prevX, n) ||
+            !same("prevY", qy, st.prevY, n) || !same("vx", vx, st.vx, n) || !same("vy", vy, st.vy, n) ||
+            !same("длина покоя", cr, st.conRest, st.conCount) || !same("площадь покоя", tr, st.triRestArea2, st.triCount)) return false
+        if (!gh.contentEquals(kh) || !gt.contentEquals(kt)) { println("CUDA_SUBSTEP $name: выдержки пластичности расходятся"); return false }
+        val hg = CudaTick.physicsHash(gx, gy, vx, vy, n); val hk = CudaTick.physicsHash(st.px, st.py, st.vx, st.vy, n)
+        if (hg != hk) { println("CUDA_SUBSTEP $name: хэш физики — карта $hg, Kotlin $hk"); return false }
+        same++
+        if (st.contactStats()[0] > 0) contactTicks++
+        for (c in 0 until st.conCount) if (st.conRest[c] != rest0[c]) { plasticMoved++; break }
+    }
+    if (same == 0) { println("CUDA_SUBSTEP тики на карте ($scene): ни одного тика без событий — не проверено"); return false }
+    println("CUDA_SUBSTEP тики на карте ($scene): $same из $ticks тиков подряд целиком цепочкой (с касаниями в конце тика " +
+        "$contactTicks, с течением пластичности $plasticMoved; заливок заново после событий Kotlin $reuploads) — побитово: x, y, " +
+        "prevX, prevY, vx, vy, длины и площади покоя, выдержки пластичности, хэш физики как в StateHash")
+    return true
+}
+
+/**
+ * Разбор части 9: ловушка Kotlin ведёт части тика карты в своих точках подшага и сверяет после каждой — обход блоков (до
+ * пар), пары, подготовка (CCD, сборка), решение, скорости, снятие импульса. Первое расхождение печатается и останавливает
+ * Kotlin (исключением — сверке дальше идти незачем).
+ */
+private fun chainProbe(chain: CudaTick, gpu: CudaSubstep, name: String, fastAllowed: Boolean): ContactSolveHook = object : ContactSolveHook {
+    fun stop(state: BodyState, step: Int, what: String, ok: Boolean) {
+        if (ok) return
+        throw IllegalStateException("$name ${step + 1}: расхождение после части «$what» (флаги карты ${gpu.errors()})")
+    }
+    override fun beforePairs(state: BodyState, step: Int) {
+        chain.blocks(step)
+        stop(state, step, "обход блоков", noErrors(gpu, "$name ${step + 1}", state, 0) && samePositions(state, gpu, "$name ${step + 1}, обход блоков"))
+    }
+    override fun beforeCcd(state: BodyState, step: Int) {
+        chain.pairs(step)
+        val k = state.contactPairsSnapshot(); val g = gpu.broadphase.result()
+        stop(state, step, "пары", g.pairA.contentEquals(k.pairA) && g.pairB.contentEquals(k.pairB))
+    }
+    override fun beforeNote(state: BodyState, step: Int) {
+        chain.prepare(step)
+        val gc = gpu.chainContactCount(); val kc = state.contactStats()[0]
+        if (gc != kc) println("  касаний: карта $gc, Kotlin $kc")
+        stop(state, step, "подготовка", samePositions(state, gpu, "$name ${step + 1}, подготовка") && gc == kc &&
+            sameBuild(gpu.contactList(), state.exportContacts(), "$name ${step + 1}, список касаний"))
+    }
+    override fun before(state: BodyState, step: Int) {
+        stop(state, step, "учёт импульса касаний", !state.cancelSpinOn || sameGroups(state, gpu, "$name ${step + 1}"))
+    }
+    override fun after(state: BodyState, step: Int) {
+        chain.solve()
+        val g = gpu.contactResult(); val k = state.contactSolveSnapshot()
+        fun same(what: String, a: FloatArray, b: FloatArray): Boolean {
+            for (q in a.indices) if (q < b.size && a[q].toRawBits() != b[q].toRawBits()) {
+                println("  $what расходится у #$q — карта ${a[q]}, Kotlin ${b[q]}"); return false
+            }
+            return true
+        }
+        val fields = same("нормаль x", g.nx, k.nx) && same("множитель", g.lam, k.lam) && same("накопленный", g.lamTot, k.lamTot) &&
+            same("перенесённый", g.lamInit, k.lamInit) && g.kind.contentEquals(k.kind).also { if (!it) println("  виды расходятся") } &&
+            same("центр кости x", g.boneCx, k.boneCx) && same("давление", g.pressure, k.pressure)
+        stop(state, step, "решение касаний", fields && samePositions(state, gpu, "$name ${step + 1}, решение"))
+    }
+    override fun afterVelocities(state: BodyState, step: Int) {
+        chain.velocities(step, fastAllowed)
+        stop(state, step, "скорости", samePositions(state, gpu, "$name ${step + 1}") && sameVelocities(state, gpu, "$name ${step + 1}, скорости"))
+    }
+    override fun afterCancel(state: BodyState, step: Int) {
+        chain.cancel(step)
+        stop(state, step, "снятие импульса", sameVelocities(state, gpu, "$name ${step + 1}, снятие"))
+    }
+}
+
+/**
+ * Время тика цепочки на карте (по событиям CUDA, со всеми стадиями): мир [world] заливается, Kotlin делает входы одного
+ * тика, дальше карта [ticks] раз считает тик с этими входами (биты дальше не сверяются — это замер): сначала тики с метками
+ * частей, затем тики подряд без меток. Печатает мс на тик и части.
+ */
+private fun chainTimes(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: Int, scene: String) {
+    val st = world.world.state
+    val chain = CudaTick(gpu, h)
+    chain.start(st)
+    world.stepInputs()
+    val input = st.exportTickInput(); val joints = st.exportJoints(); val fast = st.velocityFastNow(0)
+    repeat(2) { chain.tick(input, joints, fast) }
+    val parts = DoubleArray(7)
+    repeat(ticks) { chain.tickProfiled(input, joints, fast, parts) }
+    val whole = gpu.timed(ticks) { chain.tick(input, joints, fast) }
+    val names = arrayOf("начало", "обход блоков", "пары", "подготовка касаний", "решение касаний", "скорости", "конец")
+    println("CUDA_SUBSTEP время тика цепочки ($scene, частиц ${st.n}): %.2f мс на тик (флаги %d, нехватка места %s); по частям: "
+        .format(whole, gpu.errors(), chain.overflow()) + names.indices.joinToString("; ") { "%s %.2f".format(names[it], parts[it] / ticks) })
+}
+
+/** Тиков части 9 на сцену. */
+private const val CHAIN_TICKS = 12
+/** Тиков замера цепочки (и с метками частей, и подряд). */
+private const val CHAIN_TIME_TICKS = 5
+
+/** Часть 9 на сценах касаний: столкновение и поезд в стенку (-Dcuda.contactSpeed, по умолчанию 0.5 связи за тик) — свежие миры. */
+private fun chainScenes(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float): Boolean {
+    val speed = System.getProperty("cuda.contactSpeed")?.toDoubleOrNull() ?: 0.5
+    return chainTicks(contactWorld(pool, speed = speed).first, gpu, h, CHAIN_TICKS, "столкновение, $speed связи за тик") &&
+        chainTicks(wallWorld(pool, speed = speed).first, gpu, h, WALL_TICKS, "поезд в стенку, $speed связи за тик")
 }
 
 /** Липучек в части 5б (сколько организмов связать с соседями). */

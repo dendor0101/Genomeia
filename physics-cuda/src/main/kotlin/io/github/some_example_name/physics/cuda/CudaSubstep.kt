@@ -3,6 +3,7 @@ package io.github.some_example_name.physics.cuda
 import io.github.some_example_name.physics.ContactPrepareExport
 import io.github.some_example_name.physics.ContactExport
 import io.github.some_example_name.physics.JointsExport
+import io.github.some_example_name.physics.PlasticExport
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
@@ -299,6 +300,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val contactOwned = ArrayList<Long>()
     private var ce: ContactExport? = null
     private var ctM = 0; private var ctNb = 0; private var ctTable = 0; private var ctBackwards = false
+    private var ctCap = 0; private var dCtDir = 0L
     private var dCtNx = 0L; private var dCtNy = 0L; private var dCtLamTot = 0L; private var dCtLamInit = 0L; private var dCtLam = 0L
     private var dCtKind = 0L; private var dCtKill = 0L; private var dCtPressure = 0L; private var dCtPressureN = 0L
     private var dCtBoneM = 0L; private var dCtBoneCx = 0L; private var dCtBoneCy = 0L; private var dCtBoneI = 0L
@@ -315,13 +317,18 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * С подготовкой ([build]: CCD — кусок 5ж, сборка — 5е) список Kotlin не заливается: место под касания — по числу
      * ближних пар (касаний не больше), CCD делает [contactCcd], сам список и его длину даёт [contactBuild]. Остальное из [x]
      * (по частице, по кости, глубокие с начала подшага для позиционного прохода) — как без подготовки.
+     *
+     * Цепочка тика ([chain], кусок 7): касания заливаются один раз и живут на карте; ближние пары — список пар широкой
+     * фазы [chain] (её место — место касаний), их число — её счётчик на карте; запись покоя пары карта ищет сама.
      */
-    fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null) {
+    fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null, chain: CudaBroadphase? = null) {
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
         ce = x; cb = build
+        require(chain == null || build != null) { "цепочке тика нужна подготовка касаний" }
         val m = if (build != null) 0 else x.count
-        val cap = if (build != null) maxOf(1, build.nearN) else m
+        val cap = if (chain != null) chain.pairRoom else if (build != null) maxOf(1, build.nearN) else m
+        ctCap = cap
         val n = e.n; val nb = x.boneM.size
         ctM = m; ctNb = nb
         ctBackwards = if (x.sweepFlip) !x.backwards else x.backwards
@@ -361,8 +368,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); b(ByteArray(cap))
         fixedCount = 0
         // сборка (кусок 5е): ближние пары, записи покоя, по паре — флаг, расстояние касания и место; число касаний
-        val near = build?.nearN ?: 0
-        i(build?.nearA ?: IntArray(0)); i(build?.nearB ?: IntArray(0)); i(build?.nearRestSlot ?: IntArray(0))
+        val near = if (chain != null) cap else build?.nearN ?: 0
+        if (chain != null) { p.add(chain.pairAPtr); p.add(chain.pairBPtr); i(IntArray(cap) { -2 }) }
+        else { i(build?.nearA ?: IntArray(0)); i(build?.nearB ?: IntArray(0)); i(build?.nearRestSlot ?: IntArray(0)) }
         i(build?.restStart ?: IntArray(0)); i(build?.restOther ?: IntArray(0)); f(build?.restDist ?: FloatArray(0))
         b(build?.restSpacing ?: ByteArray(0))
         dCbFlag = i(IntArray(near)); dCbRR = f(FloatArray(near)); i(IntArray(near)); dCbCount = i(IntArray(1))
@@ -371,7 +379,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val verts = build?.verts ?: IntArray(0)
         i(verts); f(FloatArray(n)); i(IntArray(n)); dCcdDeep = b(ByteArray(n)); i(IntArray(maxOf(1, verts.size)))
         f(FloatArray(nb)); i(IntArray(nb)); i(IntArray(nb)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n))
-        dCcdState = i(IntArray(4))
+        // [4] — есть глубокие с начала подшага (их метит CCD; без CCD на карте — по списку Kotlin): без них и без касаний
+        // массы костей не пересчитываются (updateBones)
+        dCcdState = i(IntArray(5).also { if (x.startDeep.isNotEmpty()) it[4] = 1 })
         // поиск пробоя (кусок 5з): рёбра контура, подвижные вершины, границы отсева, группы касаний и клетки без касаний;
         // по паре — число и место её рёбер; найденные рёбра (места на max(64, пар) — их бывают единицы); список пробитых
         // рёбер (уже лежащие в нём и место под найденные); состояние
@@ -384,6 +394,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(IntArray(near)); i(IntArray(near)); i(IntArray(2 * pcCap))
         dPierceA = i(pierce0.copyOf(pierce0.size + pcCap)); dPierceB = i((build?.pierceB ?: IntArray(0)).copyOf(pierce0.size + pcCap))
         dPierceState = i(IntArray(2))
+        // счётчики на карте (кусок 7): касаний (у сборки — её итог), ближних пар (в цепочке — пар широкой фазы), направление
+        if (build != null) p.add(dCbCount) else i(intArrayOf(m))
+        if (chain != null) p.add(chain.pairCountPtr) else i(intArrayOf(near))
+        dCtDir = i(intArrayOf(ctBackwards.i()))
         ctPointers = p
         ctInts = intArrayOf(m, ctBackwards.i(), x.killOn.i(), x.bonesOn.i(), x.pressureOn.i(), x.startDeep.size, table - 1, nb,
             near, (build?.restOn ?: false).i(), (build?.orgOn ?: false).i(), (build?.rampOn ?: false).i(), verts.size,
@@ -634,6 +648,139 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (fixedCount > 0) MemoryStack.stackPush().use { stack ->
             cu.launch(fxRestitutionKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done())
         }
+    }
+
+    // --- цепочка тика (кусок 7): стадия касаний подшага целиком на карте, хост ничего не читает ---
+
+    private val ctSetDirKernel = cu.function(module, "ct_set_dir")
+    private val ctStartDeepFlagsKernel = cu.function(module, "ct_start_deep_flags")
+    private val pcBoundsMoversKernel = cu.function(module, "pc_bounds_movers")
+    private val ctEventsKernel = cu.function(module, "ct_events")
+    private val ctPressureClearKernel = cu.function(module, "ct_pressure_clear")
+    private val plasticLinksKernel = cu.function(module, "plastic_links")
+    private val plasticTrisKernel = cu.function(module, "plastic_tris")
+    private var chainBackwards = false
+
+    private fun one(kernel: Long, threads: Int) =
+        MemoryStack.stackPush().use { stack -> cu.launch(kernel, 1, threads, 0, KernelArgs(stack, 0).done()) }
+
+    /** Начало цепочки (касания залиты [contactUpload] с chain): направление обхода касаний — как у Kotlin до переключения. */
+    fun chainStart() { chainBackwards = ce?.backwards ?: false }
+
+    /** Начало тика цепочки: давление касаний тика с нуля (solveTick). */
+    fun chainTickBegin() { if (ce != null) run(ctPressureClearKernel, e.n) }
+
+    /**
+     * Стадия касаний подшага в цепочке (prepareContactStage + solveContacts): широкая фаза — если [update] (чётный подшаг;
+     * [full] и [staticRebuild] — как решил бы Kotlin), CCD, поиск пробоя (границы — при обновлении пар), сборка, учёт
+     * импульса, направление обхода, массы костей, решение, упоры, события (гибель, пробой — флаг 512). Запуски — на место
+     * касаний, счётчики — на карте.
+     */
+    fun chainContacts(update: Boolean, full: Boolean, staticRebuild: Boolean) {
+        chainPairs(update, full, staticRebuild)
+        chainPrepare(update)
+        chainSolve()
+    }
+
+    /** Часть стадии касаний цепочки: обновление списка пар (если [update]). */
+    fun chainPairs(update: Boolean, full: Boolean, staticRebuild: Boolean) {
+        if (ce == null || cb == null) return
+        if (update) broadphase.updateResident(full, staticRebuild)
+    }
+
+    /** Часть стадии касаний цепочки: CCD, поиск пробоя ([update] — пересчёт границ), сборка списка, учёт импульса. */
+    fun chainPrepare(update: Boolean) {
+        val b = cb ?: return
+        if (ce == null) return
+        val cap = ctCap; val nb = ctNb
+        run(ccdResetKernel, maxOf(b.verts.size, nb))
+        run(ccdPairsKernel, cap)
+        one(ccdListKernel, 1024)
+        one(ccdFinishKernel, 1)
+        if (b.pierceOn) {
+            if (update) run(pcBoundsMoversKernel, b.verts.size)
+            run(pcCountKernel, cap); one(pcScanKernel, 1024); run(pcWriteKernel, cap); one(pcListKernel, 1)
+        }
+        run(cbFlagsKernel, cap); one(cbScanKernel, 1024); run(cbWriteKernel, cap)
+        if (e.cancelSpinOn) run(momNoteKernel, cap)
+    }
+
+    /** Часть стадии касаний цепочки: направление обхода, массы костей, решение, упоры, события. */
+    fun chainSolve() {
+        val x = ce ?: return
+        val b = cb ?: return
+        val cap = ctCap; val n = e.n; val nb = ctNb
+        if (x.sweepFlip) chainBackwards = !chainBackwards
+        MemoryStack.stackPush().use { stack -> cu.launch(ctSetDirKernel, 1, 1, 0, KernelArgs(stack, 1).int(chainBackwards.i()).done()) }
+        run(ctClearKernel, n)
+        if (x.bonesOn && nb > 0) { run(ctBonesKernel, nb, ORG_THREADS); run(ctBtClearKernel, ctTable); run(ctBtCountKernel, cap) }
+        if (x.killOn) run(ctStartDeepFlagsKernel, b.verts.size)
+        run(ctSolveKernel, cap)
+        run(ctCountKernel, cap); one(ctScanKernel, 1024); run(ctFillKernel, cap)
+        runWith(ctAccumulateKernel, n, 0)
+        run(ctCapKernel, cap); run(ctApplyKernel, n)
+        if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        one(fxListKernel, 1024)
+        for (sweep in 0 until FIXED_SWEEPS) {
+            run(fxSweepClearKernel, maxOf(n, cap))
+            runWith(fxZKernel, cap, 0); runWith(fxZKernel, cap, 1); runWith(fxSolveKernel, cap, sweep)
+            run(ctCountKernel, cap); one(ctScanKernel, 1024); run(ctFillKernel, cap)
+            runWith(ctAccumulateKernel, n, 1); run(ctCapKernel, cap); run(ctApplyKernel, n)
+            if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        }
+        run(ctEventsKernel, n)
+    }
+
+    /** Число касаний цепочки на карте (итог сборки) — для разбора; заодно его видят [contactList] и [contactResult]. */
+    fun chainContactCount(): Int { val a = IntArray(1); cu.readInts(dCbCount, a); ctM = a[0]; return a[0] }
+
+    /** Частицы касаний для быстрого прохода скоростей в цепочке (markVelocityTouched): на место касаний. */
+    fun chainMarkTouched() {
+        if (ce == null) return
+        run(rsTouchedKernel, ctCap)
+        if (ctNb > 0) run(rsTouchedBonesKernel, ctNb, ORG_THREADS)
+    }
+
+    /** Отскок касаний и упоров в цепочке: без касаний ядра ничего не делают (их число на карте). */
+    fun chainRestitution() {
+        val x = ce ?: return
+        if (x.restitution <= 0.0f) return
+        one(rsSolveKernel, RS_THREADS)
+        one(fxRestitutionKernel, RS_THREADS)
+    }
+
+    private val plasticOwned = ArrayList<Long>()
+    private var plastic: PlasticExport? = null
+    private var dConGone = 0L; private var dConHold = 0L; private var dTriHold = 0L
+
+    /** Пластичность тика (applyPlasticity): мёртвые рёбра и выдержки — на карту; дальше выдержки живут там. */
+    fun plasticUpload(p: PlasticExport) {
+        for (ptr in plasticOwned) cu.free(ptr); plasticOwned.clear()
+        plastic = p
+        dConGone = cu.uploadBytes(p.conGone).also { plasticOwned.add(it) }
+        dConHold = cu.uploadBytes(p.conHold).also { plasticOwned.add(it) }
+        dTriHold = cu.uploadBytes(p.triHold).also { plasticOwned.add(it) }
+    }
+
+    /** Пластичность раз в тик после подшагов: связи, затем треугольники (каждый сам по себе). */
+    fun plasticity() {
+        val p = plastic ?: return
+        if (!p.on) return
+        val links = p.conGone.size; val tris = p.triHold.size
+        if (links > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(plasticLinksKernel, (links + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
+                KernelArgs(stack, 6).ptr(dConGone).ptr(dConHold).int(links).float(p.k).float(p.yieldStrain).int(p.holdMax).done())
+        }
+        if (tris > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(plasticTrisKernel, (tris + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
+                KernelArgs(stack, 5).ptr(dTriHold).int(tris).float(p.k).float(p.yieldStrain).int(p.holdMax).done())
+        }
+    }
+
+    /** Выдержки пластичности на карте: связей и треугольников. */
+    fun plasticHolds(): Pair<ByteArray, ByteArray> {
+        val p = plastic ?: return ByteArray(0) to ByteArray(0)
+        return readBytes(dConHold, p.conGone.size) to readBytes(dTriHold, p.triHold.size)
     }
 
     /** Итог прохода касаний на карте: поля касаний, массы и центры костей, заявки на гибель, давление. */
@@ -1029,6 +1176,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     }
 
     /** [reps] запусков [run] подряд; время карты на запуск, мс (события CUDA). */
+    /** Метка времени карты (событие CUDA в очереди) — для замера частей тика ([elapsed], затем [dropStamp]). */
+    fun stamp(): Long { val ev = cu.event(); cu.record(ev); return ev }
+    fun elapsed(a: Long, b: Long): Float { cu.waitEvent(b); return cu.elapsedMs(a, b) }
+    fun dropStamp(ev: Long) = cu.destroyEvent(ev)
+
     fun timed(reps: Int, run: () -> Unit): Double {
         val start = cu.event(); val end = cu.event()
         try {
@@ -1048,6 +1200,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
         clearJoints()
+        for (ptr in plasticOwned) cu.free(ptr)
+        plasticOwned.clear()
         broadphase.close()
         cu.unload(module)
     }

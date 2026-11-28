@@ -32,6 +32,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     private val pairKeepKernel = fn("bp_pair_keep")
     private val mergeKernel = fn("bp_merge")
     private val roomKernel = fn("bp_room")
+    private val rollKernel = fn("bp_roll")
     private val probeKernel = fn("pair_probe")
     private val sortTilesKernel = fn("sort_tiles")
     private val sortMergeKernel = fn("sort_merge")
@@ -66,14 +67,19 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
      * с нужным местом ([update]). Флаг 128 (ERR_BP_ROOM) — партнёров у одной клетки больше BP_CAND, 256 (ERR_BP_DUAL) —
      * клетка в обеих сетках сразу: поиск соседей на карте опирается на то, что у Kotlin так не бывает.
      */
-    fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0) {
+    fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0, resident: Boolean = false) {
         for (ptr in owned) cu.free(ptr)
         owned.clear()
         ex = x
         n = x.bpX.size; verts = x.verts.size; oldN = x.pairA.size
-        roomEntries = maxOf(2 * (x.gridKey.size + 4 * verts) + 1024, minEntries)
-        roomStatic = maxOf(x.staticKey.size + 4 * verts + 1024, minStatic)
-        roomPairs = maxOf(2 * oldN + 48 * verts + 1024, minPairs)
+        // В цепочке тика ([resident]) залить заново с нужным местом нечем: место — с большим запасом (след клетки на оси
+        // мира бывает в DDA_MAX ячеек), нехватка — ошибка тика ([overflow]).
+        roomEntries = maxOf(if (resident) 2 * (x.gridKey.size + 8 * verts) + 16 * DDA_MAX else 2 * (x.gridKey.size + 4 * verts) + 1024, minEntries)
+        roomStatic = maxOf(x.staticKey.size + (if (resident) 8 else 4) * verts + 1024, minStatic)
+        // Пар у вершины контура единицы (сцены касаний — до 2–4 в толпе): 16 на вершину — запас, а не 64 (на миллионе частиц
+        // место под пары и касания — гигабайты карты).
+        roomPairs = maxOf(if (resident) 4 * oldN + 16 * verts + 65536 else 2 * oldN + 48 * verts + 1024, minPairs)
+        oldCap = if (resident) maxOf(oldN, roomPairs) else maxOf(1, oldN)
         val v1 = maxOf(1, verts)
         val p = ArrayList<Long>()
         fun keep(ptr: Long) = ptr.also { owned.add(it); p.add(it) }
@@ -94,8 +100,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         dNV2 = i(IntArray(roomEntries))
         dSKey = l(x.staticKey, roomStatic); dSV = i(x.staticV.copyOf(roomStatic)); dSKey2 = l(LongArray(0), roomStatic)
         dSV2 = i(IntArray(roomStatic))
-        i(x.pairA); i(x.pairB); dPFlag = i(IntArray(maxOf(1, oldN))); dPStart = i(IntArray(maxOf(1, oldN)))
-        l(LongArray(0), maxOf(1, oldN))
+        i(x.pairA.copyOf(oldCap)); i(x.pairB.copyOf(oldCap)); dPFlag = i(IntArray(oldCap)); dPStart = i(IntArray(oldCap))
+        l(LongArray(0), oldCap)
         dQNew = i(IntArray(v1)); dQLow = i(IntArray(v1)); dQNewStart = i(IntArray(v1)); dQLowStart = i(IntArray(v1))
         l(LongArray(0), roomPairs); dLowKey = l(LongArray(0), roomPairs); dLowKey2 = l(LongArray(0), roomPairs)
         dZero = i(IntArray(roomPairs)); dZero2 = i(IntArray(roomPairs)); dPairA = i(IntArray(roomPairs)); dPairB = i(IntArray(roomPairs))
@@ -106,6 +112,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         val ints = intArrayOf(n, verts, x.full.i(), x.staticRebuild.i(), (x.cellGroup != null).i(), x.restTouchOn.i(),
             roomEntries, roomStatic, roomPairs)
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
+        worldPointers = p; worldInts = ints; worldFloats = floats
         writeWorld(p, ints, floats)
         // Записи сеток у Kotlin — в порядке его хеш-таблиц; поиск на карте — двоичный, по упорядоченным.
         sort(dGKey, dGV, dGKey2, dGV2, GRID, roomEntries)
@@ -195,7 +202,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     fun update() {
         val x = ex ?: error("широкая фаза не залита")
         repeat(MAX_REGROWS) {
-            pass(x)
+            pass(x.full, x.staticRebuild, oldN)
             val c = IntArray(COUNTS); cu.readInts(dCount, c)
             if (c[OVER] == 0) return
             regrows++
@@ -205,11 +212,41 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         error("широкая фаза: места не хватило и после $MAX_REGROWS заливок — ${roomReport()}")
     }
 
-    private fun pass(x: ContactPairsExport) {
+    // --- цепочка тика (кусок 7): широкая фаза живёт на карте между подшагами ---
+
+    private var oldCap = 0
+    private var worldPointers: List<Long> = emptyList()
+    private var worldInts = IntArray(0)
+    private var worldFloats = FloatArray(0)
+
+    /**
+     * Обновление над тем, что уже на карте (залито [upload] с resident = true): [full] и [staticRebuild] — как решил бы
+     * Kotlin (bpValid, staticValid); затем новый список пар становится старым (bp_roll). Хост ничего не читает: нехватку
+     * места видно по [overflow] после тика.
+     */
+    fun updateResident(full: Boolean, staticRebuild: Boolean) {
+        if (worldInts[2] != full.i() || worldInts[3] != staticRebuild.i()) {
+            worldInts[2] = full.i(); worldInts[3] = staticRebuild.i()
+            writeWorld(worldPointers, worldInts, worldFloats)
+        }
+        pass(full, staticRebuild, oldCap)
+        run(rollKernel, roomPairs)
+    }
+
+    /** Не хватило места в цепочке (итоги урезаны, тик испорчен) — читается раз в тик. */
+    fun overflow(): Boolean { val c = IntArray(COUNTS); cu.readInts(dCount, c); return c[OVER] != 0 }
+
+    /** Для касаний цепочки: список пар на карте, его число (адрес счётчика), место под пары, подвижные вершины. */
+    internal val pairAPtr: Long get() = dPairA
+    internal val pairBPtr: Long get() = dPairB
+    internal val pairCountPtr: Long get() = countAt(PAIRS)
+    internal val pairRoom: Int get() = roomPairs
+
+    private fun pass(full: Boolean, staticRebuild: Boolean, oldLaunch: Int) {
         val v = verts
         run(beginKernel, v)
-        if (x.full) {
-            if (x.staticRebuild) {
+        if (full) {
+            if (staticRebuild) {
                 run(staticCountKernel, v)
                 scan(dVflag, dVstart, -1, v, STATIC)
                 room(0)
@@ -245,9 +282,9 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         room(3)
         run(queryKernel, v, { it.int(1) }, 1)
         sort(dLowKey, dZero, dLowKey2, dZero2, LOW, roomPairs)
-        run(pairFlagsKernel, oldN)
+        run(pairFlagsKernel, oldLaunch)
         scan(dPFlag, dPStart, OLD, 0, KEPT)
-        run(pairKeepKernel, oldN)
+        run(pairKeepKernel, oldLaunch)
         room(4)
         run(mergeKernel, roomPairs)
     }
@@ -297,5 +334,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         const val CANDIDATES = 256
         /** Заливок с большим местом подряд, после которых обновление считается невозможным. */
         const val MAX_REGROWS = 4
+        /** Самый длинный путь клетки в DDA (BoundaryContacts.DDA_MAX): запас места цепочки тика. */
+        const val DDA_MAX = 4096
     }
 }

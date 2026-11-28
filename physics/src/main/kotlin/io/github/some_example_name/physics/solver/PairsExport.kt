@@ -30,6 +30,8 @@ class ContactPairsExport(
     val contactRadius: FloatArray,
     /** Сторона ячейки и запас широкой фазы. */
     val cellSize: Float, val bpMargin: Float,
+    /** Перестройка всегда полная (запаса нет): цепочке тика на карте (кусок 7) — после первого обновления тоже. */
+    val alwaysFull: Boolean = false,
 )
 
 /** Состояние широкой фазы для карты: звать в ловушке beforePairs (до обновления списка пар). */
@@ -55,6 +57,7 @@ fun BodyState.exportContactPairs(): ContactPairsExport {
         verts = ct.verts.copyOf(ct.vertCount),
         update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid,
         full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
+        alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
         staticRebuild = !ct.staticValid,
         bpX = take(ct.bpX), bpY = take(ct.bpY), bpSweep = take(ct.bpSweep),
         movers = ct.movers.copyOf(ct.moverCount),

@@ -171,6 +171,10 @@ struct ContactWorld {
     const int* bndStart; const int* bndEnd; const int* bndOther; const int* bndOpp; const int* movers;
     float* pReach; float* pMove; const int* cellGroup; const unsigned char* noContact;
     int* pcCount; int* pcStart; int* pcFound; int* pierceA; int* pierceB; int* pierceState;
+    // counts on the card (the tick chain): the contacts (the build writes them: cbCount), the near pairs (the pairs of the
+    // broad phase) and the direction of the pass (ct_set_dir) - the kernels read them, the host does not; m and nearN
+    // below are the room
+    const int* mCount; const int* nearCount; int* dir;
     // ---- ints
     int m; int backwards; int killOn; int bonesOn; int pressureOn; int startDeepN; int btMask; int nb;
     int nearN; int restOn; int orgOn; int rampOn; int vertCount;
@@ -181,6 +185,11 @@ struct ContactWorld {
 };
 
 __constant__ ContactWorld C;
+
+// The counts of the contacts, of the near pairs and the direction of the pass, read on the card.
+__device__ __forceinline__ int ctM() { return *C.mCount; }
+__device__ __forceinline__ int ctNear() { return *C.nearCount; }
+__device__ __forceinline__ bool ctBack() { return *C.dir != 0; }
 
 // The broad phase of the contacts (piece 5i): its own PairWorld P, reads W.
 #include "pairs.cuh"
@@ -742,7 +751,7 @@ __device__ __forceinline__ void momNotePair(int i, int j) {
 
 extern "C" __global__ void momentum_note() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m) return;
+    if (c >= ctM()) return;
     momNotePair(C.cI[c], C.cJ[c]);
 }
 
@@ -1160,7 +1169,8 @@ extern "C" __global__ void ct_clear() {
 // its old centre, as there).
 extern "C" __global__ void ct_bones() {
     const int b = blockIdx.x * blockDim.x + threadIdx.x;
-    if (b >= C.nb) return;
+    // updateBones does nothing without contacts and cells deep from the start (ccdState[4]): the centres stay as they were.
+    if (b >= C.nb || (ctM() == 0 && C.ccdState[4] == 0)) return;
     float m = 0.0f, cx = 0.0f, cy = 0.0f;
     for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
         const int k = W.members[q];
@@ -1191,7 +1201,7 @@ extern "C" __global__ void ct_bt_clear() {
 // countBoneContacts: the overlapped contacts with a bone cell, by pairs "bone - neighbour".
 extern "C" __global__ void ct_bt_count() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m || !C.bone[c]) return;
+    if (c >= ctM() || !C.bone[c]) return;
     const int i = C.cI[c], j = C.cJ[c];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float rr = C.rr[c];
@@ -1213,7 +1223,7 @@ extern "C" __global__ void ct_start_deep() {
 // fields only.
 extern "C" __global__ void ct_solve() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m) return;
+    if (c >= ctM()) return;
     const int i = C.cI[c], j = C.cJ[c];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float d = __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
@@ -1261,7 +1271,7 @@ __device__ __forceinline__ bool ctHasForce(int c) { return C.ax[c] != 0.0f || C.
 // list - the contacts that moved (addForce), the second sum skips those whose force is zero (applyForces).
 extern "C" __global__ void ct_count() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m || !C.moved[c]) return;
+    if (c >= ctM() || !C.moved[c]) return;
     atomicAdd(&C.cnt[C.cI[c]], 1); atomicAdd(&C.cnt[C.cJ[c]], 1);
 }
 
@@ -1288,7 +1298,7 @@ extern "C" __global__ void ct_scan() {
 
 extern "C" __global__ void ct_fill() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m || !C.moved[c]) return;
+    if (c >= ctM() || !C.moved[c]) return;
     const int i = C.cI[c], j = C.cJ[c];
     C.list[C.start[i] + atomicAdd(&C.fill[i], 1)] = c;
     C.list[C.start[j] + atomicAdd(&C.fill[j], 1)] = c;
@@ -1301,7 +1311,7 @@ extern "C" __global__ void ct_fill() {
 extern "C" __global__ void ct_accumulate(int fixedPass) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= W.n || C.cnt[k] == 0) return;
-    const bool back = C.backwards && !fixedPass;
+    const bool back = ctBack() && !fixedPass;
     const int s0 = C.start[k], s1 = C.start[k + 1];
     for (int q = s0 + 1; q < s1; q++) {
         const int c = C.list[q];
@@ -1316,7 +1326,7 @@ extern "C" __global__ void ct_accumulate(int fixedPass) {
         const bool first = C.cI[c] == k;
         const float ax = first ? C.ax[c] : -C.ax[c], ay = first ? C.ay[c] : -C.ay[c];
         const float w = first ? C.wi[c] : C.wj[c];
-        if (rank < 0) rank = (back ? C.m - 1 - c : c) * 2 + (first ? 0 : 1);
+        if (rank < 0) rank = (back ? ctM() - 1 - c : c) * 2 + (first ? 0 : 1);
         fx = __fadd_rn(fx, ax); fy = __fadd_rn(fy, ay);
         if (w > fw) fw = w;
     }
@@ -1333,7 +1343,7 @@ extern "C" __global__ void ct_cap() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     // Only the contacts that moved in this pass (in the general pass a force implies it; in a sweep of the fixed contacts
     // the others keep the forces of the general pass, which applyForces of that sweep does not see).
-    if (c >= C.m || !C.moved[c] || !ctHasForce(c)) return;
+    if (c >= ctM() || !C.moved[c] || !ctHasForce(c)) return;
     const float si = C.frcS[C.cI[c]], sj = C.frcS[C.cJ[c]];
     const float s = si < sj ? si : sj;
     if (s < 1.0f) {
@@ -1440,7 +1450,7 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 // The stops of the substep: the contacts of kind KIND_FIXED after the general pass, in contact order (one block).
 extern "C" __global__ void fx_list() {
     __shared__ int part[1024];
-    const int m = C.m, t = threadIdx.x, T = blockDim.x;
+    const int m = ctM(), t = threadIdx.x, T = blockDim.x;
     const int per = (m + T - 1) / T;
     const int from = min(t * per, m), to = min(from + per, m);
     int s = 0;
@@ -1462,7 +1472,7 @@ extern "C" __global__ void fx_list() {
 extern "C" __global__ void fx_sweep_clear() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k < W.n) { C.cnt[k] = 0; C.fill[k] = 0; }
-    if (k < C.m) C.moved[k] = 0;
+    if (k < ctM()) C.moved[k] = 0;
 }
 
 // bumpZ: the stops of a soft cell overlapping now ([count] 0 - cleared, 1 - counted).
@@ -1656,7 +1666,7 @@ extern "C" __global__ void fx_restitution() {
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.
 extern "C" __global__ void contact_probe(long long* out) {
     out[0] = (long long)C.cI;
-    out[1] = (long long)C.pierceState;
+    out[1] = (long long)C.dir;
     out[2] = C.m;
     out[3] = C.pcCap;
     out[4] = __float_as_int(C.killDepth);
@@ -1680,7 +1690,7 @@ extern "C" __global__ void contact_probe(long long* out) {
 // thread 0 zeroes the state.
 extern "C" __global__ void ccd_reset() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
-    if (k == 0) { C.ccdState[0] = 0; C.ccdState[1] = 0; C.ccdState[2] = 0; C.ccdState[3] = 0; }
+    if (k == 0) { C.ccdState[0] = 0; C.ccdState[1] = 0; C.ccdState[2] = 0; C.ccdState[3] = 0; C.ccdState[4] = 0; }
     if (k < C.vertCount) {
         const int v = C.verts[k];
         C.toi[v] = 1.0f; C.ccdParent[v] = v; C.deep[v] = 0;
@@ -1693,7 +1703,7 @@ extern "C" __global__ void ccd_reset() {
 // quadratic equation within the substep.
 extern "C" __global__ void ccd_pairs() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= C.nearN) return;
+    if (p >= ctNear()) return;
     const int a = C.nearA[p], j = C.nearB[p];
     const float qax = W.prevX[a], qay = W.prevY[a], qjx = W.prevX[j], qjy = W.prevY[j];
     const float d0x = __fsub_rn(qax, qjx), d0y = __fsub_rn(qay, qjy);
@@ -1705,7 +1715,7 @@ extern "C" __global__ void ccd_pairs() {
     if (C.killOn) {
         const float depth = __fmul_rn(C.killDepth, jmax(ra, rj));
         if (d02 < __fmul_rn(depth, depth) && __fadd_rn(W.invMass[a], W.invMass[j]) > 0.0f && !(C.immune[a] || C.immune[j])) {
-            C.deep[a] = 1; C.deep[j] = 1;
+            C.deep[a] = 1; C.deep[j] = 1; C.ccdState[4] = 1;
         }
     }
     const float move2 = __fadd_rn(__fmul_rn(dvx, dvx), __fmul_rn(dvy, dvy));
@@ -1739,6 +1749,7 @@ extern "C" __global__ void ccd_pairs() {
 // threads, as ct_scan.
 extern "C" __global__ void ccd_list() {
     __shared__ int part[1024];
+    if (C.ccdState[0] == 0) return; // no impact (the chain launches it always; the host check skips it)
     const int n = C.vertCount, t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
     const int from = min(t * per, n), to = min(from + per, n);
@@ -1782,7 +1793,7 @@ __device__ __forceinline__ void ccdBack(int v, float back, int r) {
 // when anything was clamped, the island momentum back evenly per mass. The clamped cells into ccdState[1], the hit bones
 // into ccdState[3].
 extern "C" __global__ void ccd_finish() {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    if (blockIdx.x != 0 || threadIdx.x != 0 || C.ccdState[0] == 0) return;
     const int hits = C.ccdState[2];
     int clamps = 0, bonesHit = 0;
     if (C.bonesOn && C.nb > 0) {
@@ -1858,10 +1869,15 @@ extern "C" __global__ void ccd_finish() {
 // the tears.
 
 // pierceBoundsRange, one thread per movable contour cell: its own move and the bound of the search around it.
+__device__ __forceinline__ void pcBoundsOf(int v);
+
 extern "C" __global__ void pc_bounds() {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= C.moverN) return;
-    const int v = C.movers[a];
+    pcBoundsOf(C.movers[a]);
+}
+
+__device__ __forceinline__ void pcBoundsOf(int v) {
     const float mx = __fsub_rn(W.px[v], W.prevX[v]), my = __fsub_rn(W.py[v], W.prevY[v]);
     const float own2 = __fadd_rn(__fmul_rn(mx, mx), __fmul_rn(my, my));
     float maxMove2 = own2, maxLen2 = 0.0f;
@@ -1955,14 +1971,14 @@ __device__ int pcPair(int p, int* out) {
 
 extern "C" __global__ void pc_count() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= C.nearN) return;
+    if (p >= ctNear()) return;
     C.pcCount[p] = pcPair(p, nullptr);
 }
 
 // Exclusive prefix sum of the counts into pcStart, the edges found into pierceState[0]: one block of 1024 threads.
 extern "C" __global__ void pc_scan() {
     __shared__ int part[1024];
-    const int n = C.nearN, t = threadIdx.x, T = blockDim.x;
+    const int n = ctNear(), t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
     const int from = min(t * per, n), to = min(from + per, n);
     int s = 0;
@@ -1982,7 +1998,7 @@ extern "C" __global__ void pc_scan() {
 
 extern "C" __global__ void pc_write() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= C.nearN || C.pcCount[p] == 0) return;
+    if (p >= ctNear() || C.pcCount[p] == 0) return;
     const int at = C.pcStart[p];
     if (at + C.pcCount[p] > C.pcCap) { atomicOr(W.err, ERR_PIERCE_ROOM); return; }
     pcPair(p, C.pcFound + 2 * at);
@@ -2049,7 +2065,7 @@ __device__ __forceinline__ unsigned char cbKind(int i, int j) {
 // is written as Kotlin writes it ("not >=", then "<"): a NaN distance fails both the same way.
 extern "C" __global__ void cb_flags() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= C.nearN) return;
+    if (p >= ctNear()) return;
     const int i = C.nearA[p], j = C.nearB[p];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
     const float d2 = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy));
@@ -2068,7 +2084,7 @@ extern "C" __global__ void cb_flags() {
 // into cbCount: one block of 1024 threads, as ct_scan.
 extern "C" __global__ void cb_scan() {
     __shared__ int part[1024];
-    const int n = C.nearN, t = threadIdx.x, T = blockDim.x;
+    const int n = ctNear(), t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
     const int from = min(t * per, n), to = min(from + per, n);
     int s = 0;
@@ -2091,7 +2107,7 @@ extern "C" __global__ void cb_scan() {
 // of a new contact.
 extern "C" __global__ void cb_write() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
-    if (p >= C.nearN || !C.cbFlag[p]) return;
+    if (p >= ctNear() || !C.cbFlag[p]) return;
     const int c = C.cbStart[p];
     const int i = C.nearA[p], j = C.nearB[p];
     const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
@@ -2112,7 +2128,7 @@ extern "C" __global__ void cb_write() {
 // belongs to (BodyState.boneOf - any bone, as markTouched). Flags: the order does not matter.
 extern "C" __global__ void rs_touched() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m) return;
+    if (c >= ctM()) return;
     const int i = C.cI[c], j = C.cJ[c];
     W.touched[i] = 1; W.touched[j] = 1;
     if (!W.bonesRigid) return;
@@ -2165,7 +2181,7 @@ __device__ __forceinline__ void rsContact(int c) {
 extern "C" __global__ void rs_solve() {
     __shared__ int left;
     __shared__ int part[1024];
-    const int m = C.m, t = threadIdx.x, T = blockDim.x;
+    const int m = ctM(), t = threadIdx.x, T = blockDim.x;
     for (int b = t; b < C.nb; b += T) { C.rsX[b] = 0.0f; C.rsY[b] = 0.0f; C.rsT[b] = 0.0f; }
     // Pending - what the pass looks at: approaching, or an own contact that pushed; never a fixed contact that pushed.
     for (int c = t; c < m; c += T) {
@@ -2276,3 +2292,6 @@ extern "C" __global__ void world_probe(long long* out) {
     out[5] = __float_as_int(W.tangentDrag);
     out[6] = (long long)sizeof(DeviceWorld);
 }
+
+// The tick in one chain (piece 7).
+#include "tick.cuh"

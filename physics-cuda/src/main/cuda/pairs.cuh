@@ -59,7 +59,7 @@ struct PairWorld {
     // pairs: the list before, a flag and a place per old pair, kept keys; per moved cell the new (partner above) and low
     // (partner below) counts and places; new and low keys (and a second buffer for the sort of the low ones); zero aux;
     // the merged list
-    const int* oldA; const int* oldB; int* pFlag; int* pStart; unsigned long long* keptKey;
+    int* oldA; int* oldB; int* pFlag; int* pStart; unsigned long long* keptKey;
     int* qNew; int* qLow; int* qNewStart; int* qLowStart; unsigned long long* newKey; unsigned long long* lowKey;
     unsigned long long* lowKey2; int* zeroAux; int* zeroAux2; int* pairA; int* pairB;
     // tissue (bonded): adjacency, touch groups, rest records touching at rest
@@ -362,6 +362,14 @@ extern "C" __global__ void bp_pair_keep() {
     const int p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= P.count[BP_OLD] || P.pFlag[p] == 0) return;
     P.keptKey[P.pStart[p]] = ((unsigned long long)(unsigned)P.oldA[p] << 32) | (unsigned)P.oldB[p];
+}
+
+// The tick chain (piece 7): the list just made becomes the list before for the next update, its count too.
+extern "C" __global__ void bp_roll() {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    const int np = P.count[BP_PAIRS];
+    if (i < np) { P.oldA[i] = P.pairA[i]; P.oldB[i] = P.pairB[i]; }
+    if (i == 0) P.count[BP_OLD] = np;
 }
 
 // mergePairs: the kept, the new and the low keys (each sorted, all distinct) into one list by rank.

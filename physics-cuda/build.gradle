@@ -74,6 +74,7 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('contacts')) systemProperty 'cuda.contacts', project.property('contacts')
   if (project.hasProperty('contactScene')) systemProperty 'cuda.contactScene', project.property('contactScene')
   if (project.hasProperty('only')) systemProperty 'cuda.only', project.property('only')
+  if (project.hasProperty('chainSteps')) systemProperty 'cuda.chainSteps', project.property('chainSteps')
   if (project.hasProperty('contactSpeed')) systemProperty 'cuda.contactSpeed', project.property('contactSpeed')
   if (project.hasProperty('ccdSpeed')) systemProperty 'cuda.ccdSpeed', project.property('ccdSpeed')
   if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
