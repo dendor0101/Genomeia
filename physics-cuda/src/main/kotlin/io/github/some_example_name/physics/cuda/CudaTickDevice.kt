@@ -109,6 +109,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val tGpu = System.nanoTime()
         val captures = c.captures; val firstTick = c.ticksSinceStart == 0
         if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
+        // Итог тика — одним копированием в запас чтений (флаги ниже и приём итога берут байты оттуда).
+        g.gatherTickResults()
         val tAfter = System.nanoTime()
         timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
         // Тик карты не графом: первый после заливки (запусками по одному) и тик с записью графа.

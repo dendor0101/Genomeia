@@ -267,6 +267,10 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     /** Не хватило места в цепочке (итоги урезаны, тик испорчен) — читается раз в тик. */
     fun overflow(): Boolean { val c = IntArray(COUNTS); cu.readInts(dCount, c); return c[OVER] != 0 }
 
+    /** Счётчики на карте (их читает [overflow]) — для сбора итога тика одним копированием. */
+    internal val countsPtr: Long get() = dCount
+    internal val countsBytes: Long get() = 4L * COUNTS
+
     /** Для касаний цепочки: список пар на карте, его число (адрес счётчика), место под пары, подвижные вершины. */
     internal val pairAPtr: Long get() = dPairA
     internal val pairBPtr: Long get() = dPairB

@@ -212,9 +212,32 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     // --- Память ---
 
     fun alloc(bytes: Long): Long = outLong(cuMemAlloc, maxOf(bytes, 4L))
-    fun free(ptr: Long) { if (ptr != 0L) call(cuMemFree, ptr) }
-    fun upload(dst: Long, src: ByteBuffer, bytes: Long) = call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes)
-    fun download(dst: ByteBuffer, src: Long, bytes: Long) = call(cuMemcpyDtoH, MemoryUtil.memAddress(dst), src, bytes)
+    fun free(ptr: Long) { if (ptr != 0L) { readsLive = false; call(cuMemFree, ptr) } }
+    fun upload(dst: Long, src: ByteBuffer, bytes: Long) { readsLive = false; call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes) }
+
+    /** Чтение с карты: из запаса [cacheReads], пока карта не менялась, иначе копированием. */
+    fun download(dst: ByteBuffer, src: Long, bytes: Long) {
+        if (readsLive) for (k in 0 until cachedN) {
+            val dev = cachedDev[k]
+            if (src >= dev && src + bytes <= dev + cachedBytes[k]) {
+                MemoryUtil.memCopy(cachedHost[k] + (src - dev), MemoryUtil.memAddress(dst), bytes)
+                return
+            }
+        }
+        call(cuMemcpyDtoH, MemoryUtil.memAddress(dst), src, bytes)
+    }
+
+    // Запас чтений (кусок 16): итог тика, собранный на карте в один буфер и принесённый одним копированием
+    // (CudaSubstep.gatherTickResults) — download берёт байты отсюда, пока карта не менялась: любая запись, запуск, граф или
+    // освобождение памяти запас гасит.
+    private var cachedDev = LongArray(0); private var cachedBytes = LongArray(0); private var cachedHost = LongArray(0)
+    private var cachedN = 0
+    private var readsLive = false
+
+    /** Отрезки карты [dev] длиной [bytes] лежат в памяти хоста по адресам [host] (до следующей перемены на карте). */
+    fun cacheReads(dev: LongArray, bytes: LongArray, host: LongArray, count: Int) {
+        cachedDev = dev; cachedBytes = bytes; cachedHost = host; cachedN = count; readsLive = true
+    }
 
     // --- Запуск ---
 
@@ -229,6 +252,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
      * готовит их [KernelArgs].
      */
     fun launch(function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) {
+        readsLive = false
         val prof = kernelProfile
         if (prof == null) {
             call(cuLaunchKernel, function, gridX.toLong(), 1L, 1L, blockX.toLong(), 1L, 1L, sharedBytes.toLong(), stream,
@@ -264,7 +288,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     }
 
     fun graphInstantiate(graph: Long): Long = outLong(cuGraphInstantiate, graph, 0L)
-    fun graphLaunch(exec: Long, s: Long) = call(cuGraphLaunch, exec, s)
+    fun graphLaunch(exec: Long, s: Long) { readsLive = false; call(cuGraphLaunch, exec, s) }
     fun graphExecDestroy(exec: Long) { if (exec != 0L) call(cuGraphExecDestroy, exec) }
     fun graphDestroy(graph: Long) { if (graph != 0L) call(cuGraphDestroy, graph) }
 

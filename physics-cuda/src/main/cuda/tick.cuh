@@ -101,6 +101,26 @@ extern "C" __global__ void err_at(int* errAt, int step) {
     if (blockIdx.x == 0 && threadIdx.x == 0) errAt[step] = *W.err;
 }
 
+// The results of a tick gathered into one buffer (piece 16): segment k - bytes[k] bytes from src[k] to dst + off[k]; a block
+// per segment (segments grid-stride), 4-byte words when the source, the place and the length allow it. Then one copy to the
+// host instead of ~25: copies from many host threads at once wait for the driver one by one (16 worlds: 15-36 ms a tick to
+// read the results back, 28.11). Bytes are copied as they are.
+extern "C" __global__ void copy_segments(const unsigned long long* src, const unsigned long long* off,
+                                         const unsigned long long* bytes, unsigned long long dst, int count) {
+    for (int k = blockIdx.x; k < count; k += gridDim.x) {
+        const unsigned long long s = src[k], d = dst + off[k], n = bytes[k];
+        if (((s | d | n) & 3ULL) == 0ULL) {
+            const unsigned int* s4 = (const unsigned int*)s;
+            unsigned int* d4 = (unsigned int*)d;
+            for (unsigned long long i = threadIdx.x; i < (n >> 2); i += blockDim.x) d4[i] = s4[i];
+        } else {
+            const unsigned char* s1 = (const unsigned char*)s;
+            unsigned char* d1 = (unsigned char*)d;
+            for (unsigned long long i = threadIdx.x; i < n; i += blockDim.x) d1[i] = s1[i];
+        }
+    }
+}
+
 // ---------------------------------------------------------------- a contact wakes a sleeper (BodySleep.noteSleepContacts)
 //
 // After the contact list of a substep is built: a contact of an awake particle that went farther than the wake threshold

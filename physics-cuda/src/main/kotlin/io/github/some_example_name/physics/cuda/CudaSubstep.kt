@@ -10,6 +10,7 @@ import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
@@ -1321,6 +1322,79 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         return a[0] to Float.fromBits(b[0])
     }
 
+    // --- итог тика одним копированием (кусок 16) ---
+
+    private val copyKernel = cu.function(module, "copy_segments")
+    private var segDev = LongArray(32); private var segBytes = LongArray(32); private var segOff = LongArray(32)
+    private var segHost = LongArray(32)
+    private var segN = 0
+    private var gatherDesc = 0L; private var gatherDescCap = 0
+    private var gatherDescKey = LongArray(0)
+    private var gatherBuf = 0L; private var gatherBufCap = 0L
+    private var gatherHost: ByteBuffer? = null
+
+    /**
+     * Итог тика — в запас чтений одним копированием: ядро copy_segments собирает на карте в один буфер флаги, кости у рамки,
+     * счётчики широкой фазы и всё, что читает приём итога устройства тика (положения, скорости, длины покоя, выдержки,
+     * множители, среда, давление), затем один download на хост (CudaDriver.cacheReads). Чтения ниже берут байты из запаса,
+     * пока карта не менялась. Было ~25 копирований на тик: из многих потоков процессора разом они ждали драйвер по одному
+     * (16 миров — приём итога 15–36 мс на мир, 28.11). Звать после конца тика на карте.
+     */
+    fun gatherTickResults() {
+        val n = e.n
+        segN = 0
+        var at = 0L
+        fun seg(ptr: Long, bytes: Long) {
+            if (bytes <= 0L) return
+            if (segN == segDev.size) {
+                val c = 2 * segN
+                segDev = segDev.copyOf(c); segBytes = segBytes.copyOf(c); segOff = segOff.copyOf(c); segHost = segHost.copyOf(c)
+            }
+            segDev[segN] = ptr; segBytes[segN] = bytes; segOff[segN] = at; segN++
+            at += (bytes + 15) / 16 * 16
+        }
+        fun f(ptr: Long, count: Int) = seg(ptr, 4L * count)
+        fun b(ptr: Long, count: Int) = seg(ptr, count.toLong())
+        f(dErr, 1); b(dBoneHit, e.memberStart.size - 1)
+        if (ce != null) seg(broadphase.countsPtr, broadphase.countsBytes)
+        f(dPx, n); f(dPy, n); f(dPrevX, n); f(dPrevY, n); f(dVx, n); f(dVy, n); b(dInContact, n)
+        f(dConRest, e.conRest.size); f(dTriRest2, e.triRest2.size)
+        plastic?.let { b(dConHold, it.conGone.size); b(dTriHold, it.triHold.size) }
+        f(dConCellScale, e.conCellScale.size); f(dTriCellScale, e.triCellScale.size)
+        if (e.muscleScaleOf.isNotEmpty()) f(dMuscleScale, e.muscleScaleOf.size)
+        f(dJitterX, n); f(dJitterY, n); f(dAnchorX, n); f(dAnchorY, n)
+        val m = e.drag.organismCount
+        if (m > 0) { f(dOrgDrift2, m); f(dFlowVX, m); f(dFlowVY, m); f(dComAccX, m); f(dComAccY, m) }
+        val x = ce
+        if (x != null && x.pressureOn) { f(dCtPressure, n); if (x.pressureN.isNotEmpty()) f(dCtPressureN, n) }
+        if (segN == 0) return
+        val total = at
+        if (gatherBufCap < total) { cu.free(gatherBuf); gatherBufCap = maxOf(total, 2 * gatherBufCap); gatherBuf = cu.alloc(gatherBufCap) }
+        // Описание отрезков (откуда, куда, сколько) — на карту, только если поменялось (обычно — один раз на заливку).
+        val key = LongArray(3 * segN)
+        for (k in 0 until segN) { key[k] = segDev[k]; key[segN + k] = segOff[k]; key[2 * segN + k] = segBytes[k] }
+        if (gatherDescCap < segN) { cu.free(gatherDesc); gatherDescCap = maxOf(segN, 2 * gatherDescCap); gatherDesc = cu.alloc(24L * gatherDescCap); gatherDescKey = LongArray(0) }
+        if (!key.contentEquals(gatherDescKey)) {
+            val buf = MemoryUtil.memAlloc(24 * segN).order(ByteOrder.LITTLE_ENDIAN)
+            try { for (v in key) buf.putLong(v); buf.flip(); cu.upload(gatherDesc, buf, 24L * segN) } finally { MemoryUtil.memFree(buf) }
+            gatherDescKey = key
+        }
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(copyKernel, minOf(segN, 1024), 256, 0, KernelArgs(stack, 5).ptr(gatherDesc).ptr(gatherDesc + 8L * segN)
+                .ptr(gatherDesc + 16L * segN).ptr(gatherBuf).int(segN).done())
+        }
+        var host = gatherHost
+        if (host == null || host.capacity() < total) {
+            if (host != null) MemoryUtil.memFree(host)
+            host = MemoryUtil.memAlloc(maxOf(total, 2L * (host?.capacity() ?: 0)).toInt())
+            gatherHost = host
+        }
+        cu.download(host!!, gatherBuf, total)
+        val base = MemoryUtil.memAddress(host)
+        for (k in 0 until segN) segHost[k] = base + segOff[k]
+        cu.cacheReads(segDev, segBytes, segHost, segN)
+    }
+
     fun readPositions(px: FloatArray, py: FloatArray) { cu.readFloats(dPx, px, e.n); cu.readFloats(dPy, py, e.n) }
     fun readPrev(prevX: FloatArray, prevY: FloatArray) { cu.readFloats(dPrevX, prevX, e.n); cu.readFloats(dPrevY, prevY, e.n) }
     fun readVy(vy: FloatArray) = cu.readFloats(dVy, vy, e.n)
@@ -1387,6 +1461,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     override fun close() {
         freeAll()
         tickArrays.free()
+        cu.free(gatherBuf); gatherBuf = 0L; gatherBufCap = 0L
+        cu.free(gatherDesc); gatherDesc = 0L; gatherDescCap = 0
+        gatherHost?.let { MemoryUtil.memFree(it) }; gatherHost = null
         jointArrays.free()
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
