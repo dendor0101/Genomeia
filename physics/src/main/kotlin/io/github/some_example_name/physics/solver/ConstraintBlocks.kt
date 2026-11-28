@@ -333,7 +333,10 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
     var layoutVersion = 0; private set
 
     /** Порядок по цветам: маска частиц на мир из [n] частиц (дописывание; раскраска прежних наборов остаётся). */
-    fun growColorMask(n: Int) { if (colorMask.isNotEmpty() && colorMask.size < n) colorMask = colorMask.copyOf(n) }
+    fun growColorMask(n: Int) {
+        // С запасом ёмкости (Capacity.kt): маска между раскрасками — нули, прежде копировалась точно под n на каждом теле.
+        if (colorMask.isNotEmpty() && colorMask.size < n) colorMask = colorMask.copyOf(grownCapacity(colorMask.size, n))
+    }
 
     /** Ёмкость triangleSlot по номерам треугольников описания (дописывание). */
     fun growTriangleSlots(capacity: Int) {

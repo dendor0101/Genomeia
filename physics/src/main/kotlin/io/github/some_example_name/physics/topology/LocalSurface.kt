@@ -68,12 +68,22 @@ class LocalSurface(
         this.free = free; this.probe = probe
         val n = body.count
         start = topology.vertStart
-        adj = adj.copyOf(topology.vertOther.size)
-        boundary = boundary.copyOf(adj.size); opposite = opposite.copyOf(adj.size)
-        adjEnd = adjEnd.copyOf(n); boundaryEnd = boundaryEnd.copyOf(n)
-        radius = radius.copyOf(n); active = active.copyOf(n)
-        activeChangedMark = activeChangedMark.copyOf(n)
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026): строки — по ёмкости топологии (она растёт изредка), массивы по клетке —
+        // в полтора раза; места новых клеток — значения по умолчанию, как у копии прежде (строки заполнит update).
+        adj = adj.atLeast(topology.vertOther.size)
+        boundary = boundary.atLeast(adj.size); opposite = opposite.atLeast(adj.size)
+        val cap = grownCapacity(adjEnd.size, n)
+        adjEnd = adjEnd.atLeast(cap); boundaryEnd = boundaryEnd.atLeast(cap)
+        radius = radius.atLeast(cap); active = active.atLeast(cap)
+        activeChangedMark = activeChangedMark.atLeast(cap)
+        java.util.Arrays.fill(adjEnd, cells, n, 0); java.util.Arrays.fill(boundaryEnd, cells, n, 0)
+        java.util.Arrays.fill(radius, cells, n, 0.0f); java.util.Arrays.fill(active, cells, n, false)
+        java.util.Arrays.fill(activeChangedMark, cells, n, false)
+        cells = n
     }
+
+    /** Клеток мира: массивы по клетке — с запасом ёмкости, их живая длина — эта. */
+    private var cells = body.count
 
     /**
      * МИР УПЛОТНЁН: эта поверхность (над уплотнённой топологией) заполняется из [old] — строки
@@ -83,7 +93,7 @@ class LocalSurface(
      */
     internal fun compactFrom(old: LocalSurface, pNew: IntArray) {
         val os = old.start
-        for (i in 0 until old.adjEnd.size) {
+        for (i in 0 until old.cells) {
             val j = pNew[i]
             if (j < 0) continue
             val from = os[i]; val to = start[j]

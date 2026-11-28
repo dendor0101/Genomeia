@@ -13,10 +13,13 @@ class VertexPairs(n: Int, private val vertexInBlock: Boolean = false) {
     internal var blockIndex: BlockIndex? = null
     private var head = IntArray(n) { -1 }
 
-    /** Мир дописал тело: новые клетки без пар. */
+    /** Клеток мира: [head] — с запасом ёмкости (Capacity.kt), живая длина — эта. */
+    private var cells = n
+
+    /** Мир дописал тело: новые клетки без пар. Массив растёт в полтора раза и изредка (29.11.2026). */
     internal fun grow(n: Int) {
-        val old = head.size
-        head = head.copyOf(n); java.util.Arrays.fill(head, old, n, -1)
+        head = head.atLeast(grownCapacity(head.size, n)); java.util.Arrays.fill(head, cells, n, -1)
+        cells = n
     }
     /** Вершина пары: у створки — клетка, при которой угол между голыми связями к a и b. */
     var owner = IntArray(maxOf(n, 16)); private set
@@ -94,13 +97,20 @@ class LocalBoundaryConstraints(
     internal fun grow(body: BodyDefinition, boneOf: IntArray) {
         this.body = body; this.boneOf = boneOf
         val m = topology.edgeCount
-        val old = slotOf.size
-        a = a.copyOf(m); b = b.copyOf(m); opposite = opposite.copyOf(m)
-        orientation = orientation.copyOf(m); edgeAt = edgeAt.copyOf(m)
-        slotOf = slotOf.copyOf(m); java.util.Arrays.fill(slotOf, old, m, -1)
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026): массивы по ребру растут в полтора раза и изредка; новые рёбра — вне
+        // контура (slotOf = −1), как у копии прежде. Места контура [0, count) не трогаются.
+        val cap = grownCapacity(slotOf.size, m)
+        a = a.atLeast(cap); b = b.atLeast(cap); opposite = opposite.atLeast(cap)
+        orientation = orientation.atLeast(cap); edgeAt = edgeAt.atLeast(cap)
+        slotOf = slotOf.atLeast(cap); java.util.Arrays.fill(slotOf, edges, m, -1)
+        edges = m
         bend.grow(body.count); flap.grow(body.count)
-        neighbors = IntArray(body.count)
+        // Черновик соседей вершины (updateVertex пишет его до чтения): прежде — заново на весь мир.
+        neighbors = neighbors.atLeast(grownCapacity(neighbors.size, body.count))
     }
+
+    /** Рёбер мира: [slotOf] — с запасом ёмкости, живая длина — эта. */
+    private var edges = topology.edgeCount
 
     /** Отключить раскладку по блокам: дописывание тела перестраивает блоки заново. */
     internal fun detachBlocks() {
