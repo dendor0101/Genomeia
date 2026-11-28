@@ -75,8 +75,21 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         gpu.momentumBegin()
         for (step in 0 until SUBSTEPS) {
             blocks(step); pairs(step); prepare(step); solve(); velocities(step, fastAllowed); cancel(step)
+            gpu.markErrAt(step)
         }
         endTick()
+    }
+
+    /**
+     * Начало тика и подшаги 0 until [steps] запусками по одному (без конца тика): тик дальше — у Kotlin с подшага [steps]
+     * (событие посреди тика, DeviceTick.resumeDeviceTick). Мир залит заново ([start]) от начала тика.
+     */
+    fun tickTo(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean, steps: Int) {
+        beginTick(input, joints)
+        for (step in 0 until steps) {
+            blocks(step); pairs(step); prepare(step); solve(); velocities(step, fastAllowed); cancel(step)
+        }
+        gpu.driver.streamSync(0L)
     }
 
     // --- тик графом CUDA ---

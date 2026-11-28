@@ -92,6 +92,15 @@ extern "C" __global__ void plastic_tris(const unsigned char* off, unsigned char*
     W.triRest2[t] = __fmul_rn(rest2, __fadd_rn(1.0f, __fmul_rn(over, k)));
 }
 
+// ---------------------------------------------------------------- the substep of an event
+//
+// After every substep of the chain: the flags so far into errAt[step]. The flags only grow within a tick (a tick with any
+// flag is not taken), so the first substep with flags is the one the event happened in: the tick up to it can be taken
+// from the card and the rest given to Kotlin (DeviceTick.resumeDeviceTick).
+extern "C" __global__ void err_at(int* errAt, int step) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) errAt[step] = *W.err;
+}
+
 // ---------------------------------------------------------------- a contact wakes a sleeper (BodySleep.noteSleepContacts)
 //
 // After the contact list of a substep is built: a contact of an awake particle that went farther than the wake threshold

@@ -197,6 +197,23 @@ class TickMomentum(internal val n: Int, minSpinArm: Float) : Cloneable {
     }
 
     /**
+     * Учёт посреди тика с устройства (DeviceTick.kt: тик дальше подшага события считает Kotlin): группы — корнями частиц
+     * [root] (корень — наименьшая частица группы, как у union и у карты), цели и признак опоры частиц. Слияния прошлых
+     * подшагов уже в корнях, поэтому уровень организмов — пустой (orgParent — сам себе, orgLinked пуст): следующие слияния
+     * пойдут поверх, и разбиение на группы выйдет то же.
+     */
+    internal fun importMidTick(root: IntArray, tx: DoubleArray, ty: DoubleArray, tl: DoubleArray, blk: BooleanArray,
+                               org: IntArray, sleep: BodySleep?, outside: BooleanArray?) {
+        beginGroups(org, sleep, outside)
+        spans(sleep) { from, to ->
+            for (i in from until to) {
+                parent[i] = root[i]
+                targetX[i] = tx[i]; targetY[i] = ty[i]; targetL[i] = tl[i]; blocked[i] = blk[i]
+            }
+        }
+    }
+
+    /**
      * Частица проснулась посреди тика: в начале тика она была неподвижной и
      * блокировала свою группу до конца тика. Так и остаётся — как было бы при учёте
      * всех частиц, когда спящая входила в begin с нулевой массой.

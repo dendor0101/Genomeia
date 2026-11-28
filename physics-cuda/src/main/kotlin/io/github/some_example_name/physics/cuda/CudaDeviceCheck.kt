@@ -64,7 +64,9 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
             val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
             if (ha != hb || sa.n != sb.n) {
-                println("CUDA_SUBSTEP устройство ($scene), тик ${t + 1}: хэш физики — с картой $ha, Kotlin $hb; ${device.report()}")
+                println("CUDA_SUBSTEP устройство ($scene), тик ${t + 1}: хэш физики — с картой $ha, Kotlin $hb; ${device.report()}" +
+                    "; последнее продолжение посреди тика — с подшага ${device.lastMidStep}")
+                whereDiffers(sa, sb)
                 return false
             }
         }

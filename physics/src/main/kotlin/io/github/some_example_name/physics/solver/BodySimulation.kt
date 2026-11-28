@@ -64,9 +64,12 @@ internal fun BodyState.solveTick(observer: StepObserver?) {
     if (auto) islandChooser.record(System.nanoTime() - tickStart, islands)
 }
 
-/** Подшаги тика по текущей области (TickScope.kt): без островов — по всему миру, как всегда. */
-internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?) {
-    for (step in 0 until SUBSTEPS) {
+/**
+ * Подшаги тика по текущей области (TickScope.kt): без островов — по всему миру, как всегда. [fromStep] — с какого подшага:
+ * не 0 только у продолжения тика устройства посреди тика (DeviceTick.kt, resumeDeviceTick).
+ */
+internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep: Int = 0) {
+    for (step in fromStep until SUBSTEPS) {
         // Площади и изгиб — раз в SLOW_CONSTRAINT_PERIOD подшагов, с шагом во столько же: см. MaterialParameters.
         slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
         // Длина покоя мышцы доезжает до своего значения за тик, а не прыгает в первом

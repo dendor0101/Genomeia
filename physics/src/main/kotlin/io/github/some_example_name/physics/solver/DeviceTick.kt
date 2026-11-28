@@ -152,6 +152,44 @@ fun BodyState.finishDeviceTick(backwards: Boolean) {
     updateSleep()
 }
 
+/**
+ * СОБЫТИЕ ПОСРЕДИ ТИКА: тик дальше подшага события [fromStep] — у Kotlin, от состояния устройства посреди тика. Устройство
+ * посчитало начало тика и подшаги 0 until fromStep без событий и записало итог в массивы мира ([deviceTickSink] — на начало
+ * подшага fromStep; давление касаний — накопленное за эти подшаги; [acceptDeviceDrag] — положения начала тика) и учёт
+ * импульса ([acceptDeviceMomentum]). Здесь — то, что solveTick делает у процессора до подшагов (как в [finishDeviceTick]),
+ * затем подшаги fromStep until SUBSTEPS с событием и весь конец тика. [backwards] — направление обхода связей после
+ * подшага fromStep − 1. [fromStep] — чётный: список пар касаний обновляется на чётных подшагах, а на нечётном берётся с
+ * прошлого (у устройства он свой), так что продолжение идёт с той же фазы обновления, что и тик целиком. Повтор solveTick:
+ * менять вместе с ним.
+ */
+fun BodyState.resumeDeviceTick(fromStep: Int, backwards: Boolean) {
+    require(fromStep % 2 == 0) { "продолжение тика — с чётного подшага" }
+    islandPhysTick++
+    java.util.Arrays.fill(crushedCell, false)
+    contacts?.workers = activeWorkers
+    islandsLastTick = 0
+    islandCellsLastTick = 0
+    sweepBackwards = backwards
+    // Привязки широкой фазы Kotlin — от его последнего тика: на подшаге fromStep — полная перестройка (как у тика целиком
+    // за Kotlin после тиков устройства, finishDeviceTick).
+    if (contacts != null && contactsOn) contacts!!.invalidateBroadphase()
+    solveSubsteps(DT / SUBSTEPS, null, fromStep)
+    refreshSurface()
+    applyPlasticity(DT)
+    burstByPressure(); removePersistentInversions()
+    if (tearsPending && compactionDue()) rebuildTimed()
+    updateSleep()
+}
+
+/**
+ * Учёт импульса посреди тика с устройства: [root] — корень группы частицы (наименьшая частица группы), цели и признак
+ * опоры частиц (TickMomentum.importMidTick). Без учёта импульса — ничего.
+ */
+fun BodyState.acceptDeviceMomentum(root: IntArray, tx: DoubleArray, ty: DoubleArray, tl: DoubleArray, blk: BooleanArray) {
+    if (!cancelSpinOn) return
+    tickMomentum.importMidTick(root, tx, ty, tl, blk, organismOf, sleep, cellDead)
+}
+
 /** Счётчик засыпаний и пробуждений: сменился — устройство заливает мир заново (как и по structureStamp, deviceVersion). */
 fun BodyState.sleepStamp(): Int = sleep.version
 

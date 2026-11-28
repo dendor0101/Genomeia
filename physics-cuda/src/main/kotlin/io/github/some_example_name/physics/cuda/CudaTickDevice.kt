@@ -1,6 +1,10 @@
 package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.BodyState
+import io.github.some_example_name.physics.JointsExport
+import io.github.some_example_name.physics.TickInputExport
+import io.github.some_example_name.physics.acceptDeviceMomentum
+import io.github.some_example_name.physics.resumeDeviceTick
 import io.github.some_example_name.physics.DEVICE_REFUSALS
 import io.github.some_example_name.physics.DEVICE_TAKES
 import io.github.some_example_name.physics.DT
@@ -29,9 +33,11 @@ import io.github.some_example_name.physics.velocityFastNow
  * после любого тика за Kotlin (отказ или отброшенный тик). Иначе перед тиком на карту идут только положения и скорости —
  * их между тиками меняет процессор (скорость жгутика, перестановка, рамка мира после шага).
  *
- * СОБЫТИЯ (этап 3). Тик карты отбрасывается при флагах карты (событие топологии — разрыв, раздавливание, гибель, пробой;
- * переполнения), нехватке места широкой фазы, порванной липучке и кости у рамки мира: мир Kotlin к этому времени не
- * тронут, и тик считает Kotlin — детерминированно, от того же состояния начала тика; следующий тик карты — с заливки.
+ * СОБЫТИЯ (этап 3). Тик с событием физики (разрыв, раздавливание, гибель, пробой, удар по спящему) — посреди тика: карта
+ * считает подшаги до чётного подшага не позже события, Kotlin продолжает с него (midTick, resumeDeviceTick). Тик с
+ * событием на подшагах 0–1, с нехваткой места широкой фазы или прочими флагами, с порванной липучкой и с костью у рамки
+ * мира отбрасывается целиком: мир Kotlin к этому времени не тронут, и тик считает Kotlin от того же начала тика. Следующий
+ * тик карты — с заливки.
  *
  * Цена: заливка — выгрузка мира у Kotlin (exportSubstep и касания) и копия на карту; принятый тик — чтение положений,
  * скоростей, длин покоя и состояния среды обратно (~60 байт на частицу и 12 на связь по PCIe).
@@ -98,11 +104,72 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val fast = st.velocityFastNow(0)
         if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
         val why = dropReason(g, c)
-        if (why != null) { dropped++; lastDrop = why; stale = true; return false }
+        if (why != null) {
+            // Событие посреди тика (разрыв, раздавливание, гибель, пробой, удар по спящему): подшаги до него — с карты, тик
+            // дальше — у Kotlin. Остальные причины (места не хватило, липучка, кость у рамки) — тик целиком у Kotlin.
+            if (physicsEventOnly(g, c)) {
+                // С чётного подшага: список пар касаний обновляется на чётных подшагах, а на нечётном берётся с прошлого —
+                // Kotlin продолжает тик с той же фазы обновления, что у тика целиком (с нечётного разошлись бы биты).
+                val s = g.firstErrStep()
+                val from = s - s % 2
+                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) return true
+            }
+            dropped++; lastDrop = why; stale = true; return false
+        }
         accept(st, g)
         st.finishDeviceTick(c.sweepBackwards)
         deviceTicks++
         return true
+    }
+
+    /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
+    var midTicks = 0L; private set
+    var midSteps = 0L; private set
+    /** Подшаг, с которого Kotlin продолжил последний тик с событием посреди тика (-1 — не было). */
+    var lastMidStep = -1; private set
+
+    /** Флаги карты — только события топологии (4, 512) и удар по спящему (2048), без нехватки места и прочего. */
+    private fun physicsEventOnly(g: CudaSubstep, c: CudaTick): Boolean {
+        val err = g.errors()
+        if (err == 0 || (err and EVENT_FLAGS.inv()) != 0 || c.overflow() || g.jointTorn().isNotEmpty()) return false
+        for (b in g.readBoneHits()) if (b.toInt() != 0) return false
+        return true
+    }
+
+    /**
+     * Тик с событием на подшаге [s]: мир заново от начала тика (Kotlin его не трогал), карта считает начало тика и подшаги
+     * 0 until s — они без событий, — итог и учёт импульса уходят в мир Kotlin, и он продолжает тик с подшага s
+     * (resumeDeviceTick). false — на карте и до s что-то не так: тик целиком у Kotlin.
+     */
+    private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
+                        fast: Boolean, s: Int): Boolean {
+        c.start(st); uploads++
+        stale = true
+        c.tickTo(input, joints, fast, s)
+        if (g.errors() != 0 || c.overflow()) return false
+        accept(st, g)
+        acceptMomentum(st, g)
+        st.resumeDeviceTick(s, c.sweepBackwards)
+        midTicks++; midSteps += s; lastMidStep = s
+        return true
+    }
+
+    /** Учёт импульса посреди тика с карты: корни групп (наименьшая частица группы), цели, опора. */
+    private fun acceptMomentum(st: BodyState, g: CudaSubstep) {
+        if (!st.cancelSpinOn) return
+        val n = st.n
+        val bx = FloatArray(n); val by = FloatArray(n)
+        val tx = DoubleArray(n); val ty = DoubleArray(n); val tl = DoubleArray(n)
+        g.readMomentum(bx, by, tx, ty, tl)
+        val blk = g.readBlocked()
+        val parent = IntArray(n)
+        g.readParent(parent)
+        val root = IntArray(n) { i ->
+            var r = i; var steps = 0
+            while (r in 0 until n && parent[r] != r && steps++ < n) r = parent[r]
+            if (r in 0 until n) r else i
+        }
+        st.acceptDeviceMomentum(root, tx, ty, tl, BooleanArray(n) { blk[it].toInt() != 0 })
     }
 
     /** Почему тик карты отбрасывается, или null. */
@@ -164,11 +231,16 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     }
 
     /** Счётчики одной строкой: тики карты, отброшенные, заливки, отказы по причинам. */
-    override fun report(): String = "на карте $deviceTicks, отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
+    override fun report(): String = "на карте $deviceTicks, с событием посреди тика $midTicks" +
+        (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
+        ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
         "заливок $uploads, отказов " + (1 until refusals.size).filter { refusals[it] > 0 }
             .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" }
 
     companion object {
+        /** Флаги карты — события физики: топология (ERR_EVENT 4, ERR_CONTACT_EVENT 512) и удар по спящему (2048). */
+        private const val EVENT_FLAGS = 4 or 512 or 2048
+
         /** Есть ли карта NVIDIA с драйвером и ядра в сборке: открыть драйвер и найти устройство 0. */
         fun available(): Boolean = try {
             CudaDriver::class.java.getResource("/cuda/substep.ptx") != null &&

@@ -220,6 +220,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(e.limStart); i(e.limItems); dNearItems = i(IntArray(e.limItems.size)); dNearCount = i(IntArray(e.bucketCount))
         // результаты
         dErr = i(IntArray(1)); dEventAt = i(IntArray(e.bucketCount) { -1 }); dCapHits = i(IntArray(1))
+        dErrAt = keep(cu.uploadInts(IntArray(SUBSTEPS))) // не поле DeviceWorld: флаги после каждого подшага (err_at)
         // скорости и среда
         val v = e.vel
         b(v.awake); f(v.dragScale)
@@ -944,6 +945,21 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     /** Число частиц залитого мира. */
     val particleCount: Int get() = e.n
+
+    private val errAtKernel = cu.function(module, "err_at")
+    private var dErrAt = 0L
+
+    /** Флаги после подшага [step] — в errAt[step] (цепочка тика зовёт после каждого подшага). */
+    fun markErrAt(step: Int) = MemoryStack.stackPush().use { stack ->
+        cu.launch(errAtKernel, 1, 1, 0, KernelArgs(stack, 2).ptr(dErrAt).int(step).done())
+    }
+
+    /** Подшаг, в котором появились флаги карты (первый с флагами), или -1. */
+    fun firstErrStep(): Int {
+        val a = IntArray(SUBSTEPS)
+        cu.readInts(dErrAt, a)
+        return a.indexOfFirst { it != 0 }
+    }
 
     /**
      * «Серия покоя ещё не началась» по организму (calmTicks == 0) — на карту перед тиком: счёт покоя ведёт процессор
