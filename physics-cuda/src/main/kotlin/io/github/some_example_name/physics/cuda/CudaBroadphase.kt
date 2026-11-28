@@ -31,6 +31,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     private val pairFlagsKernel = fn("bp_pair_flags")
     private val pairKeepKernel = fn("bp_pair_keep")
     private val mergeKernel = fn("bp_merge")
+    private val roomKernel = fn("bp_room")
     private val probeKernel = fn("pair_probe")
     private val sortTilesKernel = fn("sort_tiles")
     private val sortMergeKernel = fn("sort_merge")
@@ -61,16 +62,18 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
 
     /**
      * Залить состояние широкой фазы до обновления (повторный вызов — с новыми массивами). Место под записи сеток и пары —
-     * с запасом от нынешних чисел; не хватило — флаг ошибки 128 (ERR_BP_ROOM), список не строится.
+     * с запасом от нынешних чисел, но не меньше [minEntries], [minStatic], [minPairs]; не хватило — обновление повторяется
+     * с нужным местом ([update]). Флаг 128 (ERR_BP_ROOM) — партнёров у одной клетки больше BP_CAND, 256 (ERR_BP_DUAL) —
+     * клетка в обеих сетках сразу: поиск соседей на карте опирается на то, что у Kotlin так не бывает.
      */
-    fun upload(x: ContactPairsExport) {
+    fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0) {
         for (ptr in owned) cu.free(ptr)
         owned.clear()
         ex = x
         n = x.bpX.size; verts = x.verts.size; oldN = x.pairA.size
-        roomEntries = 2 * (x.gridKey.size + 4 * verts) + 1024
-        roomStatic = x.staticKey.size + 4 * verts + 1024
-        roomPairs = 2 * oldN + 48 * verts + 1024
+        roomEntries = maxOf(2 * (x.gridKey.size + 4 * verts) + 1024, minEntries)
+        roomStatic = maxOf(x.staticKey.size + 4 * verts + 1024, minStatic)
+        roomPairs = maxOf(2 * oldN + 48 * verts + 1024, minPairs)
         val v1 = maxOf(1, verts)
         val p = ArrayList<Long>()
         fun keep(ptr: Long) = ptr.also { owned.add(it); p.add(it) }
@@ -83,6 +86,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         i(x.verts); dVflag = i(IntArray(v1)); dVstart = i(IntArray(v1))
         dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = i(IntArray(v1))
         dMoverKey2 = l(LongArray(0), v1); dMoverAux2 = i(IntArray(v1)); i(IntArray(v1))
+        b(ByteArray(n).also { for (v in x.movers) it[v] = 1 })
         dGKey = l(x.gridKey, roomEntries); dGV = i(x.gridV.copyOf(roomEntries))
         dGKey2 = l(LongArray(0), roomEntries); dGV2 = i(IntArray(roomEntries)); dGFlag = i(IntArray(roomEntries))
         dGStart = i(IntArray(roomEntries)); dNCount = i(IntArray(v1)); dNStart = i(IntArray(v1))
@@ -152,6 +156,11 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             .ptr(if (countIdx >= 0) countAt(countIdx) else 0L).int(nConst).ptr(countAt(totalIdx)).done())
     }
 
+    /** Проверка места между шагами обновления (bp_room): итог сверх места урезается, ставится BP_OVER и нужное место. */
+    private fun room(phase: Int) = MemoryStack.stackPush().use { stack ->
+        cu.launch(roomKernel, 1, 1, 0, KernelArgs(stack, 1).int(phase).done())
+    }
+
     /** Упорядочить записи (ключ, номер) числом из счётчика [countIdx] на месте [room]: плитки, затем слияния уровнями. */
     private fun sort(key: Long, aux: Long, key2: Long, aux2: Long, countIdx: Int, room: Int) {
         if (room <= 0) return
@@ -174,18 +183,36 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         }
     }
 
+    /** Повторов обновления с большим местом с создания (места не хватило — Kotlin растит массивы, карта заливает заново). */
+    var regrows = 0; private set
+
     /**
-     * Обновление списка пар (updateCandidates): полная перестройка (неподвижная сетка — если залита недействительной,
-     * подвижные — с нуля) или отсев уехавших; привязки, след в сетке, поиск соседей, уцелевшие пары, слияние.
+     * Обновление списка пар (updateCandidates) над залитым [upload]: полная перестройка (неподвижная сетка — если залита
+     * недействительной, подвижные — с нуля) или отсев уехавших; привязки, след в сетке, поиск соседей, уцелевшие пары,
+     * слияние. Не хватило места (BP_OVER: итоги урезаны, обновление испорчено) — та же выгрузка заливается заново с нужным
+     * местом и обновление повторяется: у Kotlin места сколько угодно (так бывает при пути клетки в DDA_MAX ячеек).
      */
     fun update() {
         val x = ex ?: error("широкая фаза не залита")
+        repeat(MAX_REGROWS) {
+            pass(x)
+            val c = IntArray(COUNTS); cu.readInts(dCount, c)
+            if (c[OVER] == 0) return
+            regrows++
+            fun grow(room: Int, need: Int) = if (need > room) need + need / 4 + 1024 else room
+            upload(x, grow(roomEntries, c[NEED_ENT]), grow(roomStatic, c[NEED_STATIC]), grow(roomPairs, c[NEED_PAIRS]))
+        }
+        error("широкая фаза: места не хватило и после $MAX_REGROWS заливок — ${roomReport()}")
+    }
+
+    private fun pass(x: ContactPairsExport) {
         val v = verts
         run(beginKernel, v)
         if (x.full) {
             if (x.staticRebuild) {
                 run(staticCountKernel, v)
                 scan(dVflag, dVstart, -1, v, STATIC)
+                room(0)
                 run(staticWriteKernel, v)
                 sort(dSKey, dSV, dSKey2, dSV2, STATIC, roomStatic)
             }
@@ -201,10 +228,12 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         }
         run(anchorKernel, v)
         scan(dNCount, dNStart, MOVED, 0, NEW_ENT)
+        room(1)
         run(newEntriesKernel, v)
         sort(dNKey, dNV, dNKey2, dNV2, NEW_ENT, roomEntries)
         run(gridFlagsKernel, roomEntries)
         scan(dGFlag, dGStart, GRID, 0, GRID_KEPT)
+        room(2)
         run(gridKeepKernel, roomEntries)
         run(merge2Kernel, roomEntries, {
             it.ptr(dGKey2).ptr(dGV2).ptr(countAt(GRID_KEPT)).ptr(dNKey).ptr(dNV).ptr(countAt(NEW_ENT))
@@ -213,11 +242,13 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         run(queryKernel, v, { it.int(0) }, 1)
         scan(dQNew, dQNewStart, MOVED, 0, NEW)
         scan(dQLow, dQLowStart, MOVED, 0, LOW)
+        room(3)
         run(queryKernel, v, { it.int(1) }, 1)
         sort(dLowKey, dZero, dLowKey2, dZero2, LOW, roomPairs)
         run(pairFlagsKernel, oldN)
         scan(dPFlag, dPStart, OLD, 0, KEPT)
         run(pairKeepKernel, oldN)
+        room(4)
         run(mergeKernel, roomPairs)
     }
 
@@ -244,6 +275,14 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         return Result(pa, pb, bx, by, bs, IntArray(mk.size) { mk[it].toInt() }, gk, gv, sk, sv, c[MOVED], c[NEW], c[LOW], c[KEPT])
     }
 
+    /** Счётчики последнего обновления против мест под них — разбор флагов широкой фазы. */
+    fun roomReport(): String {
+        val c = IntArray(COUNTS); cu.readInts(dCount, c)
+        return "записей подвижной сетки ${c[GRID]} (новых ${c[NEW_ENT]}) из $roomEntries, неподвижной ${c[STATIC]} из " +
+            "$roomStatic, пар ${c[PAIRS]} (уцелевших ${c[KEPT]}, новых ${c[NEW]} + ${c[LOW]}) из $roomPairs, " +
+            "партнёров у клетки до ${c[CAND_MAX]} из $CANDIDATES, уехавших ${c[MOVED]}, повторов с большим местом $regrows"
+    }
+
     override fun close() { for (ptr in owned) cu.free(ptr); owned.clear() }
 
     private companion object {
@@ -252,6 +291,11 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         // Счётчики карты — как BP_* в pairs.cuh.
         const val MOVERS = 0; const val MOVED = 1; const val GRID = 2; const val GRID_KEPT = 3; const val NEW_ENT = 4
         const val STATIC = 5; const val KEPT = 6; const val NEW = 7; const val LOW = 8; const val PAIRS = 9; const val OLD = 10
-        const val COUNTS = 16
+        const val CAND_MAX = 12; const val OVER = 13; const val NEED_ENT = 14; const val NEED_STATIC = 15; const val NEED_PAIRS = 16
+        const val COUNTS = 24
+        /** Партнёров у одной уехавшей клетки — BP_CAND в pairs.cuh. */
+        const val CANDIDATES = 256
+        /** Заливок с большим местом подряд, после которых обновление считается невозможным. */
+        const val MAX_REGROWS = 4
     }
 }

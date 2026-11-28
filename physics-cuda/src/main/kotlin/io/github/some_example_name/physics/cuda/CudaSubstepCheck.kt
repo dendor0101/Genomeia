@@ -30,6 +30,10 @@ import io.github.some_example_name.physics.exportTickInput
 import io.github.some_example_name.physics.lab.stands.GenomeBodies
 import io.github.some_example_name.physics.lab.stands.StandBody
 import io.github.some_example_name.physics.lab.stands.StandWorld
+import io.github.some_example_name.physics.lab.stands.TERRAIN_FACE
+import io.github.some_example_name.physics.lab.stands.TERRAIN_JITTER
+import io.github.some_example_name.physics.lab.stands.TERRAIN_RADIUS
+import io.github.some_example_name.physics.lab.stands.TERRAIN_STEP
 import io.github.some_example_name.physics.momentumBeginReference
 import io.github.some_example_name.physics.momentumCancelReference
 import io.github.some_example_name.physics.momentumGroupRoots
@@ -79,6 +83,8 @@ import kotlin.system.exitProcess
  *    7б. Подготовка касаний (CCD и сборка) на растущих телах: плавный старт новорождённых клеток.
  *    7в. Подготовка касаний на быстром столкновении (-Dcuda.ccdSpeed, по умолчанию 10 связей за тик): обрезка CCD мягких
  *    клеток и костей целиком.
+ *    7г. Касания на поезде в стенку рельефа (кусок 5к): упоры в неподвижное — проходы с делением массы и их отскок;
+ *    широкая фаза со сеткой неподвижных, группа касаний рельефа.
  * 8. Время: обход, скорости, сопротивление среды, снятие импульса, подшаг без касаний — Kotlin в один поток и на
  *    воркерах, карта.
  * Флаги ядер — ноль; событие топологии (разрыв) — провал сверки: его карта не исполняет.
@@ -89,8 +95,8 @@ import kotlin.system.exitProcess
  * -Dcuda.soft=1 — мягкость у каждой третьей клетки: мягкие ядра и мягкость во входе тика.
  * -Dcuda.contacts=1 — подшаги со стадией касаний (у карты из неё — ориентация); на мире сверки у Kotlin касания, и сверка
  *   остановится на первом (ждёт сцены с касаниями).
- * -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в), без большого мира; -Dcuda.contactSpeed=3 — сближение
- *   тел быстрее (гибель).
+ * -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в, 7г), без большого мира; -Dcuda.contactSpeed=3 —
+ *   сближение тел быстрее (гибель).
  * -Dcuda.contactScene=N — разбор сцены со столкновением: N тиков Kotlin, касания по видам.
  */
 fun main(args: Array<String>) {
@@ -105,12 +111,16 @@ fun main(args: Array<String>) {
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
     System.getProperty("cuda.contactScene")?.toIntOrNull()?.let { contactSceneReport(pool, it); exitProcess(0) }
     // -Dcuda.only=contacts — только fdlibm и касания (части 0, 7, 7б, 7в), без большого мира: быстрая сверка куска 5.
-    if (System.getProperty("cuda.only") == "contacts") {
+    // -Dcuda.only=wall — только поезд в стенку (часть 7г).
+    val only = System.getProperty("cuda.only")
+    if (only == "contacts" || only == "wall") {
         val ok = CudaDriver.open().use { cu ->
             cu.usePrimaryContext(cu.device(0))
             CudaSubstep(cu, ptx).use { gpu ->
-                fdlibmCheck(gpu) && contactSolveCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
-                    growthBuildCheck(pool, gpu, DT / SUBSTEPS, GROW_BUILD_TICKS) && ccdCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS)
+                if (only == "wall") contactSolveCheck(pool, gpu, DT / SUBSTEPS, WALL_TICKS, wall = true)
+                else fdlibmCheck(gpu) && contactSolveCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
+                    growthBuildCheck(pool, gpu, DT / SUBSTEPS, GROW_BUILD_TICKS) && ccdCheck(pool, gpu, DT / SUBSTEPS, CONTACT_TICKS) &&
+                    contactSolveCheck(pool, gpu, DT / SUBSTEPS, WALL_TICKS, wall = true)
             }
         }
         println("CUDA_SUBSTEP ИТОГ: " + if (ok) "всё побитово" else "РАСХОЖДЕНИЯ")
@@ -174,6 +184,7 @@ fun main(args: Array<String>) {
             if (allOk && !contactSolveCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
             if (allOk && !growthBuildCheck(pool, gpu, h, GROW_BUILD_TICKS)) allOk = false
             if (allOk && !ccdCheck(pool, gpu, h, CONTACT_TICKS)) allOk = false
+            if (allOk && !contactSolveCheck(pool, gpu, h, WALL_TICKS, wall = true)) allOk = false
             // Замер — без стадии касаний: эталон скоростей требует пустого списка касаний, а он мог остаться от сверки.
             st.contactsOn = false
             times(st, gpu, h, pool)
@@ -515,6 +526,8 @@ private const val GROW_BUILD_TICKS = 24
 private const val GROW_PERIOD = 4
 /** Тиков сцены со столкновением в части 7: касания — с третьего тика, до двенадцатого их много. */
 private const val CONTACT_TICKS = 12
+/** Тиков поезда в стенку (часть 7г): переднее тело упирается в стенку, заднее догоняет и вжимает его. */
+private const val WALL_TICKS = 16
 
 /**
  * Сцена с касаниями (кусок 5б): [pairs] пар тел геномов по 80–400 клеток, тела пары — в [gap] единицах игры друг от друга,
@@ -532,6 +545,31 @@ internal fun contactWorld(pool: PhysicsWorkers?, pairs: Int = 3, gap: Double = 1
         bodies += world.body(a, ax, 0.0).also { world.kick(it, speed, 0.0) }
         bodies += world.body(b, bx, 0.0).also { world.kick(it, -speed, 0.0) }
         x = bx + b.halfWidth + 6.0
+    }
+    return world to bodies
+}
+
+/**
+ * Сцена с упорами в неподвижное (кусок 5к): [pairs] пар тел геномов по 80–400 клеток «поездом» — оба тела пары летят
+ * вправо на [speed] связи за тик, переднее упирается в стенку рельефа (две клетки карты толщиной, частицы рельефа — как
+ * в игре, общая группа касаний), заднее догоняет и вжимает его в стенку. Пары — в ряд, у каждой своя стенка.
+ */
+internal fun wallWorld(pool: PhysicsWorkers?, pairs: Int = 3, gap: Double = 1.0, speed: Double = 0.5): Pair<StandWorld, List<StandBody>> {
+    val entries = GenomeBodies.entries.filter { it.cells in 80..400 }.shuffled(java.util.Random(20261129L)).take(2 * pairs)
+    val shapes = entries.map { GenomeBodies.shape(it.slug) }
+    val world = StandWorld(pool).also { it.noSleep() }
+    val bodies = ArrayList<StandBody>()
+    var x = 0.0
+    for (p in 0 until pairs) {
+        val back = shapes[2 * p]; val front = shapes[2 * p + 1]
+        val bx = x + back.halfWidth; val fx = bx + back.halfWidth + gap + front.halfWidth
+        bodies += world.body(back, bx, 0.0).also { world.kick(it, speed, 0.0) }
+        bodies += world.body(front, fx, 0.0).also { world.kick(it, speed, 0.0) }
+        // Лицо стенки — центры её первого ряда частиц: зазор [gap] до кромки тела плюс радиус частицы рельефа.
+        val face = fx + front.halfWidth + gap + TERRAIN_RADIUS + TERRAIN_JITTER / 2
+        val rows = kotlin.math.ceil(2 * (maxOf(back.reach, front.reach) + 2.0) / TERRAIN_STEP).toInt()
+        world.terrain(face + TERRAIN_FACE, -(rows / 2) * TERRAIN_STEP, 2, rows) { _, _ -> true }
+        x = face + 2 * TERRAIN_STEP + 6.0
     }
     return world to bodies
 }
@@ -569,14 +607,19 @@ private fun fdlibmCheck(gpu: CudaSubstep): Boolean {
  * Учёт импульса с касаниями (кусок 5д): перед отметкой касаний у Kotlin (ловушка beforeNote) карта получает мир и отмечает
  * касания сама — удержанные частицы и корни групп сверяются в before; в конце тика карта снимает импульс (своим миром, если
  * вела последний подшаг, иначе от мира Kotlin) — скорости и корни сверяются после снятия и потолка (afterCancel).
+ *
+ * Часть 7г ([wall]): та же сверка на сцене с упорами в неподвижное (кусок 5к, [wallWorld]) — проходы упоров с делением
+ * массы и их отскок; покрытие — подшаги с упорами, упоры с клеткой кости, толкнувшие упоры в отскоке.
  */
-private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int): Boolean {
+private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks: Int, wall: Boolean = false): Boolean {
     // -Dcuda.contactSpeed — скорость сближения тел пары, связей за тик (по умолчанию 0.5; при 3 — глубокие касания и гибель).
     val speed = System.getProperty("cuda.contactSpeed")?.toDoubleOrNull() ?: 0.5
-    val (world, _) = contactWorld(pool, speed = speed)
+    val (world, _) = if (wall) wallWorld(pool, speed = speed) else contactWorld(pool, speed = speed)
     val st = world.world.state
     var checked = 0; var total = 0; var withBone = 0; var own = 0; var between = 0; var kills = 0; var turned = 0
     var velFast = 0; var velRegular = 0; var velSkipped = 0; var pushed = 0
+    // Упоры в неподвижное (кусок 5к): подшагов с упорами, упоров, из них с клеткой кости; толкнувших упоров в их отскоке.
+    var fixedSteps = 0; var fixedTotal = 0; var fixedBone = 0; var fixedPushed = 0
     var failed: String? = null
     var current: ContactExport? = null
     var velocityPending = false
@@ -618,10 +661,17 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
             }
             val x = state.exportContacts()
             if (x.count == 0) return
-            if (x.fixedCount > 0) { failed = "упоров в неподвижное ${x.fixedCount} — их проход на карту не перенесён"; return }
             gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
             gpu.contactUpload(x)
             gpu.contactSolve()
+            if (gpu.fixedCount != x.fixedCount) {
+                println("CUDA_SUBSTEP касания, подшаг ${checked + 1}: упоров на карте ${gpu.fixedCount}, у Kotlin ${x.fixedCount}")
+                failed = "число упоров"; return
+            }
+            if (x.fixedCount > 0) {
+                fixedSteps++; fixedTotal += x.fixedCount
+                for (c in 0 until x.count) if (x.kind[c] == SubstepExport.CONTACT_KIND_FIXED && x.bone[c].toInt() != 0) fixedBone++
+            }
             current = x
         }
 
@@ -637,6 +687,7 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
                     !sameDrag(state, gpu, name, organisms = last)) { failed = "скорости"; return }
                 if (state.velocityFastNow(step)) velFast++ else velRegular++
                 pushed += gpu.restitutionHits()
+                fixedPushed += gpu.fixedPushed()
             } else {
                 if (!last || !state.cancelSpinOn) return
                 // Последний подшаг карта не вела (касаний не было, гибель или пробой): снятие — от мира Kotlin. Группы,
@@ -700,18 +751,34 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     }
     repeat(ticks) { world.step() }
     st.dbgContactHook = null
-    if (failed != null) { println("CUDA_SUBSTEP касания: стоп — $failed"); return false }
-    if (checked == 0) { println("CUDA_SUBSTEP касания: в сцене не было касаний — проход не проверен"); return false }
-    println("CUDA_SUBSTEP касания (позиционный проход, сближение $speed связи за тик): $checked подшагов с касаниями, касаний $total (своего организма $own, " +
+    val scene = if (wall) "поезд в стенку" else "столкновение"
+    if (failed != null) { println("CUDA_SUBSTEP касания ($scene): стоп — $failed"); return false }
+    if (checked == 0) { println("CUDA_SUBSTEP касания ($scene): в сцене не было касаний — проход не проверен"); return false }
+    println("CUDA_SUBSTEP касания ($scene, позиционный проход, сближение $speed связи за тик): $checked подшагов с касаниями, касаний $total (своего организма $own, " +
         "между организмами $between, с клеткой кости $withBone), сдвигов костей $turned, заявок на гибель $kills — побитово: " +
         "положения, нормали, множители, виды, кости, давление")
+    if (wall) {
+        if (fixedSteps == 0 || fixedBone == 0 || fixedPushed == 0) {
+            println("CUDA_SUBSTEP упоры в неподвижное: не проверены — подшагов с упорами $fixedSteps, упоров с клеткой кости " +
+                "$fixedBone, толкнувших упоров в отскоке $fixedPushed"); return false
+        }
+        println("CUDA_SUBSTEP упоры в неподвижное ($scene): $fixedSteps подшагов с упорами, упоров $fixedTotal (с клеткой кости " +
+            "$fixedBone), толкнувших упоров в отскоке $fixedPushed — побитово: проходы упоров с делением массы, их множители " +
+            "и виды, отскок упоров; широкой фазе карты не хватило места и она залита заново ${gpu.broadphase.regrows} раз")
+    }
     if (build.built == 0L) { println("CUDA_SUBSTEP сборка касаний: ни одного касания не собрано — не проверена"); return false }
-    build.report("столкновение, сближение $speed связи за тик")
-    if (velFast + velRegular == 0 || pushed == 0) { println("CUDA_SUBSTEP скорости с касаниями: отскок ни разу не толкал — не проверен"); return false }
+    build.report("$scene, сближение $speed связи за тик")
+    if (velFast + velRegular == 0 || (!wall && pushed == 0)) { println("CUDA_SUBSTEP скорости с касаниями: отскок ни разу не толкал — не проверен"); return false }
     println("CUDA_SUBSTEP скорости с касаниями (ориентация, отскок, частицы касаний): подшагов $velFast с быстрым проходом и " +
         "$velRegular с обычным (последний в тике: вязкость и среда), толчков отскока $pushed — побитово: положения, скорости, " +
         "учёт импульса, среда; пропущено из-за гибели или пробоя $velSkipped")
     if (!st.cancelSpinOn) { println("CUDA_SUBSTEP учёт импульса с касаниями: снятие выключено — не проверен"); return true }
+    // Слияние групп касаниями проверяет столкновение; у поезда в стенку оно может и не случиться.
+    if (wall) {
+        println("CUDA_SUBSTEP учёт импульса с касаниями ($scene): отметок касаний $notes (со слитыми группами $notesMerged), " +
+            "снятий $cancels (со слитыми группами $cancelsMerged, от мира Kotlin $cancelsFresh) — побитово")
+        return true
+    }
     if (notesMerged == 0 || cancelsMerged == 0) {
         println("CUDA_SUBSTEP учёт импульса с касаниями: слитых касаниями групп не было (отметок $notesMerged, снятий " +
             "$cancelsMerged) — слияние не проверено"); return false
@@ -889,7 +956,12 @@ private class PrepareCheck {
     private fun samePairs(state: BodyState, gpu: CudaSubstep, name: String): Boolean {
         if (!pairsPending) return true
         pairsPending = false
-        if (!noErrors(gpu, "$name, широкая фаза", state, deadLinks(state))) return false
+        if (!noErrors(gpu, "$name, широкая фаза", state, deadLinks(state))) {
+            val k = state.contactPairsSnapshot()
+            println("  широкая фаза карты: ${gpu.broadphase.roomReport()}; у Kotlin записей подвижной сетки ${k.gridKey.size}, " +
+                "неподвижной ${k.staticKey.size}, пар ${k.pairA.size}")
+            return false
+        }
         val k = state.contactPairsSnapshot(); val g = gpu.broadphase.result()
         if (!g.pairA.contentEquals(k.pairA) || !g.pairB.contentEquals(k.pairB)) {
             val first = (0 until minOf(g.pairA.size, k.pairA.size)).firstOrNull { g.pairA[it] != k.pairA[it] || g.pairB[it] != k.pairB[it] }

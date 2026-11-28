@@ -103,6 +103,8 @@ class SubstepExport(
         const val CONTACT_KIND_PUSHED: Byte = BoundaryContacts.KIND_PUSHED
         const val CONTACT_KIND_OWN: Byte = BoundaryContacts.KIND_OWN
         const val CONTACT_KIND_OWN_PUSHED: Byte = BoundaryContacts.KIND_OWN_PUSHED
+        const val CONTACT_FIXED_SWEEPS = BoundaryContacts.FIXED_CONTACT_SWEEPS
+        const val CONTACT_FIXED_OMEGA = BoundaryContacts.FIXED_CONTACT_OMEGA
     }
 }
 
@@ -690,8 +692,7 @@ fun BodyState.ccdResult(): Pair<IntArray, Int> {
 
 /**
  * КАСАНИЯ ПОДШАГА ДЛЯ РЕШЕНИЯ НА КАРТЕ (кусок 5в): список после подготовки (prepareContactStage — пары, CCD, сборка, массы
- * костей) и всё, что читает позиционный проход solveContacts. Без упоров в неподвижное (их проход — 5к): выгрузка их
- * считает, сверка останавливается.
+ * костей) и всё, что читает позиционный проход solveContacts, с упорами в неподвижное (их проходы — кусок 5к).
  */
 class ContactExport(
     val count: Int,
@@ -710,7 +711,7 @@ class ContactExport(
     val cap: Float, val omegaPair: Float, val compliance: Float,
     /** Давление касаний по частице за тик (копится до конца тика) и число толчков; копить ли вообще. */
     val pressureOn: Boolean, val pressure: FloatArray, val pressureN: IntArray,
-    /** Упоров в неподвижное в списке (KIND_FIXED): их проход на карту не перенесён. */
+    /** Упоров в неподвижное в списке (KIND_FIXED) — для сверки их числа на карте. */
     val fixedCount: Int,
     /** Скорость сближения пары, снятая при сборке (cVn), и доля отскока (restitution) — для отскока (кусок 5г). */
     val vn: FloatArray, val restitution: Float,

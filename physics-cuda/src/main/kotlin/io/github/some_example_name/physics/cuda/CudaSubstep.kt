@@ -60,6 +60,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val ctCapKernel = cu.function(module, "ct_cap")
     private val ctApplyKernel = cu.function(module, "ct_apply")
     private val ctRigidKernel = cu.function(module, "ct_rigid")
+    private val fxListKernel = cu.function(module, "fx_list")
+    private val fxSweepClearKernel = cu.function(module, "fx_sweep_clear")
+    private val fxZKernel = cu.function(module, "fx_z")
+    private val fxSolveKernel = cu.function(module, "fx_solve")
+    private val fxRestitutionKernel = cu.function(module, "fx_restitution")
     private val ccdResetKernel = cu.function(module, "ccd_reset")
     private val ccdPairsKernel = cu.function(module, "ccd_pairs")
     private val ccdListKernel = cu.function(module, "ccd_list")
@@ -94,6 +99,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         check(SubstepExport.CONTACT_KIND_SOFT.toInt() == 0 && SubstepExport.CONTACT_KIND_FIXED.toInt() == 1 &&
             SubstepExport.CONTACT_KIND_PUSHED.toInt() == 2 && SubstepExport.CONTACT_KIND_OWN.toInt() == 3 &&
             SubstepExport.CONTACT_KIND_OWN_PUSHED.toInt() == 4) { "виды касаний разошлись с KIND_* в contact.cuh" }
+        // Упоры в неподвижное: число проходов и жёсткость записаны в substep.cu числами (FIXED_SWEEPS, FIXED_OMEGA).
+        check(SubstepExport.CONTACT_FIXED_SWEEPS == FIXED_SWEEPS && SubstepExport.CONTACT_FIXED_OMEGA == 8.0f) {
+            "упоры разошлись с FIXED_SWEEPS и FIXED_OMEGA в substep.cu"
+        }
     }
     val registers: Int = cu.functionAttribute(blockKernel, CudaDriver.CU_FUNC_ATTRIBUTE_NUM_REGS)
 
@@ -334,6 +343,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         b(ByteArray(cap))
         i(IntArray(2 * maxOf(1, cap))); f(FloatArray(nb)); f(FloatArray(nb)); f(FloatArray(nb)); b(ByteArray(nb))
         dRsHits = i(IntArray(1))
+        // упоры в неподвижное (кусок 5к): список упоров, их число и число толкнувших (к отскоку), упоры мягкой клетки за
+        // проход; к отскоку — толкнувшие упоры, толчок, нормаль и концы каждого
+        i(IntArray(cap)); dFxCount = i(IntArray(2)); i(IntArray(n)); i(IntArray(cap))
+        f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); b(ByteArray(cap))
+        fixedCount = 0
         // сборка (кусок 5е): ближние пары, записи покоя, по паре — флаг, расстояние касания и место; число касаний
         val near = build?.nearN ?: 0
         i(build?.nearA ?: IntArray(0)); i(build?.nearB ?: IntArray(0)); i(build?.nearRestSlot ?: IntArray(0))
@@ -509,19 +523,35 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             readBytes(dCtBone, m), floats(dCtVn), floats(dCtLam), floats(dCtLamTot), floats(dCtLamInit))
     }
 
+    private var dFxCount = 0L
+
+    /** Упоров в неподвижное в последнем позиционном проходе (читается с карты после их списка). */
+    var fixedCount = 0; private set
+
+    /** Упоров, толкнувших в последнем позиционном проходе: столько прошло через их отскок (fx_restitution). */
+    fun fixedPushed(): Int { val a = IntArray(2); if (dFxCount != 0L) cu.readInts(dFxCount, a); return a[1] }
+
+    private fun run(kernel: Long, count: Int, threads: Int = PARTICLE_THREADS) {
+        if (count <= 0) return
+        MemoryStack.stackPush().use { stack -> cu.launch(kernel, (count + threads - 1) / threads, threads, 0, KernelArgs(stack, 0).done()) }
+    }
+
+    /** Запуск по частице или касанию с одним числом-аргументом ядра. */
+    private fun runWith(kernel: Long, count: Int, arg: Int) {
+        if (count <= 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(kernel, (count + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0, KernelArgs(stack, 1).int(arg).done())
+        }
+    }
+
     /**
-     * Позиционный проход касаний (solveContacts без упоров в неподвижное): массы костей, счёт касаний «кость — сосед»,
-     * гибель глубоких с начала подшага, решение касаний, списки частиц, суммы с потолком, урезание множителей, приложение,
-     * кости целиком.
+     * Позиционный проход касаний (solveContacts): массы костей, счёт касаний «кость — сосед», гибель глубоких с начала
+     * подшага, решение касаний, списки частиц, суммы с потолком, урезание множителей, приложение, кости целиком; затем
+     * упоры в неподвижное ([fixedSweeps]).
      */
     fun contactSolve() {
         val x = ce ?: return
         val n = e.n; val m = ctM; val nb = ctNb
-        fun grid(count: Int, threads: Int) = (count + threads - 1) / threads
-        fun run(kernel: Long, count: Int, threads: Int = PARTICLE_THREADS) {
-            if (count <= 0) return
-            MemoryStack.stackPush().use { stack -> cu.launch(kernel, grid(count, threads), threads, 0, KernelArgs(stack, 0).done()) }
-        }
         run(ctClearKernel, n)
         val bones = x.bonesOn && nb > 0
         if (bones && (m > 0 || x.startDeep.isNotEmpty())) run(ctBonesKernel, nb, ORG_THREADS)
@@ -532,10 +562,37 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         run(ctCountKernel, m)
         MemoryStack.stackPush().use { stack -> cu.launch(ctScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
         run(ctFillKernel, m)
-        run(ctAccumulateKernel, n)
+        runWith(ctAccumulateKernel, n, 0)
         run(ctCapKernel, m)
         run(ctApplyKernel, n)
         if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        fixedSweeps(x, n, m, nb)
+    }
+
+    /**
+     * Упоры в неподвижное (solveFixedContacts, кусок 5к) после общего прохода: список упоров одним блоком, их число
+     * читается с карты (нет упоров — нет и проходов); затем FIXED_SWEEPS проходов: упоры мягкой клетки, решение упоров,
+     * списки частиц, суммы с потолком (в порядке упоров, без обратного обхода), урезание множителей, приложение, кости
+     * целиком. Kotlin останавливается на проходе, который никого не сдвинул; карта идёт все проходы — проход после такого
+     * пишет то же самое (те же положения, те же множители).
+     */
+    private fun fixedSweeps(x: ContactExport, n: Int, m: Int, nb: Int) {
+        MemoryStack.stackPush().use { stack -> cu.launch(fxListKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+        val a = IntArray(2); cu.readInts(dFxCount, a); fixedCount = a[0]
+        val stops = fixedCount
+        if (stops == 0) return
+        for (sweep in 0 until FIXED_SWEEPS) {
+            run(fxSweepClearKernel, maxOf(n, m))
+            runWith(fxZKernel, stops, 0); runWith(fxZKernel, stops, 1)
+            runWith(fxSolveKernel, stops, sweep)
+            run(ctCountKernel, m)
+            MemoryStack.stackPush().use { stack -> cu.launch(ctScanKernel, 1, 1024, 0, KernelArgs(stack, 0).done()) }
+            run(ctFillKernel, m)
+            runWith(ctAccumulateKernel, n, 1)
+            run(ctCapKernel, m)
+            run(ctApplyKernel, n)
+            if (x.bonesOn) run(ctRigidKernel, nb, ORG_THREADS)
+        }
     }
 
     /**
@@ -554,13 +611,17 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     }
 
     /**
-     * Отскок касаний (solveRestitution, без упоров в неподвижное): одним блоком, волнами (rs_solve). Нитей 256: на 1024
-     * ядру (тело касания, деление массы кости, поиск в таблице) не хватает регистров SM — CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES.
+     * Отскок касаний (solveRestitution): одним блоком, волнами (rs_solve). Нитей 256: на 1024 ядру (тело касания, деление
+     * массы кости, поиск в таблице) не хватает регистров SM — CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES. Затем, если в позиционном
+     * проходе были упоры, отскок толкнувших упоров (fixedRestitution, кусок 5к) — тоже одним блоком.
      */
     fun restitution() {
         val x = ce ?: return
         if (ctM == 0 || x.restitution <= 0.0f) return
         MemoryStack.stackPush().use { stack -> cu.launch(rsSolveKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done()) }
+        if (fixedCount > 0) MemoryStack.stackPush().use { stack ->
+            cu.launch(fxRestitutionKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done())
+        }
     }
 
     /** Итог прохода касаний на карте: поля касаний, массы и центры костей, заявки на гибель, давление. */
@@ -869,7 +930,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /**
      * Флаги ERR_* (law.cuh): 1 — блок крупнее 512 частиц, 2 — утолщение волокна не 0/0.5/1, 4 — событие топологии,
      * 8 — пара «кусок × организм» длиннее PASS_CHUNK, 16 — кусок сумм снятия импульса длиннее PASS_CHUNK; касания (contact.cuh):
-     * 32 — поворот кости за проход больше π/4, 64 — пробитых рёбер за подшаг больше места под них.
+     * 32 — поворот кости за проход больше π/4, 64 — пробитых рёбер за подшаг больше места под них; широкая фаза (pairs.cuh):
+     * 128 — не хватило места (записи сеток, пары, партнёры клетки), 256 — клетка в обеих сетках сразу.
      */
     fun errors(): Int { val a = IntArray(1); cu.readInts(dErr, a); return a[0] }
     fun capHits(): Int { val a = IntArray(1); cu.readInts(dCapHits, a); return a[0] }
@@ -920,6 +982,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         const val MOM_THREADS = 256
         /** Нитей у отскока (rs_solve, один блок). */
         const val RS_THREADS = 256
+        /** Проходов упоров в неподвижное — как FIXED_SWEEPS в substep.cu (сверка с законом — в init). */
+        const val FIXED_SWEEPS = 4
         // drag_particle — как DRAG_* в substep.cu.
         const val DRAG_TICK_BEGIN = 0
         const val DRAG_RESTORE = 1

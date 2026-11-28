@@ -3574,7 +3574,7 @@ class BoundaryContacts(
          * 4 прохода — клетко-тиков в рельефе 47 тысяч из 648, 2 прохода — 124 тысячи; разрушение
          * одинаково. См. cFixed.
          */
-        private const val FIXED_CONTACT_SWEEPS = 4
+        internal const val FIXED_CONTACT_SWEEPS = 4
 
         /**
          * ПЕРЕНОСИТЬ ЛИ МНОЖИТЕЛЬ КОНТАКТА МЕЖДУ ПОДШАГАМИ. Нельзя — это клей.

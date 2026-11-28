@@ -149,6 +149,10 @@ struct ContactWorld {
     // restitution (piece 5d): approach speeds of the build, the rounds, the impulses of the contacts, the bone sums
     float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
     int* rsList; float* rsX; float* rsY; float* rsT; unsigned char* boneTouched; int* rsHits;
+    // fixed contacts (piece 5j): the list of the stops (contacts with an immovable end, in contact order) and its count, the
+    // stops of a soft cell this sweep (its mass is split between them); for their restitution - the stops that pushed, the
+    // impulse, the normal and the ends of each (bits: 1 - pushes, 2 - end i a bone, 4 - end j a bone)
+    int* fxList; int* fxCount; int* fxZ; int* fx2List; float* fxP; float* fxNx; float* fxNy; unsigned char* fxFlag;
     // build of the list (piece 5f): the near pairs of the broad phase, the rest records of the cells (RestPairs; spacing -
     // the pair stops at the rest distance), per pair - touching, its contact distance and the place of its contact, the
     // number of contacts
@@ -1232,10 +1236,12 @@ extern "C" __global__ void ct_fill() {
 
 // Per particle with forces: its list sorted ascending (the fill went in any order), the forces summed in the order of the pass
 // (addForce: from zero, the largest inverse mass), the rank of the first touch (the frcList order of one thread: 2 * position
-// in the pass, +1 for the second end) and the share left by the ceiling (the first two steps of applyForces).
-extern "C" __global__ void ct_accumulate() {
+// in the pass, +1 for the second end) and the share left by the ceiling (the first two steps of applyForces). [fixedPass] 1 -
+// a sweep of the fixed contacts (solveFixedContacts): their list goes in ascending contact order, never backwards.
+extern "C" __global__ void ct_accumulate(int fixedPass) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= W.n || C.cnt[k] == 0) return;
+    const bool back = C.backwards && !fixedPass;
     const int s0 = C.start[k], s1 = C.start[k + 1];
     for (int q = s0 + 1; q < s1; q++) {
         const int c = C.list[q];
@@ -1246,11 +1252,11 @@ extern "C" __global__ void ct_accumulate() {
     float fx = 0.0f, fy = 0.0f, fw = 0.0f;
     int rank = -1;
     for (int t = 0; t < s1 - s0; t++) {
-        const int c = C.list[C.backwards ? s1 - 1 - t : s0 + t];
+        const int c = C.list[back ? s1 - 1 - t : s0 + t];
         const bool first = C.cI[c] == k;
         const float ax = first ? C.ax[c] : -C.ax[c], ay = first ? C.ay[c] : -C.ay[c];
         const float w = first ? C.wi[c] : C.wj[c];
-        if (rank < 0) rank = (C.backwards ? C.m - 1 - c : c) * 2 + (first ? 0 : 1);
+        if (rank < 0) rank = (back ? C.m - 1 - c : c) * 2 + (first ? 0 : 1);
         fx = __fadd_rn(fx, ax); fy = __fadd_rn(fy, ay);
         if (w > fw) fw = w;
     }
@@ -1265,7 +1271,9 @@ extern "C" __global__ void ct_accumulate() {
 // The multiplier of a contact the ceiling trimmed: otherwise the next pass counts work that was not done.
 extern "C" __global__ void ct_cap() {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
-    if (c >= C.m || !ctHasForce(c)) return;
+    // Only the contacts that moved in this pass (in the general pass a force implies it; in a sweep of the fixed contacts
+    // the others keep the forces of the general pass, which applyForces of that sweep does not see).
+    if (c >= C.m || !C.moved[c] || !ctHasForce(c)) return;
     const float si = C.frcS[C.cI[c]], sj = C.frcS[C.cJ[c]];
     const float s = si < sj ? si : sj;
     if (s < 1.0f) {
@@ -1354,6 +1362,235 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= n) return;
     out[2 * k] = fdlibmKernelSin(in[k]); out[2 * k + 1] = fdlibmKernelCos(in[k]);
+}
+
+// ---------------------------------------------------------------- contacts: the fixed ones (piece 5j)
+//
+// solveFixedContacts: the contacts with an immovable end (terrain, a wall, a dead or asleep cell) after the general pass,
+// in their own sweeps (FIXED_CONTACT_SWEEPS): the overlap taken almost whole (FIXED_CONTACT_OMEGA), the mass of a soft cell
+// split between its stops (z - how many of its stops overlap in this sweep, counted with the arithmetic of the solve), the
+// forces summed and capped as in the general pass (ct_count .. ct_rigid over the contacts moved in the sweep, in ascending
+// order). Kotlin stops when a sweep moved nothing; the card runs all sweeps: a sweep after that writes what it wrote before
+// (the same positions, the same multipliers), so the result is the same. fixedRestitution: the stops that pushed leave
+// with the separation speed due, in Jacobi sweeps (all from the velocities of the sweep start), see fx_restitution.
+
+#define FIXED_SWEEPS 4       // BoundaryContacts.FIXED_CONTACT_SWEEPS
+#define FIXED_OMEGA 8.0f     // BoundaryContacts.FIXED_CONTACT_OMEGA
+
+// The stops of the substep: the contacts of kind KIND_FIXED after the general pass, in contact order (one block).
+extern "C" __global__ void fx_list() {
+    __shared__ int part[1024];
+    const int m = C.m, t = threadIdx.x, T = blockDim.x;
+    const int per = (m + T - 1) / T;
+    const int from = min(t * per, m), to = min(from + per, m);
+    int s = 0;
+    for (int c = from; c < to; c++) s += C.kind[c] == KIND_FIXED ? 1 : 0;
+    part[t] = s;
+    __syncthreads();
+    for (int off = 1; off < T; off <<= 1) {
+        const int v = t >= off ? part[t - off] : 0;
+        __syncthreads();
+        part[t] += v;
+        __syncthreads();
+    }
+    int at = t > 0 ? part[t - 1] : 0;
+    for (int c = from; c < to; c++) if (C.kind[c] == KIND_FIXED) C.fxList[at++] = c;
+    if (t == T - 1) { C.fxCount[0] = part[T - 1]; C.fxCount[1] = 0; }
+}
+
+// Before a sweep: no particle lists, no contact moved (the others keep their forces of the general pass, not seen here).
+extern "C" __global__ void fx_sweep_clear() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k < W.n) { C.cnt[k] = 0; C.fill[k] = 0; }
+    if (k < C.m) C.moved[k] = 0;
+}
+
+// bumpZ: the stops of a soft cell overlapping now ([count] 0 - cleared, 1 - counted).
+extern "C" __global__ void fx_z(int count) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= C.fxCount[0]) return;
+    const int c = C.fxList[k];
+    const int i = C.cI[c], j = C.cJ[c];
+    if (!count) { C.fxZ[i] = 0; C.fxZ[j] = 0; return; }
+    const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+    const float d = __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
+    const float cc = d < 1e-12f ? -C.rr[c] : __fsub_rn(d, C.rr[c]);
+    if (cc >= 0.0f) return;
+    if (ctBoneIdx(i) < 0) atomicAdd(&C.fxZ[i], 1);
+    if (ctBoneIdx(j) < 0) atomicAdd(&C.fxZ[j], 1);
+}
+
+__device__ __forceinline__ float fxZOf(int i) { const int z = C.fxZ[i]; return (float)(z < 1 ? 1 : z); }
+
+// solveContactPair for a stop in sweep [sweep]: as ct_solve, with the mass of a soft end split between its stops, the
+// stiffness of a stop and the death check on the first sweep only (later sweeps push the same pair apart).
+extern "C" __global__ void fx_solve(int sweep) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= C.fxCount[0]) return;
+    const int c = C.fxList[k];
+    const int i = C.cI[c], j = C.cJ[c];
+    const float dx = __fsub_rn(W.px[i], W.px[j]), dy = __fsub_rn(W.py[i], W.py[j]);
+    const float d = __fsqrt_rn(__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)));
+    const float rr = C.rr[c];
+    float nx, ny, cc;
+    if (d < 1e-12f) { nx = C.nx[c]; ny = C.ny[c]; cc = -rr; }
+    else { nx = __fdiv_rn(dx, d); ny = __fdiv_rn(dy, d); cc = __fsub_rn(d, rr); }
+    C.nx[c] = nx; C.ny[c] = ny; C.lam[c] = 0.0f; C.ax[c] = 0.0f; C.ay[c] = 0.0f;
+    if (cc >= 0.0f) { C.lamTot[c] = 0.0f; C.lamInit[c] = 0.0f; return; }
+    float wi = ctInvMassSplit(i, j, nx, ny), wj = ctInvMassSplit(j, i, nx, ny);
+    if (ctBoneIdx(i) < 0) wi = __fmul_rn(wi, fxZOf(i));
+    if (ctBoneIdx(j) < 0) wj = __fmul_rn(wj, fxZOf(j));
+    const float w = __fadd_rn(wi, wj);
+    if (w <= 0.0f) return;
+    if (C.killOn && sweep == 0 && d < __fmul_rn(C.killDepth, fmaxf(C.radius[i], C.radius[j]))) ctKill(i, j);
+    const float alphaT = __fdiv_rn(w, __fmul_rn(FIXED_OMEGA, FIXED_OMEGA));
+    float l = C.lamTot[c];
+    if (C.lamInit[c] < 0.0f) {
+        const float capL = __fdiv_rn(-cc, alphaT);
+        if (l > capL) l = capL;
+        C.lamInit[c] = l;
+    }
+    float dLam = __fdiv_rn(__fsub_rn(-cc, __fmul_rn(alphaT, l)), __fadd_rn(w, alphaT));
+    const float floorL = C.lamInit[c];
+    if (__fadd_rn(l, dLam) < floorL) dLam = __fsub_rn(floorL, l);
+    l = __fadd_rn(l, dLam);
+    C.lamTot[c] = l;
+    C.lam[c] = dLam > 0.0f ? dLam : 0.0f;
+    if (dLam == 0.0f) return;
+    if (dLam > 0.0f) C.kind[c] = KIND_PUSHED;
+    C.ax[c] = __fmul_rn(dLam, nx); C.ay[c] = __fmul_rn(dLam, ny);
+    C.wi[c] = wi; C.wj[c] = wj;
+    C.moved[c] = 1;
+}
+
+// fixedRestitution in one block: the stops that pushed (in list order), then FIXED_SWEEPS Jacobi sweeps - every stop from
+// the velocities of the sweep start: the normal along the centres within 60 degrees of the remembered one, the mass of a soft
+// end split between all its listed stops, the separation speed due; a soft cell takes the impulses of its stops summed in
+// list order (end i, then end j of each), a bone - all its impulses in list order as one rigid velocity. Kotlin stops when a
+// sweep changes nothing; a sweep after that changes nothing either, so the card runs all of them.
+extern "C" __global__ void fx_restitution() {
+    __shared__ int part[1024];
+    __shared__ int m2;
+    const int m = C.fxCount[0], t = threadIdx.x, T = blockDim.x;
+    {
+        const int per = (m + T - 1) / T;
+        const int from = min(t * per, m), to = min(from + per, m);
+        int s = 0;
+        for (int k = from; k < to; k++) s += C.kind[C.fxList[k]] == KIND_PUSHED ? 1 : 0;
+        part[t] = s;
+        __syncthreads();
+        for (int off = 1; off < T; off <<= 1) {
+            const int v = t >= off ? part[t - off] : 0;
+            __syncthreads();
+            part[t] += v;
+            __syncthreads();
+        }
+        int at = t > 0 ? part[t - 1] : 0;
+        for (int k = from; k < to; k++) { const int c = C.fxList[k]; if (C.kind[c] == KIND_PUSHED) C.fx2List[at++] = c; }
+        if (t == T - 1) { m2 = part[T - 1]; C.fxCount[1] = part[T - 1]; }
+        __syncthreads();
+    }
+    const int n2 = m2;
+    if (n2 == 0) return;
+    for (int sweep = 0; sweep < FIXED_SWEEPS; sweep++) {
+        for (int k = t; k < n2; k += T) { const int c = C.fx2List[k]; C.fxZ[C.cI[c]] = 0; C.fxZ[C.cJ[c]] = 0; }
+        for (int b = t; b < C.nb; b += T) { C.rsX[b] = 0.0f; C.rsY[b] = 0.0f; C.rsT[b] = 0.0f; }
+        __syncthreads();
+        for (int k = t; k < n2; k += T) {
+            const int c = C.fx2List[k];
+            if (ctBoneIdx(C.cI[c]) < 0) atomicAdd(&C.fxZ[C.cI[c]], 1);
+            if (ctBoneIdx(C.cJ[c]) < 0) atomicAdd(&C.fxZ[C.cJ[c]], 1);
+        }
+        __syncthreads();
+        for (int k = t; k < n2; k += T) {
+            const int c = C.fx2List[k];
+            const int i = C.cI[c], j = C.cJ[c];
+            C.fxFlag[k] = 0;
+            float nx = __fsub_rn(W.px[i], W.px[j]), ny = __fsub_rn(W.py[i], W.py[j]);
+            const float nl = __fsqrt_rn(__fadd_rn(__fmul_rn(nx, nx), __fmul_rn(ny, ny)));
+            if (nl > 1e-12f && __fadd_rn(__fmul_rn(nx, C.nx[c]), __fmul_rn(ny, C.ny[c])) > __fmul_rn(0.5f, nl)) {
+                nx = __fdiv_rn(nx, nl); ny = __fdiv_rn(ny, nl);
+            } else { nx = C.nx[c]; ny = C.ny[c]; }
+            float wi = ctInvMassSplit(i, j, nx, ny), wj = ctInvMassSplit(j, i, nx, ny);
+            if (ctBoneIdx(i) < 0) wi = __fmul_rn(wi, fxZOf(i));
+            if (ctBoneIdx(j) < 0) wj = __fmul_rn(wj, fxZOf(j));
+            const float w = __fadd_rn(wi, wj);
+            if (w <= 0.0f) continue;
+            const float approach = C.vn[c];
+            const float vn = __fadd_rn(__fmul_rn(__fsub_rn(W.vx[i], W.vx[j]), nx), __fmul_rn(__fsub_rn(W.vy[i], W.vy[j]), ny));
+            const float dvn = __fsub_rn(approach < 0.0f ? __fmul_rn(-C.restitution, approach) : approach, vn);
+            if (dvn == 0.0f) continue;
+            C.fxP[k] = __fdiv_rn(dvn, w); C.fxNx[k] = nx; C.fxNy[k] = ny;
+            C.fxFlag[k] = 1 | (ctBoneIdx(i) >= 0 ? 2 : 0) | (ctBoneIdx(j) >= 0 ? 4 : 0);
+        }
+        __syncthreads();
+        // A soft cell: its impulses summed in list order (addForce of end i, then of end j), by the thread of its first one.
+        for (int k = t; k < n2; k += T) {
+            if (!(C.fxFlag[k] & 1)) continue;
+            const int c = C.fx2List[k];
+            for (int e = 0; e < 2; e++) {
+                if (C.fxFlag[k] & (e == 0 ? 2 : 4)) continue;
+                const int v = e == 0 ? C.cI[c] : C.cJ[c];
+                bool earlier = false;
+                for (int q = 0; q < k && !earlier; q++) {
+                    if (!(C.fxFlag[q] & 1)) continue;
+                    const int cq = C.fx2List[q];
+                    earlier = (C.cI[cq] == v && !(C.fxFlag[q] & 2)) || (C.cJ[cq] == v && !(C.fxFlag[q] & 4));
+                }
+                if (earlier || (e == 1 && C.cI[c] == v && !(C.fxFlag[k] & 2))) continue;
+                float fx = 0.0f, fy = 0.0f;
+                const float wv = W.invMass[v];
+                for (int q = k; q < n2; q++) {
+                    if (!(C.fxFlag[q] & 1)) continue;
+                    const int cq = C.fx2List[q];
+                    const float p = C.fxP[q];
+                    if (C.cI[cq] == v && !(C.fxFlag[q] & 2)) {
+                        fx = __fadd_rn(fx, __fmul_rn(__fmul_rn(p, C.fxNx[q]), wv)); fy = __fadd_rn(fy, __fmul_rn(__fmul_rn(p, C.fxNy[q]), wv));
+                    }
+                    if (C.cJ[cq] == v && !(C.fxFlag[q] & 4)) {
+                        fx = __fadd_rn(fx, __fmul_rn(__fmul_rn(-p, C.fxNx[q]), wv)); fy = __fadd_rn(fy, __fmul_rn(__fmul_rn(-p, C.fxNy[q]), wv));
+                    }
+                }
+                W.vx[v] = __fadd_rn(W.vx[v], fx); W.vy[v] = __fadd_rn(W.vy[v], fy);
+            }
+        }
+        // The bones: all their impulses in list order (end i, then end j), one thread.
+        if (t == 0) {
+            for (int k = 0; k < n2; k++) {
+                if (!(C.fxFlag[k] & 1)) continue;
+                const int c = C.fx2List[k];
+                for (int e = 0; e < 2; e++) {
+                    if (!(C.fxFlag[k] & (e == 0 ? 2 : 4))) continue;
+                    const int v = e == 0 ? C.cI[c] : C.cJ[c];
+                    const int b = ctBoneIdx(v);
+                    const float p = e == 0 ? C.fxP[k] : -C.fxP[k];
+                    const float jx = __fmul_rn(p, C.fxNx[k]), jy = __fmul_rn(p, C.fxNy[k]);
+                    const float rx = __fsub_rn(W.px[v], C.boneCx[b]), ry = __fsub_rn(W.py[v], C.boneCy[b]);
+                    C.rsX[b] = __fadd_rn(C.rsX[b], jx); C.rsY[b] = __fadd_rn(C.rsY[b], jy);
+                    C.rsT[b] = __fadd_rn(C.rsT[b], __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx)));
+                }
+            }
+        }
+        __syncthreads();
+        for (int b = t; b < C.nb; b += T) {
+            const float mass = C.boneM[b];
+            const float x = C.rsX[b], y = C.rsY[b], torque = C.rsT[b];
+            if (mass <= 0.0f || (x == 0.0f && y == 0.0f && torque == 0.0f)) continue;
+            const float tx = __fdiv_rn(x, mass), ty = __fdiv_rn(y, mass);
+            const float inertia = C.boneI[b];
+            const float sn = inertia > __fmul_rn(mass, C.minBoneArm2) ? __fdiv_rn(torque, inertia) : 0.0f;
+            const float cm1 = 0.0f; // RigidContactBatch with velocities: the same expression as rs_solve (signs of zero)
+            const float cx = C.boneCx[b], cy = C.boneCy[b];
+            for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
+                const int i = W.members[q];
+                if (W.invMass[i] <= 0.0f) continue;
+                const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);
+                W.vx[i] = __fadd_rn(W.vx[i], __fsub_rn(__fadd_rn(tx, __fmul_rn(cm1, rx)), __fmul_rn(sn, ry)));
+                W.vy[i] = __fadd_rn(W.vy[i], __fadd_rn(__fadd_rn(ty, __fmul_rn(sn, rx)), __fmul_rn(cm1, ry)));
+            }
+        }
+        __syncthreads();
+    }
 }
 
 // Layout check of ContactWorld (CudaSubstep.contactUpload), as world_probe.

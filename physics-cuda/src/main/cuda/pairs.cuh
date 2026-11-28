@@ -16,7 +16,7 @@
 #define BP_BIAS (1 << 20)
 // The longest path of a cell in the DDA of Kotlin (BoundaryContacts.DDA_MAX).
 #define BP_DDA_MAX 4096
-// Candidates of one moved cell kept for the filters (more - the flag ERR_BP_ROOM, the list is not made).
+// Partners of one moved cell (the candidates that passed the filters; more - the flag ERR_BP_ROOM, the list is not made).
 #define BP_CAND 256
 // Counts on the card: P.count[...].
 #define BP_MOVERS 0
@@ -31,15 +31,25 @@
 #define BP_PAIRS 9
 #define BP_OLD 10
 #define BP_STATIC_NEW 11
-#define BP_COUNTS 16
-#define ERR_BP_ROOM 128  // the broad phase ran out of room (entries, pairs, candidates of a cell): the list is not made
+#define BP_CAND_MAX 12  // the most partners of one moved cell in this update (how close to BP_CAND)
+// Room. Kotlin grows its arrays; the card has the room given at the upload. A total over its room is cut to it (no kernel
+// reads or writes past its arrays), BP_OVER is set and BP_NEED_* keep what was needed: the update is garbage then, and
+// the host uploads again with that room and repeats it (CudaBroadphase.update).
+#define BP_OVER 13
+#define BP_NEED_ENT 14
+#define BP_NEED_STATIC 15
+#define BP_NEED_PAIRS 16
+#define BP_COUNTS 24
+#define ERR_BP_ROOM 128  // the partners of one moved cell over BP_CAND: the list is not made
+#define ERR_BP_DUAL 256  // a cell is in both grids (a mover and in the static grid): the search below assumes they never meet
 
 struct PairWorld {
     // per particle: the anchor (place, path of the substep at the anchoring), moved in this update, contact radius
     float* bpX; float* bpY; float* bpSweep; unsigned char* movedFlag; const float* radius;
-    // contour cells in their order, a flag and a place per contour cell (scratch); movers (sorted) and a second buffer
+    // contour cells in their order, a flag and a place per contour cell (scratch); movers (sorted) and a second buffer;
+    // per particle - a mover of the last full rebuild (so in the moving grid)
     const int* verts; int* vflag; int* vstart; unsigned long long* moverKey; int* moverAux; unsigned long long* moverKey2;
-    int* moverAux2; int* moved;
+    int* moverAux2; int* moved; unsigned char* isMover;
     // moving grid: sorted entries (cell, vertex) and a second buffer, a flag and a place per entry; the new entries of the
     // moved cells (count and place per moved cell, entries, second buffer)
     unsigned long long* gKey; int* gV; unsigned long long* gKey2; int* gV2; int* gFlag; int* gStart;
@@ -134,9 +144,39 @@ extern "C" __global__ void bp_static_write() {
     if (k >= P.vertCount || P.vflag[k] == 0) return;
     const int v = P.verts[k];
     int at = P.vstart[k];
-    if (at + P.vflag[k] > P.roomStatic) { atomicOr(W.err, ERR_BP_ROOM); return; }
+    if (at + P.vflag[k] > P.roomStatic) return; // no room: bp_room has cut the total and set BP_OVER
     Dda d; ddaOf(d, v);
     do { P.sKey[at] = bpKey(d.ix, d.iy); P.sV[at] = v; at++; } while (ddaNext(d));
+}
+
+// Room checks between the steps of an update, one thread ([phase]): 0 - the static entries (after their count), 1 - the
+// new entries of the moved cells (after their count), 2 - the moving grid after the merge (kept + new), 3 - the new and
+// low pairs (after their counts), 4 - all pairs (kept + new + low, before the merge). Over its room: the total cut, BP_OVER
+// set, the need kept (the largest seen).
+__device__ __forceinline__ void bpCut(int idx, int room, int need, int needIdx) {
+    if (need <= room) return;
+    P.count[BP_OVER] = 1;
+    if (need > P.count[needIdx]) P.count[needIdx] = need;
+    if (idx >= 0 && P.count[idx] > room) P.count[idx] = room;
+}
+
+extern "C" __global__ void bp_room(int phase) {
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    if (phase == 0) bpCut(BP_STATIC, P.roomStatic, P.count[BP_STATIC], BP_NEED_STATIC);
+    else if (phase == 1) bpCut(BP_NEW_ENT, P.roomEntries, P.count[BP_NEW_ENT], BP_NEED_ENT);
+    else if (phase == 2) {
+        // kept <= grid <= room: the new ones are cut to what is left
+        const int kept = P.count[BP_GRID_KEPT], need = kept + P.count[BP_NEW_ENT];
+        bpCut(-1, P.roomEntries, need, BP_NEED_ENT);
+        if (need > P.roomEntries) P.count[BP_NEW_ENT] = P.roomEntries - kept;
+    } else if (phase == 3) {
+        bpCut(BP_NEW, P.roomPairs, P.count[BP_NEW], BP_NEED_PAIRS);
+        bpCut(BP_LOW, P.roomPairs, P.count[BP_LOW], BP_NEED_PAIRS);
+    } else {
+        const int need = P.count[BP_KEPT] + P.count[BP_NEW] + P.count[BP_LOW];
+        bpCut(-1, P.roomPairs, need, BP_NEED_PAIRS);
+        if (need > P.roomPairs) { P.count[BP_NEW] = 0; P.count[BP_LOW] = 0; P.count[BP_KEPT] = min(P.count[BP_KEPT], P.roomPairs); }
+    }
 }
 
 // ---------------------------------------------------------------- movers and moved cells
@@ -147,7 +187,7 @@ extern "C" __global__ void bp_begin() {
     if (k >= P.vertCount) return;
     const int v = P.verts[k];
     P.movedFlag[v] = 0;
-    if (P.full) P.vflag[k] = W.invMass[v] > 0.0f ? 1 : 0;
+    if (P.full) { P.vflag[k] = W.invMass[v] > 0.0f ? 1 : 0; P.isMover[v] = (unsigned char)P.vflag[k]; }
 }
 
 extern "C" __global__ void bp_movers_write() {
@@ -197,7 +237,7 @@ extern "C" __global__ void bp_new_entries() {
     if (a >= P.count[BP_MOVED]) return;
     const int v = P.moved[a];
     int at = P.nStart[a];
-    if (at + P.nCount[a] > P.roomEntries) { atomicOr(W.err, ERR_BP_ROOM); return; }
+    if (at + P.nCount[a] > P.roomEntries) return; // no room: bp_room has cut the total and set BP_OVER
     Dda d; ddaOf(d, v);
     do { P.nKey[at] = bpKey(d.ix, d.iy); P.nV[at] = v; at++; } while (ddaNext(d));
 }
@@ -234,26 +274,39 @@ __device__ __forceinline__ bool bpReach(int v, int j, float jx, float jy, float 
     return __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) <= __fmul_rn(lim, lim);
 }
 
-// The entries of [cell] in the sorted grid key/val (n entries) as candidates of the cell queried (each once; the bit 31 of
-// a candidate - it came from the static grid). False when the candidates overflow.
+// The partners of the cell queried among the entries of [cell] in the sorted grid key/val (n entries; [fromStatic] - the
+// static grid): each entry through the filters of queryVertex - a moved partner below it (that pair comes from the
+// partner's side), the tissue, out of reach - and the ones that pass kept once. False when the partners overflow.
+//
+// Kotlin takes each candidate once (its first entry met) and filters it then; here every entry is filtered and the
+// passing ones are deduplicated. The same set: the filters depend on the pair and the grid only, and a cell is never in
+// both grids - the movers are the movable cells of the last full rebuild, the static grid the immovable ones of its last
+// rebuild, and any change of mass rebuilds both (BoundaryContacts.invalidateStatic / invalidateBroadphase). A cell met in
+// both is flagged (ERR_BP_DUAL). So the list holds the partners only, not every cell around the path: the dense terrain
+// along a long path is many candidates (257 at the wall of part 7g) but few partners.
 __device__ __forceinline__ bool bpGather(const unsigned long long* key, const int* val, int n, unsigned long long cell,
-                                         int self, int tag, int* cand, int& nc) {
+                                         int self, bool fromStatic, int* cand, int& nc) {
     for (int e = keyRank(key, n, cell); e < n && key[e] == cell; e++) {
         const int j = val[e];
         if (j == self) continue;
+        bool ok;
+        if (fromStatic) {
+            if (P.isMover[j]) atomicOr(W.err, ERR_BP_DUAL);
+            ok = !bpBonded(self, j) && bpReach(self, j, W.px[j], W.py[j], 0.0f);
+        } else ok = !(P.movedFlag[j] && j < self) && !bpBonded(self, j) && bpReach(self, j, P.bpX[j], P.bpY[j], P.bpSweep[j]);
+        if (!ok) continue;
         bool seen = false;
-        for (int q = 0; q < nc && !seen; q++) seen = (cand[q] & 0x7fffffff) == j;
+        for (int q = 0; q < nc && !seen; q++) seen = cand[q] == j;
         if (seen) continue;
         if (nc == BP_CAND) return false;
-        cand[nc++] = j | tag;
+        cand[nc++] = j;
     }
     return true;
 }
 
-// queryVertex for moved cell a (in moved order): the candidates around its path (3x3 cells around every cell of the path,
-// in the moving and in the static grid) once each; skipped: a moved partner below it (that pair comes from the partner's
-// side), the tissue, out of reach. [write] 0 - the counts (new: partner above, low: partner below), 1 - the keys at their
-// places, the new ones of a cell in order of the partner.
+// queryVertex for moved cell a (in moved order): the partners around its path (3x3 cells around every cell of the path,
+// in the moving and in the static grid) once each (bpGather). [write] 0 - the counts (new: partner above, low: partner
+// below), 1 - the keys at their places, the new ones of a cell in order of the partner.
 extern "C" __global__ void bp_query(int write) {
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVED]) return;
@@ -266,25 +319,20 @@ extern "C" __global__ void bp_query(int write) {
     do {
         for (int ox = -1; ox <= 1 && room; ox++) for (int oy = -1; oy <= 1 && room; oy++) {
             const unsigned long long cell = bpKey(d.ix + ox, d.iy + oy);
-            room = bpGather(P.gKey, P.gV, gridN, cell, v, 0, cand, nc);
-            if (room && staticN > 0) room = bpGather(P.sKey, P.sV, staticN, cell, v, (int)0x80000000, cand, nc);
+            room = bpGather(P.gKey, P.gV, gridN, cell, v, false, cand, nc);
+            if (room && staticN > 0) room = bpGather(P.sKey, P.sV, staticN, cell, v, true, cand, nc);
         }
     } while (room && ddaNext(d));
+    if (!write) atomicMax(&P.count[BP_CAND_MAX], room ? nc : BP_CAND + 1);
     if (!room) { atomicOr(W.err, ERR_BP_ROOM); if (!write) { P.qNew[a] = 0; P.qLow[a] = 0; } return; }
-    // The filters. The partners above are compacted to the front of the list (a place never after the one read), those
-    // below go straight to their keys in the writing pass (their order is made by the sort of the low keys).
+    // The partners above are compacted to the front of the list (a place never after the one read), those below go
+    // straight to their keys in the writing pass (their order is made by the sort of the low keys).
     int nNew = 0, nLow = 0;
     const int lowAt = write ? P.qLowStart[a] : 0;
-    if (write && (P.qNewStart[a] + P.qNew[a] > P.roomPairs || lowAt + P.qLow[a] > P.roomPairs)) {
-        atomicOr(W.err, ERR_BP_ROOM); return;
-    }
+    // No room (bp_room has cut the totals and set BP_OVER): nothing written.
+    if (write && (P.qNewStart[a] + P.qNew[a] > P.roomPairs || lowAt + P.qLow[a] > P.roomPairs)) return;
     for (int q = 0; q < nc; q++) {
-        const bool fromStatic = cand[q] < 0;
-        const int j = cand[q] & 0x7fffffff;
-        bool ok;
-        if (fromStatic) ok = !bpBonded(v, j) && bpReach(v, j, W.px[j], W.py[j], 0.0f);
-        else ok = !(P.movedFlag[j] && j < v) && !bpBonded(v, j) && bpReach(v, j, P.bpX[j], P.bpY[j], P.bpSweep[j]);
-        if (!ok) continue;
+        const int j = cand[q];
         if (j > v) { cand[nNew++] = j; continue; }
         if (write) { P.lowKey[lowAt + nLow] = ((unsigned long long)(unsigned)j << 32) | (unsigned)v; P.zeroAux[lowAt + nLow] = 0; }
         nLow++;
@@ -320,8 +368,7 @@ extern "C" __global__ void bp_pair_keep() {
 extern "C" __global__ void bp_merge() {
     const int nk = P.count[BP_KEPT], nn = P.count[BP_NEW], nl = P.count[BP_LOW];
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i == 0) P.count[BP_PAIRS] = nk + nn + nl;
-    if (nk + nn + nl > P.roomPairs) { if (i == 0) atomicOr(W.err, ERR_BP_ROOM); return; }
+    if (i == 0) P.count[BP_PAIRS] = nk + nn + nl; // within the room: bp_room(4) has cut the totals
     unsigned long long k;
     int pos;
     if (i < nk) { k = P.keptKey[i]; pos = i + keyRank(P.newKey, nn, k) + keyRank(P.lowKey, nl, k); }
