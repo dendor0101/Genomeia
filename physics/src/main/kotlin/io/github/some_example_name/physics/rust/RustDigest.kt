@@ -226,8 +226,9 @@ object RustDigest {
         val cr = f(ct, "contactRadius") as FloatArray
         writeDoubles(cr, minOf(cr.size, ct.n))
         fl(f(ct, "cellSize") as Float); fl(f(ct, "bpMargin") as Float)
+        // Состояния пар покоя — с запасом ёмкости (appendRestPairs): живая длина — restStateN.
         val rs = f(ct, "restState") as ByteArray
-        writeBytes(rs, rs.size)
+        writeBytes(rs, minOf(rs.size, f(ct, "restStateN") as Int))
         writeInt(f(ct, "restTouchN") as Int); writeInt(f(ct, "restSpacingN") as Int)
         writeBoolean(ct.ctBackwards)
         fl(ct.friction); writeInt(ct.immuneNow); writeBoolean(ct.contactRamp != null)

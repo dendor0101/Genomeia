@@ -427,8 +427,9 @@ internal fun BodyState.everLinkedOf(def: BodyDefinition): LinkedPairs {
  * Пары покоя бывают только внутри тела, поэтому строка оставшейся частицы целиком остаётся.
  */
 private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
-    val nOld = start.size - 1
-    val sNew = IntArray(other.size) { -1 }
+    // Живые длины n и total: массивы пар — с запасом ёмкости (appendRestPairs).
+    val nOld = n
+    val sNew = IntArray(total) { -1 }
     val st = IntArray(nNew + 1)
     var total = 0
     for (i in 0 until nOld) {
@@ -439,7 +440,7 @@ private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
     }
     val o = IntArray(total); val mi = IntArray(total)
     val dd = FloatArray(total); val di = FloatArray(total); val ev = BooleanArray(total)
-    for (s in other.indices) {
+    for (s in 0 until this.total) {
         val k = sNew[s]
         if (k < 0) continue
         o[k] = pNew[other[s]]; mi[k] = sNew[mirror[s]]; dd[k] = d2[s]; di[k] = dist[s]; ev[k] = ever[s]

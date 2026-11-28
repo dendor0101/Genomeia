@@ -689,6 +689,8 @@ class BoundaryContacts(
      * покоя вместо суммы радиусов (см. CONTACT_REST_SPACING).
      */
     private var restState = ByteArray(0)
+    /** Мест пар, под которые заведён [restState] (массив — с запасом ёмкости, см. appendRestPairs). */
+    private var restStateN = 0
     private var restTouchN = 0
     private var restSpacingN = 0
     /** Клетка в контактах на этой топологии. */
@@ -904,11 +906,11 @@ class BoundaryContacts(
     var restFullRebuilds = 0L
 
     private fun applyRestPairs(rp: RestPairs) {
-        val sameRp = rest === rp && restState.size == rp.other.size
+        val sameRp = rest === rp && restStateN == rp.total
         rest = rp
         // Другая таблица пар покоя — сохранённые слоты пар недействительны: список пар заново.
         if (!sameRp) { bpValid = false; bpEpoch++ }
-        if (restState.size != rp.other.size) { restState = ByteArray(rp.other.size); restValid = false }
+        if (restStateN != rp.total) { restState = ByteArray(rp.total); restStateN = rp.total; restValid = false }
         var maxR = 0.0f
         for (vi in 0 until vertCount) { val v = verts[vi]; if (contactRadius[v] > maxR) maxR = contactRadius[v] }
 
@@ -1216,22 +1218,28 @@ class BoundaryContacts(
      * прежним. Состояния новых пар пусты: их выставит updateSurface вместе с контуром.
      */
     internal fun appendRestPairs(add: RestPairs, n0: Int) {
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026): прежде все пары мира и их состояния копировались точно под новый
+        // размер на каждом новом теле. Теперь массивы растут в полтора раза и изредка; пишутся только строки и пары
+        // нового тела. Прежний объект пар больше никто не держит (BodyState.restPairs берёт новый сразу после вызова).
         val rp = rest
-        val m0 = rp.other.size
-        val addN = add.start.size - 1
-        val start = IntArray(n0 + addN + 1)
-        System.arraycopy(rp.start, 0, start, 0, minOf(rp.start.size, n0 + 1))
-        for (i in rp.start.size..n0) start[i] = m0
+        val m0 = rp.total
+        val addN = add.n
+        val start = rp.start.atLeast(grownCapacity(rp.start.size, n0 + addN + 1))
+        for (i in rp.n + 1..n0) start[i] = m0
         for (i in 1..addN) start[n0 + i] = m0 + add.start[i]
-        val total = m0 + add.other.size
-        val other = rp.other.copyOf(total); val mirror = rp.mirror.copyOf(total)
-        val d2 = rp.d2.copyOf(total); val dist = rp.dist.copyOf(total); val ever = rp.ever.copyOf(total)
-        for (s in add.other.indices) {
+        val total = m0 + add.total
+        val cap = grownCapacity(rp.other.size, total)
+        val other = rp.other.atLeast(cap); val mirror = rp.mirror.atLeast(cap)
+        val d2 = rp.d2.atLeast(cap); val dist = rp.dist.atLeast(cap); val ever = rp.ever.atLeast(cap)
+        for (s in 0 until add.total) {
             other[m0 + s] = add.other[s] + n0; mirror[m0 + s] = add.mirror[s] + m0
             d2[m0 + s] = add.d2[s]; dist[m0 + s] = add.dist[s]; ever[m0 + s] = add.ever[s]
         }
-        rest = RestPairs(start, other, mirror, d2, dist, ever)
-        restState = restState.copyOf(total)
+        rest = RestPairs(start, other, mirror, d2, dist, ever, n0 + addN, total)
+        // Состояния прежних пар — как были, новых — пусты (как у копии прежде).
+        restState = restState.atLeast(grownCapacity(restState.size, total))
+        java.util.Arrays.fill(restState, restStateN, total, 0)
+        restStateN = total
     }
 
     /** Нынешние пары покоя мира — после дописывания тела их держит и состояние решателя. */
@@ -3944,6 +3952,12 @@ class RestPairs(
     val dist: FloatArray,
     /** Пара связана на целом теле — после разрыва это бывшие соседи. */
     val ever: BooleanArray,
+    /**
+     * Живые длины (29.11.2026, «без пересборок мира»): частиц со строкой ([start] — по n + 1) и мест пар. Массивы могут
+     * быть длиннее — запас ёмкости, который новое тело дописывает без копии всех пар мира (appendRestPairs).
+     */
+    val n: Int = start.size - 1,
+    val total: Int = other.size,
 ) {
     companion object {
         val EMPTY = RestPairs(IntArray(1), IntArray(0), IntArray(0), FloatArray(0), FloatArray(0), BooleanArray(0))

@@ -149,8 +149,9 @@ internal fun BodyState.writeCore(out: DataOutput) {
     baked.writeState(out)
     sleep.write(out, organismCount)
     val rp = restPairs ?: RestPairs.EMPTY
-    out.writeInts(rp.start, rp.start.size); out.writeInts(rp.other, rp.other.size); out.writeInts(rp.mirror, rp.mirror.size)
-    out.writeDoubles(rp.d2, rp.d2.size); out.writeDoubles(rp.dist, rp.dist.size); out.writeBooleans(rp.ever, rp.ever.size)
+    // Живые длины: массивы пар — с запасом ёмкости (BoundaryContacts.appendRestPairs); в снимке — как прежде, точно.
+    out.writeInts(rp.start, rp.n + 1); out.writeInts(rp.other, rp.total); out.writeInts(rp.mirror, rp.total)
+    out.writeDoubles(rp.d2, rp.total); out.writeDoubles(rp.dist, rp.total); out.writeBooleans(rp.ever, rp.total)
     // Захват мышью, счёт разрывов, чередование обхода связей, переключатели решателя.
     out.writeInt(dragId); out.writeDouble64(mouseX); out.writeDouble64(mouseY)
     out.writeDouble64(dragShiftX); out.writeDouble64(dragShiftY)
