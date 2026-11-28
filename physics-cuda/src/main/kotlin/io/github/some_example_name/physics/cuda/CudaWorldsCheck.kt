@@ -38,19 +38,23 @@ internal fun worldsCheck(): Boolean {
     }
     val runner = CudaWorlds(gpu.map { it.first.world })
     val pool = Executors.newFixedThreadPool(WORLDS) { r -> Thread(r, "kotlin-world").apply { isDaemon = true } }
-    var gpuNs = 0L; var cpuNs = 0L; var soloNs = 0L
+    var gpuNs = 0L; var gpuOneNs = 0L; var cpuNs = 0L; var soloNs = 0L
+    var gpuTicks = 0; var gpuOneTicks = 0
     try {
         for (t in 0 until WORLD_TICKS) {
+            // Через тик — разом и по одному: биты от этого не зависят, а замер покажет, помогает ли карте запуск разом.
             val t0 = System.nanoTime()
-            runner.step { k -> stroke(gpu[k], k, t); gpu[k].first.step() }
+            if (t % 2 == 0) runner.step { k -> stroke(gpu[k], k, t); gpu[k].first.step() }
+            else runner.stepOneByOne { k -> stroke(gpu[k], k, t); gpu[k].first.step() }
             val t1 = System.nanoTime()
+            if (t >= WORLD_WARM) { if (t % 2 == 0) { gpuNs += t1 - t0; gpuTicks++ } else { gpuOneNs += t1 - t0; gpuOneTicks++ } }
             val futures = ArrayList<Future<*>>()
             for (k in cpu.indices) futures.add(pool.submit { stroke(cpu[k], k, t); cpu[k].first.step() })
             for (f in futures) f.get()
             val t2 = System.nanoTime()
             for (k in solo.indices) { stroke(solo[k], k, t); solo[k].first.step() }
             val t3 = System.nanoTime()
-            if (t >= WORLD_WARM) { gpuNs += t1 - t0; cpuNs += t2 - t1; soloNs += t3 - t2 }
+            if (t >= WORLD_WARM) { cpuNs += t2 - t1; soloNs += t3 - t2 }
             for (k in gpu.indices) {
                 val a = gpu[k].first.world.state; val b = cpu[k].first.world.state; val c = solo[k].first.world.state
                 val ha = CudaTick.physicsHash(a.px, a.py, a.vx, a.vy, a.n)
@@ -80,8 +84,9 @@ internal fun worldsCheck(): Boolean {
         "всего $particles), $WORLD_TICKS тиков, на карте ${runner.deviceTicks} из ${WORLDS * WORLD_TICKS} — побитово каждый " +
         "мир (хэш каждый тик против мира Kotlin в своём потоке и по очереди, снимок мира в конце)")
     for (k in gpu.indices) println("  мир $k: ${runner.report(k)}")
-    println("CUDA_SUBSTEP время тика всех $WORLDS миров (среднее за $timed тиков): карта разом %.2f мс, Kotlin разом (поток на мир) %.2f мс, Kotlin по очереди в одном потоке %.2f мс"
-        .format(gpuNs / 1e6 / timed, cpuNs / 1e6 / timed, soloNs / 1e6 / timed))
+    println(("CUDA_SUBSTEP время тика всех $WORLDS миров (среднее за $timed тиков): карта разом %.2f мс, карта по одному миру " +
+        "%.2f мс, Kotlin разом (поток на мир) %.2f мс, Kotlin по очереди в одном потоке %.2f мс")
+        .format(gpuNs / 1e6 / maxOf(1, gpuTicks), gpuOneNs / 1e6 / maxOf(1, gpuOneTicks), cpuNs / 1e6 / timed, soloNs / 1e6 / timed))
     return runner.deviceTicks > 0
 }
 

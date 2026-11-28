@@ -36,6 +36,11 @@ class CudaWorlds(private val worlds: List<PhysicsWorld>) : AutoCloseable {
         for (f in futures) f.get()
     }
 
+    /** Тик всех миров по одному: мир k шагает в своём потоке, следующий — после него (для замера: биты те же). */
+    fun stepOneByOne(step: (Int) -> Unit) {
+        for (k in worlds.indices) threads[k].submit { step(k) }.get()
+    }
+
     /** Счётчики устройства мира [k]. */
     fun report(k: Int): String = devices[k].report()
 
