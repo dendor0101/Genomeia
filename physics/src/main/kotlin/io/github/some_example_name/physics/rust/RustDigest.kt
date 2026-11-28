@@ -220,10 +220,11 @@ object RustDigest {
         fun fl(v: Float) = writeInt(java.lang.Float.floatToRawIntBits(v))
         val vertCount = f(ct, "vertCount") as Int
         writeInt(vertCount); writeInts(f(ct, "verts") as IntArray, vertCount)
+        // Массивы по частице — с запасом ёмкости (Capacity.kt): живая длина — частиц мира.
         val onBound = f(ct, "onBound") as BooleanArray
-        writeBooleans(onBound, onBound.size)
+        writeBooleans(onBound, minOf(onBound.size, ct.n))
         val cr = f(ct, "contactRadius") as FloatArray
-        writeDoubles(cr, cr.size)
+        writeDoubles(cr, minOf(cr.size, ct.n))
         fl(f(ct, "cellSize") as Float); fl(f(ct, "bpMargin") as Float)
         val rs = f(ct, "restState") as ByteArray
         writeBytes(rs, rs.size)

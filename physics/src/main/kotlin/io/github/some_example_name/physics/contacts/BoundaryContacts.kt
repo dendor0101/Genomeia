@@ -1139,24 +1139,38 @@ class BoundaryContacts(
         val old = n
         n = newN
         this.radius = radius
-        contactRadius = contactRadius.copyOf(newN)
-        bpX = bpX.copyOf(newN); bpY = bpY.copyOf(newN); bpSweep = bpSweep.copyOf(newN)
-        mark = mark.copyOf(newN)
-        toi = toi.copyOf(newN); ccdParent = ccdParent.copyOf(newN)
-        islM = islM.copyOf(newN); islX = islX.copyOf(newN); islY = islY.copyOf(newN)
-        frcX = frcX.copyOf(newN); frcY = frcY.copyOf(newN); frcW = frcW.copyOf(newN)
-        frcS = frcS.copyOf(newN); frcZ = frcZ.copyOf(newN)
-        frcStamp = frcStamp.copyOf(newN).also { java.util.Arrays.fill(it, old, newN, -1) }
-        damage = ContactDamageCandidates(newN); startDeep = ContactDamageCandidates(newN)
-        onBound = onBound.copyOf(newN)
-        vertSlot = vertSlot.copyOf(newN).also { java.util.Arrays.fill(it, old, newN, -1) }
-        if (verts.size < newN) verts = verts.copyOf(newN)
-        prevRadius = prevRadius.copyOf(newN); prevBound = prevBound.copyOf(newN); prevDeg = prevDeg.copyOf(newN)
-        cfgDeg = IntArray(newN + 1)
-        movedMark = movedMark.copyOf(newN)
-        radiusMinimum = ContactRadiusMinimum(newN).also { it.reset(contactRadius) }
-        shards = Array(shards.size) { AnchoredContactGrid(newN) }
-        parallelCandidates = null; parallelPairs = null; parallelCcd = null
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026). Прежде здесь каждый массив по частице копировался точно под новый
+        // размер, а сетки касаний, дерево наименьшего радиуса, списки кандидатов повреждений и пометки поиска пар у
+        // воркеров заводились заново — проход по миру на каждое новое тело (20 из 88 мс вызова на S24 при 100k).
+        // Теперь массивы растут в полтора раза и изредка, места новых частиц — значения по умолчанию, как у копии.
+        // Остальное переиспользуется: сетки очищает ближайшая полная перестройка (bpValid = false ниже), список пар
+        // потом упорядочивается канонически; кандидаты повреждений между тиками пусты (grow их чистит); дерево
+        // радиуса уже держит радиусы прежних частиц, у новых он 0; пометки поиска сравниваются с растущим счётчиком.
+        val cap = grownCapacity(contactRadius.size, newN)
+        contactRadius = contactRadius.atLeast(cap)
+        bpX = bpX.atLeast(cap); bpY = bpY.atLeast(cap); bpSweep = bpSweep.atLeast(cap)
+        mark = mark.atLeast(cap)
+        toi = toi.atLeast(cap); ccdParent = ccdParent.atLeast(cap)
+        islM = islM.atLeast(cap); islX = islX.atLeast(cap); islY = islY.atLeast(cap)
+        frcX = frcX.atLeast(cap); frcY = frcY.atLeast(cap); frcW = frcW.atLeast(cap)
+        frcS = frcS.atLeast(cap); frcZ = frcZ.atLeast(cap)
+        frcStamp = frcStamp.atLeast(cap)
+        onBound = onBound.atLeast(cap)
+        vertSlot = vertSlot.atLeast(cap)
+        verts = verts.atLeast(cap)
+        prevRadius = prevRadius.atLeast(cap); prevBound = prevBound.atLeast(cap); prevDeg = prevDeg.atLeast(cap)
+        cfgDeg = cfgDeg.atLeast(cap + 1)
+        movedMark = movedMark.atLeast(cap)
+        for (a in arrayOf(contactRadius, bpX, bpY, bpSweep, toi, islM, islX, islY, frcX, frcY, frcW, frcS, prevRadius))
+            java.util.Arrays.fill(a, old, newN, 0.0f)
+        for (a in arrayOf(mark, ccdParent, frcZ, prevDeg, movedMark)) java.util.Arrays.fill(a, old, newN, 0)
+        java.util.Arrays.fill(frcStamp, old, newN, -1); java.util.Arrays.fill(vertSlot, old, newN, -1)
+        java.util.Arrays.fill(onBound, old, newN, false); java.util.Arrays.fill(prevBound, old, newN, false)
+        damage.grow(newN); startDeep.grow(newN)
+        radiusMinimum.grow(newN, contactRadius)
+        for (g in shards) g.growFeet(newN)
+        parallelCandidates?.growMarks(newN)
+        parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
         bpValid = false; staticValid = false; bpEpoch++
     }
@@ -1585,7 +1599,9 @@ class BoundaryContacts(
         if (w != null && w.count > 1 && movedCount >= PARALLEL_QUERY_MIN) {
             // Куски подряд по moved: склейка кусков по порядку даёт тот же newKeys, что
             // один проход; lowKeys всё равно сортируются целиком. См. ParallelCandidates.
-            val pc = parallelCandidates ?: ParallelCandidates(this, w.count).also { parallelCandidates = it }
+            // Объект живёт и через новые тела (grow растит пометки): при другом числе воркеров — заново.
+            val pc = parallelCandidates?.takeIf { it.workers == w.count }
+                ?: ParallelCandidates(this, w.count).also { parallelCandidates = it }
             pc.run(w, px, py, qx, qy)
             for (k in 0 until pc.chunks) { pc.buffer(k).appendTo(keys); pc.lowRunEnd[k] = keys.lowN }
             lowRuns = pc.chunks

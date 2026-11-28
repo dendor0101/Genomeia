@@ -86,6 +86,16 @@ internal class AnchoredContactGrid(n: Int, capacity: Int = 1024) {
         return c
     }
 
+    /**
+     * Мир дописал частицы до [n] (BoundaryContacts.grow): следы новых вершин пусты. Прежде сетка заводилась новой; её
+     * записи всё равно снимает ближайшая полная перестройка (clear), а порядок записей в ячейке на пары не влияет.
+     */
+    fun growFeet(n: Int) {
+        if (footHead.size >= n) return
+        val old = footHead.size
+        footHead = footHead.copyOf(grownCapacity(old, n)).also { java.util.Arrays.fill(it, old, it.size, -1) }
+    }
+
     fun clear() {
         used.fill(false); occupied = 0
         // Следы — только у вершин, что лежат в сетке: проход по всем частицам мира (footHead.fill) на каждой полной
