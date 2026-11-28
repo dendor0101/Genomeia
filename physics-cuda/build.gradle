@@ -81,6 +81,7 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('packed')) systemProperty 'cuda.packed', project.property('packed')
   if (project.hasProperty('packedProfile')) systemProperty 'cuda.packedProfile', project.property('packedProfile')
   if (project.hasProperty('packedShards')) systemProperty 'cuda.packedShards', project.property('packedShards')
+  if (project.hasProperty('packedOnly')) systemProperty 'cuda.packedOnly', project.property('packedOnly')
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
 }

@@ -163,6 +163,18 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         }
     }
 
+    /**
+     * Поиск соседей (bp_query) — варп на перекладываемую клетку: блок CUDA из BPQ_WARPS варпов, клетки шагом сетки (не
+     * больше BPQ_GRID блоков); [verts] — место (вершин контура), сколько клеток перекладывается — счётчик на карте.
+     */
+    private fun query(write: Int, verts: Int) {
+        if (verts <= 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(queryKernel, minOf((verts + BPQ_WARPS - 1) / BPQ_WARPS, BPQ_GRID), BPQ_WARPS * 32, 0,
+                KernelArgs(stack, 1).int(write).done())
+        }
+    }
+
     private fun countAt(k: Int) = dCount + 4L * k
 
     /**
@@ -295,11 +307,11 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             it.ptr(dGKey2).ptr(dGV2).ptr(countAt(GRID_KEPT)).ptr(dNKey).ptr(dNV).ptr(countAt(NEW_ENT))
                 .ptr(dGKey).ptr(dGV).ptr(countAt(GRID))
         }, 9)
-        run(queryKernel, v, { it.int(0) }, 1)
+        query(0, v)
         scan(dQNew, dQNewStart, MOVED, 0, NEW)
         scan(dQLow, dQLowStart, MOVED, 0, LOW)
         room(3)
-        run(queryKernel, v, { it.int(1) }, 1)
+        query(1, v)
         sort(dLowKey, dZero, dLowKey2, dZero2, LOW, roomPairs)
         run(pairFlagsKernel, oldLaunch)
         scan(dPFlag, dPStart, OLD, 0, KEPT)
@@ -343,6 +355,10 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
 
     private companion object {
         const val THREADS = 256
+        /** Варпов в блоке поиска соседей — BPQ_WARPS в pairs.cuh. */
+        const val BPQ_WARPS = 8
+        /** Наибольшая сетка поиска соседей (блоков): 16 тыс. варпов, дальше клетки шагом сетки. */
+        const val BPQ_GRID = 2048
         const val SORT_TILE = 1024
         /** Плитка многоблочного скана — GSCAN_TILE в sort.cuh. */
         const val GSCAN_TILE = 4096

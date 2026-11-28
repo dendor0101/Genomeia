@@ -107,9 +107,12 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val joints = st.exportJoints()
         val fast = st.velocityFastNow(0)
         val tGpu = System.nanoTime()
+        val captures = c.captures; val firstTick = c.ticksSinceStart == 0
         if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
         val tAfter = System.nanoTime()
         timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
+        // Тик карты не графом: первый после заливки (запусками по одному) и тик с записью графа.
+        if (firstTick) { timeFirst += tAfter - tGpu; firstTicks++ } else if (c.captures != captures) { timeCapture += tAfter - tGpu; captureTicks++ }
         val why = dropReason(g, c)
         if (why != null) {
             // Событие посреди тика (разрыв, раздавливание, гибель, пробой, удар по спящему): подшаги до него — с карты, тик
@@ -135,21 +138,31 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     // с событием посреди тика (заливка заново, карта до события, Kotlin дальше). Считается с [resetTimes].
     private var timeUpload = 0L; private var uploadsTimed = 0L; private var timedTicks = 0L
     private var timeIn = 0L; private var timeGpu = 0L; private var timeAccept = 0L; private var timeTail = 0L; private var timeMid = 0L
+    private var timeFirst = 0L; private var firstTicks = 0L; private var timeCapture = 0L; private var captureTicks = 0L
+    private var midTimed = 0L
 
     /** Начать замер времени по частям заново (после разогрева: первая заливка и запись графа — разовая цена). */
     fun resetTimes() {
         timeUpload = 0L; uploadsTimed = 0L; timedTicks = 0L
         timeIn = 0L; timeGpu = 0L; timeAccept = 0L; timeTail = 0L; timeMid = 0L
+        timeFirst = 0L; firstTicks = 0L; timeCapture = 0L; captureTicks = 0L
+        midParts.fill(0L); midTimed = midTicks
     }
 
-    /** Время устройства по частям, мс на тик (в среднем за тики с [resetTimes]); заливки — ещё и мс на одну. */
+    /** Время устройства по частям, мс на тик (в среднем за тики с [resetTimes]); заливки и события — ещё и мс на одно. */
     fun timeReport(): String {
         val ticks = maxOf(1L, timedTicks).toDouble()
         fun ms(ns: Long) = "%.2f".format(ns / 1e6 / ticks)
-        return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по %.1f мс), входы ${ms(timeIn)}, тик карты ${ms(timeGpu)}, "
-            .format(timeUpload / 1e6 / maxOf(1L, uploadsTimed)) +
-            "приём итога ${ms(timeAccept)}, конец тика ${ms(timeTail)}, события посреди тика ${ms(timeMid)} мс на тик " +
-            "(тиков $timedTicks)"
+        fun each(ns: Long, k: Long) = "%.1f".format(ns / 1e6 / maxOf(1L, k))
+        val mids = midTicks - midTimed
+        val exportAll = maxOf(exportSeen, chain?.exportNs ?: 0L)
+        return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по ${each(timeUpload, uploadsTimed)} мс; выгрузка у Kotlin во всех " +
+            "${uploads} заливках в среднем ${each(exportAll, uploads)} мс), входы ${ms(timeIn)}, " +
+            "тик карты ${ms(timeGpu)} (из них первые после заливки $firstTicks шт. по ${each(timeFirst, firstTicks)} мс, с записью " +
+            "графа $captureTicks шт. по ${each(timeCapture, captureTicks)} мс), приём итога ${ms(timeAccept)}, конец тика " +
+            "${ms(timeTail)}, события посреди тика ${ms(timeMid)} мс на тик (тиков $timedTicks; событий $mids, на одно: заливка " +
+            "${each(midParts[0], mids)}, подшаги карты ${each(midParts[1], mids)}, приём ${each(midParts[2], mids)}, досчёт Kotlin " +
+            "${each(midParts[3], mids)} мс)"
     }
 
     /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
@@ -173,16 +186,26 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
      */
     private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
                         fast: Boolean, s: Int): Boolean {
+        val t0 = System.nanoTime()
         c.start(st); uploads++
         stale = true
+        val t1 = System.nanoTime()
         c.tickTo(input, joints, fast, s)
         if (g.errors() != 0 || c.overflow()) return false
+        val t2 = System.nanoTime()
         accept(st, g)
         acceptMomentum(st, g)
+        val t3 = System.nanoTime()
         st.resumeDeviceTick(s, c.sweepBackwards)
+        val t4 = System.nanoTime()
+        midParts[0] += t1 - t0; midParts[1] += t2 - t1; midParts[2] += t3 - t2; midParts[3] += t4 - t3
         midTicks++; midSteps += s; lastMidStep = s
         return true
     }
+
+    // Тики с событием посреди тика по частям (нс, только для отчёта): заливка, подшаги карты, приём итога и учёта импульса,
+    // досчёт тика Kotlin.
+    private val midParts = LongArray(4)
 
     /** Учёт импульса посреди тика с карты: корни групп (наименьшая частица группы), цели, опора. */
     private fun acceptMomentum(st: BodyState, g: CudaSubstep) {
@@ -253,7 +276,11 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         return gpu!!
     }
 
+    /** Время выгрузок у Kotlin во всех заливках (нс) — копия CudaTick.exportNs, чтобы отчёт читался и после [close]. */
+    private var exportSeen = 0L
+
     override fun close() {
+        chain?.let { exportSeen = it.exportNs }
         chain?.close(); chain = null
         gpu?.close(); gpu = null
         cu?.close(); cu = null

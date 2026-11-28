@@ -90,7 +90,7 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
 }
 
 /** Разбор расхождения снимка: первое расходящееся поле мира (с картой — [a], Kotlin — [b]) и номер в нём. */
-private fun whereDiffers(a: io.github.some_example_name.physics.BodyState, b: io.github.some_example_name.physics.BodyState) {
+internal fun whereDiffers(a: io.github.some_example_name.physics.BodyState, b: io.github.some_example_name.physics.BodyState) {
     val floats = listOf("px" to (a.px to b.px), "py" to (a.py to b.py), "prevX" to (a.prevX to b.prevX), "prevY" to (a.prevY to b.prevY),
         "vx" to (a.vx to b.vx), "vy" to (a.vy to b.vy), "invMass" to (a.invMass to b.invMass), "sleepAnchorX" to (a.sleepAnchorX to b.sleepAnchorX),
         "sleepAnchorY" to (a.sleepAnchorY to b.sleepAnchorY), "tickJitterX" to (a.tickJitterX to b.tickJitterX),

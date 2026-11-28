@@ -611,6 +611,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         MemoryStack.stackPush().use { stack -> cu.launch(kernel, (count + threads - 1) / threads, threads, 0, KernelArgs(stack, 0).done()) }
     }
 
+    /** Варп на кость ([nb] костей шагом сетки, блок CUDA — один варп): ct_bones. */
+    private fun boneWarps(kernel: Long, nb: Int) {
+        if (nb <= 0) return
+        MemoryStack.stackPush().use { stack -> cu.launch(kernel, minOf(nb, RIGID_GRID), 32, 0, KernelArgs(stack, 0).done()) }
+    }
+
     /** Запуск по частице или касанию с одним числом-аргументом ядра. */
     private fun runWith(kernel: Long, count: Int, arg: Int, threads: Int = PARTICLE_THREADS) {
         if (count <= 0) return
@@ -670,7 +676,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val n = e.n; val m = ctM; val nb = ctNb
         run(ctClearKernel, n)
         val bones = x.bonesOn && nb > 0
-        if (bones && (m > 0 || x.startDeep.isNotEmpty())) run(ctBonesKernel, nb, ORG_THREADS)
+        if (bones && (m > 0 || x.startDeep.isNotEmpty())) boneWarps(ctBonesKernel, nb)
         if (bones && m > 0) { run(ctBtClearKernel, ctTable); run(ctBtCountKernel, m) }
         if (x.killOn) run(ctStartDeepKernel, x.startDeep.size)
         if (m == 0) return
@@ -819,7 +825,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         if (x.sweepFlip) chainBackwards = !chainBackwards
         MemoryStack.stackPush().use { stack -> cu.launch(ctSetDirKernel, 1, 1, 0, KernelArgs(stack, 1).int(chainBackwards.i()).done()) }
         run(ctClearKernel, n)
-        if (x.bonesOn && nb > 0) { run(ctBonesKernel, nb, ORG_THREADS); run(ctBtClearKernel, ctTable); runEach(ctBtCountKernel, cap) }
+        if (x.bonesOn && nb > 0) { boneWarps(ctBonesKernel, nb); run(ctBtClearKernel, ctTable); runEach(ctBtCountKernel, cap) }
         if (x.killOn) run(ctStartDeepFlagsKernel, b.verts.size)
         runEach(ctSolveKernel, cap)
         passForces(cap, n, nb, x.bonesOn, 0)

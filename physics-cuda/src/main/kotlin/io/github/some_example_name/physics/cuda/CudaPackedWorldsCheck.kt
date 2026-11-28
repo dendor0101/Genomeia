@@ -12,18 +12,19 @@ import java.util.concurrent.Future
 /*
  * Часть 12 (этап 4, CUDA_PORT.md): много независимых миров на карте ОДНИМ запуском — существа отбора упакованы в мир
  * физики, каждое на своём месте (сеткой, далеко друг от друга: касаний между ними нет), и мир шагает устройством тика
- * (CudaTickDevice) — один граф на всех, цена запусков делится на число существ. Рядом — одиночные миры Kotlin: в каждом
- * одно существо на том же месте. Каждый тик каждое существо упакованного мира сверяется со своим одиночным миром по
- * частицам (x, y, vx, vy побитово).
+ * (CudaTickDevice) — один граф на всех, цена запусков делится на число существ.
  *
  * Шарды (-Dcuda.packedShards=K): существа в K упакованных мирах — по крупности клеток (у мира одна ячейка широкой фазы
  * на всех, по самой крупной клетке, и у мелкоклеточных существ в окрестность ячейки набивается в разы больше клеток), каждый
  * мир — своим устройством в своём потоке (CudaWorlds): событие стоит заливки и досчёта Kotlin только своего мира, графы
  * миров идут на карте вперемешку.
  *
- * Почему существа в одном мире не влияют друг на друга: касаний нет (далеко), учёт импульса, среда и сон — по организму,
- * суммы «кусками» режутся по организму (PassChunks: организм больше куска — от своего начала, меньший — целиком в одном
- * куске), обход связей — по блокам тела, порядок касаний — по номерам частиц (сдвиг их не меняет). Это и проверяется.
+ * СВЕРКА. Главная — каждый упакованный мир с его двойником на Kotlin (тот же мир, те же входы) каждый тик по всем частицам
+ * (x, y, prevX, prevY, vx, vy побитово). Двойник — без островов (ISLANDS=0): устройство тика повторяет solveTick всего
+ * мира, а острова Kotlin на тике с событием дают другие биты (находка 28.11, CUDA_PORT.md: «весь мир» против островов).
+ * Вторая — каждое существо с его одиночным миром Kotlin (одно существо на том же месте): совпадает, пока у соседей по миру
+ * нет событий; после разрыва у соседа Kotlin «весь мир» (и карта с ним) сдвигает и других — это считается и печатается,
+ * но сверку не роняет.
  */
 
 /** Тиков упакованных миров на сверку. */
@@ -33,7 +34,8 @@ private const val PACKED_STROKE = 24
 
 /**
  * Сверка и замер упакованных миров на [counts] существ (-Dcuda.packed=8,64 — свои числа) в [shards] мирах
- * (-Dcuda.packedShards=4,8 — несколько вариантов подряд).
+ * (-Dcuda.packedShards=4,8 — несколько вариантов подряд). -Dcuda.packedOnly=S — только существа шарда S (остальные миры
+ * пустые), для разбора.
  */
 internal fun packedWorldsCheck(
     counts: IntArray = System.getProperty("cuda.packed")?.split(',')?.map { it.trim().toInt() }?.toIntArray() ?: intArrayOf(8, 64, 256),
@@ -61,15 +63,25 @@ private fun packedWorlds(count: Int, shards: Int): Boolean {
         val per = (count + shards - 1) / shards
         for ((rank, k) in order.withIndex()) shardOf[k] = rank / per
     }
+    val only = System.getProperty("cuda.packedOnly")?.toIntOrNull()
+    val live = shapes.indices.filter { only == null || shardOf[it] == only }
     // Один мир — с воркерами (процессору остаются входы тика, приём итога, конец тика и события; биты от воркеров не
     // зависят); шарды — без воркеров: их тики идут каждый в своём потоке (CudaWorlds), общий пул из многих потоков не зовут.
     val worlds = List(shards) { StandWorld(if (shards == 1) PhysicsWorkers.shared(8) else null).also { it.noSleep() } }
-    val packedBodies = shapes.indices.map { k -> val (x, y) = place(k); worlds[shardOf[k]].body(shapes[k], x, y) }
-    val members = List(shards) { s -> shapes.indices.filter { shardOf[it] == s } }
-    val solo = shapes.indices.map { k ->
+    val twins = List(shards) { StandWorld(null, execution = mapOf("ISLANDS" to "0")).also { it.noSleep() } }
+    val packedBodies = arrayOfNulls<StandBody>(count)
+    val twinBodies = arrayOfNulls<StandBody>(count)
+    for (k in live) {
+        val (x, y) = place(k)
+        packedBodies[k] = worlds[shardOf[k]].body(shapes[k], x, y)
+        twinBodies[k] = twins[shardOf[k]].body(shapes[k], x, y)
+    }
+    val members = List(shards) { s -> live.filter { shardOf[it] == s } }
+    val solo = arrayOfNulls<Pair<StandWorld, StandBody>>(count)
+    for (k in live) {
         val w = StandWorld(null).also { it.noSleep() }
         val (x, y) = place(k)
-        w to w.body(shapes[k], x, y)
+        solo[k] = w to w.body(shapes[k], x, y)
     }
     fun stroke(w: StandWorld, b: StandBody, k: Int, t: Int) {
         if (b.shape.muscleGroups == 0) return
@@ -80,32 +92,56 @@ private fun packedWorlds(count: Int, shards: Int): Boolean {
     fun device(s: Int): CudaTickDevice = single ?: many!!.device(s)
     val threads = Executors.newFixedThreadPool(8) { r -> Thread(r, "solo-world").apply { isDaemon = true } }
     var gpuNs = 0L; var cpuNs = 0L; var timed = 0
+    // Журнал событий карты по мирам: тик, мир, подшаг продолжения Kotlin; отброшенные тики.
+    val events = StringBuilder()
+    val midBefore = LongArray(shards); val dropBefore = LongArray(shards)
+    // Существа, разошедшиеся со своим одиночным миром: тик первого расхождения (0 — не разошлось).
+    val apart = IntArray(count)
     try {
         for (t in 0 until PACKED_TICKS) {
             if (t == PACKED_WARM) for (s in 0 until shards) device(s).resetTimes()
             val t0 = System.nanoTime()
-            if (many == null) {
-                for (k in shapes.indices) stroke(worlds[0], packedBodies[k], k, t)
-                worlds[0].step()
-            } else many.step { s -> val w = worlds[s]; for (k in members[s]) stroke(w, packedBodies[k], k, t); w.step() }
+            if (many != null) many.step { s -> val w = worlds[s]; for (k in members[s]) stroke(w, packedBodies[k]!!, k, t); w.step() }
+            else { val w = worlds[0]; for (k in members[0]) stroke(w, packedBodies[k]!!, k, t); w.step() }
             val t1 = System.nanoTime()
             val futures = ArrayList<Future<*>>(count)
-            for (k in solo.indices) futures.add(threads.submit { val (w, b) = solo[k]; stroke(w, b, k, t); w.step() })
+            for (k in live) futures.add(threads.submit { val (w, b) = solo[k]!!; stroke(w, b, k, t); w.step() })
             for (f in futures) f.get()
             val t2 = System.nanoTime()
             if (t >= PACKED_WARM) { gpuNs += t1 - t0; cpuNs += t2 - t1; timed++ }
-            for (k in shapes.indices) {
+            val twinSteps = (0 until shards).filter { members[it].isNotEmpty() }.map { s ->
+                threads.submit { val tw = twins[s]; for (k in members[s]) stroke(tw, twinBodies[k]!!, k, t); tw.step() }
+            }
+            for (f in twinSteps) f.get()
+            for (s in 0 until shards) {
+                val d = device(s)
+                if (d.midTicks != midBefore[s]) events.append(" тик ${t + 1} мир $s: посреди тика с подшага ${d.lastMidStep};")
+                if (d.dropped != dropBefore[s]) events.append(" тик ${t + 1} мир $s: отброшен (${d.lastDrop});")
+                midBefore[s] = d.midTicks; dropBefore[s] = d.dropped
+            }
+            // Главная сверка: мир карты против двойника Kotlin, все частицы.
+            for (s in 0 until shards) {
+                if (members[s].isEmpty()) continue
+                val a = worlds[s].world.state; val b = twins[s].world.state
+                val i = if (a.n != b.n) 0 else (0 until a.n).firstOrNull { q ->
+                    a.px[q].toRawBits() != b.px[q].toRawBits() || a.py[q].toRawBits() != b.py[q].toRawBits() ||
+                        a.prevX[q].toRawBits() != b.prevX[q].toRawBits() || a.prevY[q].toRawBits() != b.prevY[q].toRawBits() ||
+                        a.vx[q].toRawBits() != b.vx[q].toRawBits() || a.vy[q].toRawBits() != b.vy[q].toRawBits()
+                } ?: continue
+                println("CUDA_SUBSTEP упакованные миры ($count существ в $shards), тик ${t + 1}, мир $s, частица $i: карта и " +
+                    "двойник Kotlin разошлись (частиц ${a.n} и ${b.n}); ${d(s, ::device)}; события:$events")
+                whereDiffers(a, b)
+                return false
+            }
+            // Вторая: существа против одиночных миров — счёт.
+            for (k in live) {
+                if (apart[k] != 0) continue
                 val a = worlds[shardOf[k]].world.state
-                val pb = packedBodies[k]; val (w, sb) = solo[k]; val s = w.world.state
+                val pb = packedBodies[k]!!; val (w, sb) = solo[k]!!; val s = w.world.state
                 for (q in 0 until pb.count) {
                     val i = pb.particle(q); val j = sb.particle(q)
                     if (a.px[i].toRawBits() != s.px[j].toRawBits() || a.py[i].toRawBits() != s.py[j].toRawBits() ||
-                        a.vx[i].toRawBits() != s.vx[j].toRawBits() || a.vy[i].toRawBits() != s.vy[j].toRawBits()) {
-                        println("CUDA_SUBSTEP упакованные миры ($count существ в $shards), тик ${t + 1}, существо $k " +
-                            "(${entries[k].slug}), клетка $q: на карте (${a.px[i]}, ${a.py[i]}; ${a.vx[i]}, ${a.vy[i]}), одно в " +
-                            "своём мире (${s.px[j]}, ${s.py[j]}; ${s.vx[j]}, ${s.vy[j]}); ${device(shardOf[k]).report()}")
-                        return false
-                    }
+                        a.vx[i].toRawBits() != s.vx[j].toRawBits() || a.vy[i].toRawBits() != s.vy[j].toRawBits()) { apart[k] = t + 1; break }
                 }
             }
         }
@@ -119,12 +155,15 @@ private fun packedWorlds(count: Int, shards: Int): Boolean {
     val mid = (0 until shards).sumOf { device(it).midTicks }
     val dropped = (0 until shards).sumOf { device(it).dropped }
     val uploads = (0 until shards).sumOf { device(it).uploads }
-    println(("CUDA_SUBSTEP упакованные миры: $count существ в $shards мир(ах) на карте (частиц $particles), $PACKED_TICKS тиков: " +
-        "тиков миров на карте $onCard, с событием посреди тика $mid, отброшено $dropped, заливок $uploads — каждое существо " +
-        "побитово со своим одиночным миром Kotlin каждый тик; тик всех существ: карта %.2f мс, Kotlin — одиночные миры по 8 " +
-        "потокам %.2f мс").format(gpuNs / 1e6 / timed, cpuNs / 1e6 / timed))
+    val apartList = live.filter { apart[it] != 0 }
+    println(("CUDA_SUBSTEP упакованные миры: ${live.size} существ в $shards мир(ах) на карте (частиц $particles), $PACKED_TICKS тиков: " +
+        "тиков миров на карте $onCard, с событием посреди тика $mid, отброшено $dropped, заливок $uploads — каждый мир побитово " +
+        "со своим двойником Kotlin (без островов) каждый тик; со своим одиночным миром разошлось существ ${apartList.size}" +
+        (if (apartList.isEmpty()) "" else " (первое — тик ${apartList.minOf { apart[it] }}; события:$events)") +
+        "; тик всех существ: карта %.2f мс, Kotlin — одиночные миры по 8 потокам %.2f мс").format(gpuNs / 1e6 / timed, cpuNs / 1e6 / timed))
     if (single != null) println("  устройство: ${single.timeReport()}")
-    else for (s in 0 until shards) println("  мир $s (${members[s].size} существ, частиц ${worlds[s].world.state.n}): ${device(s).timeReport()}")
+    else for (s in 0 until shards) if (members[s].isNotEmpty())
+        println("  мир $s (${members[s].size} существ, частиц ${worlds[s].world.state.n}): ${device(s).timeReport()}")
     // -Dcuda.packedProfile=1 — цена тика упакованного мира по ядрам (замер, без сверки; один мир).
     if (single != null && System.getProperty("cuda.packedProfile") == "1") {
         val ptx = CudaDriver::class.java.getResource("/cuda/substep.ptx")!!.readText()
@@ -135,3 +174,5 @@ private fun packedWorlds(count: Int, shards: Int): Boolean {
     }
     return onCard > 0
 }
+
+private fun d(s: Int, device: (Int) -> CudaTickDevice): String = device(s).report()

@@ -1174,30 +1174,62 @@ extern "C" __global__ void ct_clear() {
 }
 
 // updateBone for every bone: mass, centre and moment of its enabled cells, sums in member order (a bone without mass keeps
-// its old centre, as there).
+// its old centre, as there). A warp per bone (one warp per CUDA block, bones grid-stride): the lanes read 32 members at a
+// time and work out each member's terms, then every lane adds the terms up in member order (shuffles) - the same sums in
+// the same order as one thread walking the members. That thread waited on memory at every member: 210 us a launch on 256
+// creatures packed in one world (28.11), the time of the largest bone.
 extern "C" __global__ void ct_bones() {
-    const int b = blockIdx.x * blockDim.x + threadIdx.x;
+    const int lane = threadIdx.x;
     // updateBones does nothing without contacts and cells deep from the start (ccdState[4]): the centres stay as they were.
-    if (b >= C.nb || (ctM() == 0 && C.ccdState[4] == 0)) return;
-    float m = 0.0f, cx = 0.0f, cy = 0.0f;
-    for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
-        const int k = W.members[q];
-        if (W.invMass[k] <= 0.0f || W.boneOf[k] != b) continue;
-        const float w = __fdiv_rn(1.0f, W.invMass[k]);
-        m = __fadd_rn(m, w); cx = __fadd_rn(cx, __fmul_rn(w, W.px[k])); cy = __fadd_rn(cy, __fmul_rn(w, W.py[k]));
+    if (ctM() == 0 && C.ccdState[4] == 0) return;
+    for (int b = blockIdx.x; b < C.nb; b += gridDim.x) {
+        const int q0 = W.memberStart[b], q1 = W.memberStart[b + 1];
+        float m = 0.0f, cx = 0.0f, cy = 0.0f;
+        for (int base = q0; base < q1; base += 32) {
+            const int q = base + lane;
+            int on = 0;
+            float w = 0.0f, wx = 0.0f, wy = 0.0f;
+            if (q < q1) {
+                const int k = W.members[q];
+                if (!(W.invMass[k] <= 0.0f || W.boneOf[k] != b)) {
+                    on = 1;
+                    w = __fdiv_rn(1.0f, W.invMass[k]); wx = __fmul_rn(w, W.px[k]); wy = __fmul_rn(w, W.py[k]);
+                }
+            }
+            const int n = min(32, q1 - base);
+            for (int j = 0; j < n; j++) {
+                const int onJ = __shfl_sync(0xffffffffu, on, j);
+                const float wJ = __shfl_sync(0xffffffffu, w, j), xJ = __shfl_sync(0xffffffffu, wx, j);
+                const float yJ = __shfl_sync(0xffffffffu, wy, j);
+                if (onJ) { m = __fadd_rn(m, wJ); cx = __fadd_rn(cx, xJ); cy = __fadd_rn(cy, yJ); }
+            }
+        }
+        if (lane == 0) C.boneM[b] = m;
+        if (m <= 0.0f) { if (lane == 0) C.boneI[b] = 0.0f; continue; }
+        cx = __fdiv_rn(cx, m); cy = __fdiv_rn(cy, m);
+        if (lane == 0) { C.boneCx[b] = cx; C.boneCy[b] = cy; }
+        float inert = 0.0f;
+        for (int base = q0; base < q1; base += 32) {
+            const int q = base + lane;
+            int on = 0;
+            float t = 0.0f;
+            if (q < q1) {
+                const int k = W.members[q];
+                if (!(W.invMass[k] <= 0.0f || W.boneOf[k] != b)) {
+                    on = 1;
+                    const float rx = __fsub_rn(W.px[k], cx), ry = __fsub_rn(W.py[k], cy);
+                    t = __fdiv_rn(__fadd_rn(__fmul_rn(rx, rx), __fmul_rn(ry, ry)), W.invMass[k]);
+                }
+            }
+            const int n = min(32, q1 - base);
+            for (int j = 0; j < n; j++) {
+                const int onJ = __shfl_sync(0xffffffffu, on, j);
+                const float tJ = __shfl_sync(0xffffffffu, t, j);
+                if (onJ) inert = __fadd_rn(inert, tJ);
+            }
+        }
+        if (lane == 0) C.boneI[b] = inert;
     }
-    C.boneM[b] = m;
-    if (m <= 0.0f) { C.boneI[b] = 0.0f; return; }
-    cx = __fdiv_rn(cx, m); cy = __fdiv_rn(cy, m);
-    C.boneCx[b] = cx; C.boneCy[b] = cy;
-    float inert = 0.0f;
-    for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
-        const int k = W.members[q];
-        if (W.invMass[k] <= 0.0f || W.boneOf[k] != b) continue;
-        const float rx = __fsub_rn(W.px[k], cx), ry = __fsub_rn(W.py[k], cy);
-        inert = __fadd_rn(inert, __fdiv_rn(__fadd_rn(__fmul_rn(rx, rx), __fmul_rn(ry, ry)), W.invMass[k]));
-    }
-    C.boneI[b] = inert;
 }
 
 extern "C" __global__ void ct_bt_clear() {

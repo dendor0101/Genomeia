@@ -246,15 +246,13 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
     val buckets = layout.buckets
     val hs = h * SLOW_CONSTRAINT_PERIOD
     val ca = conA; val cb = conB
-    val links = stepsOver(layout) { b -> linkOrder(layout, b) }.build { c, out -> out[0] = ca[c]; out[1] = cb[c]; 2 }
+    val links = stepsOver(layout) { b -> linkOrder(layout, b) }.build(ca, cb)
     val ta = triA; val tb = triB; val tc = triC
-    val areas = stepsOver(layout) { b -> areaOrder(layout, b) }.build { t, out -> out[0] = ta[t]; out[1] = tb[t]; out[2] = tc[t]; 3 }
+    val areas = stepsOver(layout) { b -> areaOrder(layout, b) }.build(ta, tb, tc)
     val ba = bendA; val bb = bendB
-    val bends = stepsOver(layout) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }
-        .build { c, out -> out[0] = ba[c]; out[1] = bb[c]; 2 }
+    val bends = stepsOver(layout) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }.build(ba, bb)
     val fa = flapA; val fb = flapB; val fv = flapV
-    val flaps = stepsOver(layout) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
-        .build { c, out -> out[0] = fa[c]; out[1] = fb[c]; out[2] = fv[c]; 3 }
+    val flaps = stepsOver(layout) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }.build(fa, fb, fv)
     // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
     val boneStart = IntArray(buckets + 1)
     val boneList = ArrayList<Int>()
@@ -344,8 +342,7 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
 
 private fun BodyState.exportOrient(layout: ConstraintBlocks): OrientExport {
     val ba = boundA; val bb = boundB; val bo = boundOpp
-    val steps = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
-        .build { e, out -> out[0] = ba[e]; out[1] = bb[e]; if (bo[e] >= 0) { out[2] = bo[e]; 3 } else 2 }
+    val steps = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb, bo)
     val ori = localBoundary.orientation
     return OrientExport(steps, boundOpp.copyOf(boundCount), ByteArray(boundCount) { if (it < ori.size) ori[it] else 0 },
         bonesOn = bonesRigid, on = contacts != null && contactsOn)
@@ -463,8 +460,7 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport
     val limit = 0.9f / (1.0f + FLOW_MASS)
     if (kf > limit) kf = limit
     val ba = boundA; val bb = boundB
-    val edges = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
-        .build { e, out -> out[0] = ba[e]; out[1] = bb[e]; 2 }
+    val edges = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb)
     fun perParticle(a: FloatArray) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else 0.0f }
     val calm = sleep.calmTicks
     return DragExport(
@@ -503,7 +499,7 @@ private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks): Veloci
         cellHomeX = perParticle(cellHomeX, 0.0f), cellHomeY = perParticle(cellHomeY, 0.0f),
         beforeX = tm.beforeX.copyOf(n), beforeY = tm.beforeY.copyOf(n),
         targetX = tm.targetX.copyOf(n), targetY = tm.targetY.copyOf(n), targetL = tm.targetL.copyOf(n),
-        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build { c, out -> out[0] = ca[c]; out[1] = cb[c]; 2 },
+        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build(ca, cb),
         gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
         invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
         keep = keep, dragHTick = environment.mediumDrag * hTick, viscK = viscK,
@@ -548,8 +544,12 @@ private inline fun listOrder(index: BlockIndex, b: Int, colorOn: Boolean, colore
 
 /** Шаги стадии по всем наборам: номера набора — в порядке [order]. */
 private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> IntArray) {
-    /** [particles] кладёт частицы ограничения в out и возвращает их число. */
-    inline fun build(particles: (Int, IntArray) -> Int): StageSteps {
+    /**
+     * Частицы ограничения id — [pa][id], [pb][id] и третья [pc][id], если [pc] есть и pc[id] >= 0. Одна небольшая функция
+     * на все стадии (не встраиваемая, без лямбды на элемент): так её быстро компилирует JIT — встроенная в огромную
+     * exportSubstep, выгрузка мира в 142 тыс. частиц шла ~230 мс (замер 28.11, заливка после каждого события).
+     */
+    fun build(pa: IntArray, pb: IntArray, pc: IntArray? = null): StageSteps {
         val lastLevel = IntArray(n)
         val stamp = IntArray(n) { -1 }
         val parts = IntArray(4)
@@ -567,7 +567,10 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
             if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
             var levels = 0
             for (k in ids.indices) {
-                val p = particles(ids[k], parts)
+                val id = ids[k]
+                parts[0] = pa[id]; parts[1] = pb[id]
+                var p = 2
+                if (pc != null) { val v = pc[id]; if (v >= 0) { parts[2] = v; p = 3 } }
                 var level = 0
                 for (q in 0 until p) { val v = parts[q]; if (stamp[v] == b) level = maxOf(level, lastLevel[v] + 1) }
                 for (q in 0 until p) { val v = parts[q]; stamp[v] = b; lastLevel[v] = level }

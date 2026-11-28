@@ -44,20 +44,37 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     fun start(st: BodyState) {
         dropGraph()
         ticksSinceStart = 0
-        gpu.upload(st.exportSubstep(h), st.momentumSnapshot().blocked)
+        var t = System.nanoTime() // время — только для отчёта (exportNs), на логику не влияет
+        val ex = st.exportSubstep(h); val blocked = st.momentumSnapshot().blocked
+        exportNs += System.nanoTime() - t
+        gpu.upload(ex, blocked)
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
+            t = System.nanoTime()
             val px = st.exportContactPairs()
+            exportNs += System.nanoTime() - t
             gpu.limitFixedTo(px.verts)
             gpu.broadphase.upload(px, resident = true)
-            gpu.contactUpload(st.exportContacts(chain = true), st.exportContactPrepare(chain = true), gpu.broadphase)
+            t = System.nanoTime()
+            val cx = st.exportContacts(chain = true); val prepare = st.exportContactPrepare(chain = true)
+            exportNs += System.nanoTime() - t
+            gpu.contactUpload(cx, prepare, gpu.broadphase)
             gpu.chainStart()
             firstUpdate = true; firstFull = px.full; firstStatic = px.staticRebuild; alwaysFull = px.alwaysFull
         }
-        gpu.plasticUpload(st.exportPlastic())
-        gpu.sleepUpload(st.exportSleepWake())
+        t = System.nanoTime()
+        val plastic = st.exportPlastic()
+        exportNs += System.nanoTime() - t
+        gpu.plasticUpload(plastic)
+        t = System.nanoTime()
+        val sleepWake = st.exportSleepWake()
+        exportNs += System.nanoTime() - t
+        gpu.sleepUpload(sleepWake)
     }
+
+    /** Время выгрузок мира у Kotlin во всех заливках (нс, для отчёта о цене заливки: остальное — копирование на карту). */
+    var exportNs = 0L; private set
 
     /**
      * Тик на карте: [input] и [joints] — входы тика с процессора (после stepInputs), [fastAllowed] — быстрый проход
@@ -95,7 +112,10 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     // --- тик графом CUDA ---
 
-    private var ticksSinceStart = 0
+    /** Тиков с последней заливки ([start]): 0 — следующий тик идёт запусками по одному. */
+    var ticksSinceStart = 0; private set
+    /** Сколько раз граф тика записывался заново (для отчёта о цене). */
+    var captures = 0L; private set
     private var gStream = 0L
     private var gGraph = 0L
     private var gExec = 0L
@@ -124,6 +144,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             cu.beginCapture(gStream)
             try { body(fastAllowed) } finally { gGraph = cu.endCapture(gStream); cu.stream = 0L; gpu.lerpsFixed = false }
             gExec = cu.graphInstantiate(gGraph); gKey = key
+            captures++
         }
         cu.graphLaunch(gExec, gStream)
         cu.streamSync(gStream)

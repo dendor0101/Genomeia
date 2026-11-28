@@ -304,25 +304,10 @@ __device__ __forceinline__ bool bpGather(const unsigned long long* key, const in
     return true;
 }
 
-// queryVertex for moved cell a (in moved order): the partners around its path (3x3 cells around every cell of the path,
-// in the moving and in the static grid) once each (bpGather). [write] 0 - the counts (new: partner above, low: partner
-// below), 1 - the keys at their places, the new ones of a cell in order of the partner.
-extern "C" __global__ void bp_query(int write) {
-    const int a = blockIdx.x * blockDim.x + threadIdx.x;
-    if (a >= P.count[BP_MOVED]) return;
-    const int v = P.moved[a];
-    int cand[BP_CAND];
-    int nc = 0;
-    const int gridN = P.count[BP_GRID], staticN = P.count[BP_STATIC];
-    bool room = true;
-    Dda d; ddaOf(d, v);
-    do {
-        for (int ox = -1; ox <= 1 && room; ox++) for (int oy = -1; oy <= 1 && room; oy++) {
-            const unsigned long long cell = bpKey(d.ix + ox, d.iy + oy);
-            room = bpGather(P.gKey, P.gV, gridN, cell, v, false, cand, nc);
-            if (room && staticN > 0) room = bpGather(P.sKey, P.sV, staticN, cell, v, true, cand, nc);
-        }
-    } while (room && ddaNext(d));
+// The end of queryVertex for moved cell a with its partners cand[0, nc) (each once; [room] false - more than BP_CAND):
+// [write] 0 - the counts (new: partner above, low: partner below), 1 - the keys at their places, the new ones of a cell
+// in order of the partner. The order of cand does not matter: the new ones are sorted here, the low keys by their sort.
+__device__ void bpQueryTail(int a, int v, int* cand, int nc, bool room, int write) {
     if (!write) atomicMax(&P.count[BP_CAND_MAX], room ? nc : BP_CAND + 1);
     if (!room) { atomicOr(W.err, ERR_BP_ROOM); if (!write) { P.qNew[a] = 0; P.qLow[a] = 0; } return; }
     // The partners above are compacted to the front of the list (a place never after the one read), those below go
@@ -346,6 +331,117 @@ extern "C" __global__ void bp_query(int write) {
     }
     const int at = P.qNewStart[a];
     for (int x = 0; x < nNew; x++) P.newKey[at + x] = ((unsigned long long)(unsigned)v << 32) | (unsigned)cand[x];
+}
+
+// queryVertex for moved cell a by one thread: the partners around its path (3x3 cells around every cell of the path, in
+// the moving and in the static grid) once each (bpGather), then bpQueryTail. The way of bp_query when its warp's list of
+// partners with repeats overflows (BPQ_CAP).
+__device__ void bpQueryOne(int a, int write) {
+    const int v = P.moved[a];
+    int cand[BP_CAND];
+    int nc = 0;
+    const int gridN = P.count[BP_GRID], staticN = P.count[BP_STATIC];
+    bool room = true;
+    Dda d; ddaOf(d, v);
+    do {
+        for (int ox = -1; ox <= 1 && room; ox++) for (int oy = -1; oy <= 1 && room; oy++) {
+            const unsigned long long cell = bpKey(d.ix + ox, d.iy + oy);
+            room = bpGather(P.gKey, P.gV, gridN, cell, v, false, cand, nc);
+            if (room && staticN > 0) room = bpGather(P.sKey, P.sV, staticN, cell, v, true, cand, nc);
+        }
+    } while (room && ddaNext(d));
+    bpQueryTail(a, v, cand, nc, room, write);
+}
+
+#define BPQ_WARPS 8     // warps per CUDA block of bp_query (a warp per moved cell)
+#define BPQ_CAP 512     // partners with repeats a warp keeps (shared memory); over it the cell goes the one-thread way
+
+// queryVertex, a warp per moved cell (cells grid-stride). For every cell of the path the lanes take the 3x3 grid cells
+// around it (lanes 0-8 the moving grid, 9-17 the static one: the range of each by keyRank), then share the entries of all
+// those ranges evenly (by the prefix of their lengths) and filter them as bpGather does; the passing ones go to the
+// warp's list in shared memory (ballot: lane order, deterministic), with repeats. Then the repeats are dropped (the first
+// of each kept) and bpQueryTail runs on lane 0. The same partners as the one-thread way (the filters depend on the pair
+// and the grid only, the set does not depend on the order of the walk) and the same "no room" (more than BP_CAND of
+// them); the order in the list differs, and the tail does not depend on it. One thread walked all the entries itself:
+// in a world where the grid cell is set by the largest cell of many bodies (creatures packed in one world) a small cell
+// has many neighbours in its 3x3 cells - 656 us a launch on 256 creatures (28.11).
+extern "C" __global__ void bp_query(int write) {
+    __shared__ int shList[BPQ_WARPS][BPQ_CAP];
+    const unsigned full = 0xffffffffu;
+    const int lane = threadIdx.x & 31, wib = threadIdx.x >> 5;
+    int* sh = shList[wib];
+    const int moved = P.count[BP_MOVED];
+    const int gridN = P.count[BP_GRID], staticN = P.count[BP_STATIC];
+    const int ranges = staticN > 0 ? 18 : 9;
+    for (int a = blockIdx.x * BPQ_WARPS + wib; a < moved; a += gridDim.x * BPQ_WARPS) {
+        const int v = P.moved[a];
+        int raw = 0;  // the list with repeats, the same count in every lane
+        Dda d; ddaOf(d, v);
+        do {
+            int s = 0, len = 0;
+            if (lane < ranges) {
+                const bool st = lane >= 9;
+                const int o = st ? lane - 9 : lane;
+                const unsigned long long cell = bpKey(d.ix + o / 3 - 1, d.iy + o % 3 - 1);
+                const unsigned long long* key = st ? P.sKey : P.gKey;
+                const int n = st ? staticN : gridN;
+                s = keyRank(key, n, cell);
+                int e = s;
+                while (e < n && key[e] == cell) e++;
+                len = e - s;
+            }
+            int incl = len;
+            for (int off = 1; off < 32; off <<= 1) { const int t = __shfl_up_sync(full, incl, off); if (lane >= off) incl += t; }
+            const int total = __shfl_sync(full, incl, 31);
+            for (int base = 0; base < total; base += 32) {
+                const int k = base + lane;
+                int owner = 0;  // the range of entry k: the first lane whose prefix is past k
+                for (int r = 0; r < ranges; r++) { const int ir = __shfl_sync(full, incl, r); if (ir <= k) owner = r + 1; }
+                const int src = owner < ranges ? owner : 0;
+                const int sO = __shfl_sync(full, s, src), inclO = __shfl_sync(full, incl, src), lenO = __shfl_sync(full, len, src);
+                bool ok = false;
+                int j = -1;
+                if (k < total) {
+                    const int e = sO + (k - (inclO - lenO));
+                    const bool fromStatic = src >= 9;
+                    j = fromStatic ? P.sV[e] : P.gV[e];
+                    if (j != v) {
+                        if (fromStatic) {
+                            if (P.isMover[j]) atomicOr(W.err, ERR_BP_DUAL);
+                            ok = !bpBonded(v, j) && bpReach(v, j, W.px[j], W.py[j], 0.0f);
+                        } else ok = !(P.movedFlag[j] && j < v) && !bpBonded(v, j) && bpReach(v, j, P.bpX[j], P.bpY[j], P.bpSweep[j]);
+                    }
+                }
+                const unsigned pass = __ballot_sync(full, ok);
+                if (ok) { const int at = raw + __popc(pass & ((1u << lane) - 1)); if (at < BPQ_CAP) sh[at] = j; }
+                raw += __popc(pass);
+            }
+        } while (raw <= BPQ_CAP && ddaNext(d));
+        __syncwarp();
+        if (raw > BPQ_CAP) {
+            if (lane == 0) bpQueryOne(a, write);
+            __syncwarp();
+            continue;
+        }
+        // Repeats out: an entry stays if it is the first of its value - not among the kept ones before its round, not in an
+        // earlier lane of the round. The kept ones are packed to the front (never past the round being read).
+        int nc = 0;
+        for (int base = 0; base < raw; base += 32) {
+            const int i = base + lane;
+            const int x = i < raw ? sh[i] : -1;
+            __syncwarp();
+            bool dup = i >= raw;
+            for (int q = 0; q < nc && !dup; q++) dup = sh[q] == x;
+            for (int r = 0; r < 32; r++) { const int y = __shfl_sync(full, x, r); if (r < lane && y == x) dup = true; }
+            const unsigned keep = __ballot_sync(full, !dup);
+            __syncwarp();
+            if (!dup) sh[nc + __popc(keep & ((1u << lane) - 1))] = x;
+            nc += __popc(keep);
+            __syncwarp();
+        }
+        if (lane == 0) bpQueryTail(a, v, sh, nc <= BP_CAND ? nc : BP_CAND, nc <= BP_CAND, write);
+        __syncwarp();
+    }
 }
 
 // ---------------------------------------------------------------- the pairs: kept, merged

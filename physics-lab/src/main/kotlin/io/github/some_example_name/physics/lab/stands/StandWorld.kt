@@ -125,9 +125,11 @@ class StandWorld(workers: PhysicsWorkers? = null, forceParallel: Boolean = false
                   * собирается и ведётся теми же вызовами, меняется только шаг мира (PhysicsWorld.stepReference),
                   * а сон выключен: эталон его не знает. См. Reference.kt.
                   */
-                 val reference: Int = 0) {
+                 val reference: Int = 0,
+                 /** Ключи исполнения поверх постоянных стенда (PhysicsConfig.EXECUTION_KEYS: ISLANDS, RB_WORKERS…). */
+                 execution: Map<String, String> = emptyMap()) {
     val world = PhysicsWorld(
-        PhysicsConfig(STAND_WORLD_CONFIG + if (forceParallel) mapOf("RB_PARALLEL_MIN" to "0") else emptyMap()),
+        PhysicsConfig(STAND_WORLD_CONFIG + (if (forceParallel) mapOf("RB_PARALLEL_MIN" to "0") else emptyMap()) + execution),
         workers = workers, scale = STAND_WORLD_SCALE,
     ).apply { state.quiet = true }
 
