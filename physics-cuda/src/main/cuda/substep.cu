@@ -178,6 +178,9 @@ struct ContactWorld {
 
 __constant__ ContactWorld C;
 
+// The broad phase of the contacts (piece 5i): its own PairWorld P, reads W.
+#include "pairs.cuh"
+
 __device__ __forceinline__ LawConst law() {
     LawConst k; k.muscleMaxPull = W.muscleMaxPull; k.linkMaxStretch = W.linkMaxStretch; k.relaxedDelta = W.relaxedDelta;
     return k;

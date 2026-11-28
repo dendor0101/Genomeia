@@ -45,11 +45,11 @@ class BoundaryContacts(
     /** Индексы граничных клеток. Только они участвуют в контактах. */
     internal var verts: IntArray,
     /** Смежность в формате CSR: adjStart[i]..adjStart[i+1] — соседи клетки i. */
-    private var adjStart: IntArray,
-    private var adj: IntArray,
+    internal var adjStart: IntArray,
+    internal var adj: IntArray,
     radius: FloatArray,
     /** Сторона ячейки сетки. Должна быть не меньше наибольшего диаметра контакта. */
-    private var cellSize: Float,
+    internal var cellSize: Float,
     private val contactScale: Float,
     internal val ccdCore: Float,
     /**
@@ -96,7 +96,7 @@ class BoundaryContacts(
     private var radius = radius
     private var contactRadius = contactRadius
     private val optionContactOmegaH = config.CONTACT_OMEGA_H
-    private val optionBpMargin = config.BP_MARGIN
+    internal val optionBpMargin = config.BP_MARGIN
     internal val optionCtSweepFlip = config.CT_SWEEP_FLIP
     private val optionCcdAlways = config.CCD_ALWAYS
     internal val optionCcdGate = config.CCD_GATE
@@ -125,9 +125,9 @@ class BoundaryContacts(
     // и новая цепляется В ХВОСТ — порядок обхода ячейки прежний, а от него зависит порядок
     // пар и, через него, результат.
     // --- пары-кандидаты ---
-    private var pairA = IntArray(4096)
-    private var pairB = IntArray(4096)
-    private var pairN = 0
+    internal var pairA = IntArray(4096)
+    internal var pairB = IntArray(4096)
+    internal var pairN = 0
 
     /**
      * БЛИЖНИЕ КАНДИДАТЫ — это и есть весь список пар: nearA/nearB указывают на pairA/pairB. В список
@@ -160,13 +160,13 @@ class BoundaryContacts(
      * До 22.10 запас был общим: одна уехавшая вершина перестраивала весь мир. См.
      * AnchoredContactGrid.
      */
-    private var bpX = FloatArray(n)
-    private var bpY = FloatArray(n)
+    internal var bpX = FloatArray(n)
+    internal var bpY = FloatArray(n)
     /** Длина пути вершины на подшаге её привязки: у быстрой вершины начало пути дальше
      * половины запаса от привязки, это надо добавить к допуску пары. См. reach. */
-    private var bpSweep = FloatArray(n)
-    private var bpValid = false
-    private var bpMargin = 0.0f
+    internal var bpSweep = FloatArray(n)
+    internal var bpValid = false
+    internal var bpMargin = 0.0f
     /** Разбор: сколько раз за прогон широкая фаза строилась заново и сколько раз звали. */
     var bpBuilds = 0L
     var bpCalls = 0L
@@ -687,13 +687,13 @@ class BoundaryContacts(
      * покоя вместо суммы радиусов (см. CONTACT_REST_SPACING).
      */
     internal var restState = ByteArray(0)
-    private var restTouchN = 0
+    internal var restTouchN = 0
     internal var restSpacingN = 0
     /** Клетка в контактах на этой топологии. */
     private var onBound = BooleanArray(n)
     internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
-    private var adjEnd = IntArray(n) { adjStart[it + 1] }
+    internal var adjEnd = IntArray(n) { adjStart[it + 1] }
     internal var bndEnd = IntArray(n)
     private var maxRadius = 0.0f
     /** Наибольший радиус касания нынешнего контура — запас разбиения на острова (TickScope.kt). */
@@ -1514,8 +1514,8 @@ class BoundaryContacts(
      * контура: сон, пробуждение, гибель клетки (refreshSurface → updateSurface), смена
      * ячейки.
      */
-    private var staticGrid = SweptContactGrid()
-    private var staticValid = false
+    internal var staticGrid = SweptContactGrid()
+    internal var staticValid = false
     /** Сколько вершин в неподвижной сетке. Ноль — её не спрашивают. */
     private var staticCount = 0
 
@@ -1766,6 +1766,9 @@ class BoundaryContacts(
         bpValid = false; staticValid = false
     }
 
+    /** Вершина в области тика (выгрузке для карты: области островов на карту не перенесены). */
+    internal fun inScopeOf(v: Int): Boolean = inScope(v)
+
     private fun inScope(v: Int): Boolean {
         val vs = vertexScope ?: return true
         val sc = scope
@@ -1975,6 +1978,12 @@ class BoundaryContacts(
      * (BodyState.prepareContactStage при ловушке dbgContactHook); без неё — одна проверка на подшаг.
      */
     internal var dbgBeforeCcd: (() -> Unit)? = null
+
+    /** Сверка на карте: точка подготовки до обновления списка пар (широкая фаза, кусок 5и). Ставит только сверка. */
+    internal var dbgBeforePairs: (() -> Unit)? = null
+
+    /** Записи неподвижной сетки (ключ ячейки, вершина) — для выгрузки на карту. */
+    internal fun staticEntries(): Pair<LongArray, IntArray> = staticGrid.entries()
 
     /** Текущее направление обхода контактов. См. optionCtSweepFlip. */
     internal var ctBackwards = false
@@ -2322,6 +2331,7 @@ class BoundaryContacts(
         if (!optionAblegacy) lam.clear()
         if (optionXpbdWarmStart && !optionAblegacy) for (c in 0 until cN) if (cLamTot[c] > 0.0f) lam[pairKey(cI[c], cJ[c])] = cLamTot[c]
         bpCalls++
+        dbgBeforePairs?.invoke()
         // Список пар обновляется раз в два подшага: за подшаг вершины сдвигаются намного меньше запаса
         // широкой фазы. Проверки касания, CCD и пробой идут каждый подшаг по готовому списку.
         if (!skipCandidatesNow || !bpValid || !staticValid) updateCandidates(px, py, qx, qy, invMass)
@@ -3824,7 +3834,7 @@ class BoundaryContacts(
             LinkedPairs.from(conA, conB, conCount)
 
         private const val REST_NONE = 0
-        private const val REST_TOUCH = 1
+        internal const val REST_TOUCH = 1
         internal const val REST_SPACING = 2
 
         /**

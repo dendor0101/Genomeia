@@ -25,6 +25,8 @@ import java.nio.ByteOrder
  */
 class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val module = cu.loadPtx(ptx)
+    /** Широкая фаза касаний (кусок 5и): своя структура PairWorld в том же модуле. */
+    val broadphase = CudaBroadphase(cu, module)
     private val stageKernel = cu.function(module, "bucket_stage")
     private val blockKernel = cu.function(module, "block_pass")
     private val seamKernel = cu.function(module, "seam_pass")
@@ -900,6 +902,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         tickOwned.clear()
         for (ptr in contactOwned) cu.free(ptr)
         contactOwned.clear()
+        broadphase.close()
         cu.unload(module)
     }
 

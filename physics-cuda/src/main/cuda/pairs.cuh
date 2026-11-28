@@ -1,0 +1,343 @@
+// The broad phase of the contacts on CUDA (stage 2, piece 5i, CUDA_PORT.md): BoundaryContacts.updateCandidates. ASCII only.
+// Included by substep.cu after DeviceWorld W (positions, start positions, masses, error flags).
+//
+// Kotlin keeps an anchored grid: every movable contour cell has an anchor (its place and the length of its path of the
+// substep at the time of anchoring) and a footprint in the grid - the cells of that path (DDA). A contour cell that went
+// further than half the margin from its anchor is re-anchored: its old pairs are dropped, its new ones looked up in the
+// 3x3 cells around each cell of its path (in the moving grid and in the static grid of the immovable contour cells); the
+// other pairs are kept. A full rebuild re-anchors all movable cells. The list is canonical - the pairs sorted by
+// (smaller cell, larger cell) - so only the SET of pairs matters. The card makes the same set its own way: a grid is its
+// entries (cell, vertex) sorted, looked up by binary search; the kept pairs are filtered in order; the new pairs of a
+// moved cell come in order of the partner; the three sorted lists merge by rank. No step depends on the order of threads.
+#pragma once
+#include "sort.cuh"
+
+// Cell key as BoundaryContacts.key: (ix + BIAS) in the high word, (iy + BIAS) in the low one.
+#define BP_BIAS (1 << 20)
+// The longest path of a cell in the DDA of Kotlin (BoundaryContacts.DDA_MAX).
+#define BP_DDA_MAX 4096
+// Candidates of one moved cell kept for the filters (more - the flag ERR_BP_ROOM, the list is not made).
+#define BP_CAND 256
+// Counts on the card: P.count[...].
+#define BP_MOVERS 0
+#define BP_MOVED 1
+#define BP_GRID 2
+#define BP_GRID_KEPT 3
+#define BP_NEW_ENT 4
+#define BP_STATIC 5
+#define BP_KEPT 6
+#define BP_NEW 7
+#define BP_LOW 8
+#define BP_PAIRS 9
+#define BP_OLD 10
+#define BP_STATIC_NEW 11
+#define BP_COUNTS 16
+#define ERR_BP_ROOM 128  // the broad phase ran out of room (entries, pairs, candidates of a cell): the list is not made
+
+struct PairWorld {
+    // per particle: the anchor (place, path of the substep at the anchoring), moved in this update, contact radius
+    float* bpX; float* bpY; float* bpSweep; unsigned char* movedFlag; const float* radius;
+    // contour cells in their order, a flag and a place per contour cell (scratch); movers (sorted) and a second buffer
+    const int* verts; int* vflag; int* vstart; unsigned long long* moverKey; int* moverAux; unsigned long long* moverKey2;
+    int* moverAux2; int* moved;
+    // moving grid: sorted entries (cell, vertex) and a second buffer, a flag and a place per entry; the new entries of the
+    // moved cells (count and place per moved cell, entries, second buffer)
+    unsigned long long* gKey; int* gV; unsigned long long* gKey2; int* gV2; int* gFlag; int* gStart;
+    int* nCount; int* nStart; unsigned long long* nKey; int* nV; unsigned long long* nKey2; int* nV2;
+    // static grid: sorted entries and a second buffer
+    unsigned long long* sKey; int* sV; unsigned long long* sKey2; int* sV2;
+    // pairs: the list before, a flag and a place per old pair, kept keys; per moved cell the new (partner above) and low
+    // (partner below) counts and places; new and low keys (and a second buffer for the sort of the low ones); zero aux;
+    // the merged list
+    const int* oldA; const int* oldB; int* pFlag; int* pStart; unsigned long long* keptKey;
+    int* qNew; int* qLow; int* qNewStart; int* qLowStart; unsigned long long* newKey; unsigned long long* lowKey;
+    unsigned long long* lowKey2; int* zeroAux; int* zeroAux2; int* pairA; int* pairB;
+    // tissue (bonded): adjacency, touch groups, rest records touching at rest
+    const int* adjStart; const int* adjEnd; const int* adj; const int* cellGroup; const int* restStart; const int* restOther;
+    const unsigned char* restTouch;
+    // counts on the card (BP_*)
+    int* count;
+    // ---- ints
+    int n; int vertCount; int full; int staticRebuild; int groupOn; int restTouchOn; int roomEntries; int roomStatic;
+    int roomPairs;
+    // ---- floats
+    float cellSize; float bpMargin;
+};
+
+__constant__ PairWorld P;
+
+// Float to int as the JVM converts it (toInt): NaN to 0, out of range to the nearest end.
+__device__ __forceinline__ int jf2i(float x) {
+    if (x != x) return 0;
+    if (x >= 2147483648.0f) return 2147483647;
+    if (x <= -2147483648.0f) return (int)0x80000000;
+    return (int)x;
+}
+
+__device__ __forceinline__ unsigned long long bpKey(int ix, int iy) {
+    return ((unsigned long long)(unsigned)(ix + BP_BIAS) << 32) | (unsigned long long)(unsigned)(iy + BP_BIAS);
+}
+
+// The DDA of BoundaryContacts.ddaInto, one cell at a time: ddaBegin gives the first cell, ddaNext the next one (false at
+// the end of the path or at BP_DDA_MAX cells).
+struct Dda {
+    int ix, iy, ex, ey, stepX, stepY, c;
+    float tMX, tMY, tDX, tDY;
+};
+
+__device__ __forceinline__ void ddaBegin(Dda& d, float x0, float y0, float x1, float y1, float cs) {
+    const float fmax = __int_as_float(0x7f7fffff);
+    d.ix = jf2i(floorf(__fdiv_rn(x0, cs))); d.iy = jf2i(floorf(__fdiv_rn(y0, cs)));
+    d.ex = jf2i(floorf(__fdiv_rn(x1, cs))); d.ey = jf2i(floorf(__fdiv_rn(y1, cs)));
+    const float dx = __fsub_rn(x1, x0), dy = __fsub_rn(y1, y0);
+    d.stepX = dx > 0.0f ? 1 : (dx < 0.0f ? -1 : 0);
+    d.stepY = dy > 0.0f ? 1 : (dy < 0.0f ? -1 : 0);
+    const float adx = fabsf(dx), ady = fabsf(dy);
+    d.tDX = adx > 1e-12f ? __fdiv_rn(cs, adx) : fmax;
+    d.tDY = ady > 1e-12f ? __fdiv_rn(cs, ady) : fmax;
+    d.tMX = adx > 1e-12f ? __fdiv_rn(dx > 0.0f ? __fsub_rn(__fmul_rn((float)(d.ix + 1), cs), x0)
+                                               : __fsub_rn(x0, __fmul_rn((float)d.ix, cs)), adx) : fmax;
+    d.tMY = ady > 1e-12f ? __fdiv_rn(dy > 0.0f ? __fsub_rn(__fmul_rn((float)(d.iy + 1), cs), y0)
+                                               : __fsub_rn(y0, __fmul_rn((float)d.iy, cs)), ady) : fmax;
+    d.c = 1;
+}
+
+__device__ __forceinline__ bool ddaNext(Dda& d) {
+    if (!((d.ix != d.ex || d.iy != d.ey) && d.c < BP_DDA_MAX)) return false;
+    if (d.tMX < d.tMY) { d.tMX = __fadd_rn(d.tMX, d.tDX); d.ix += d.stepX; }
+    else { d.tMY = __fadd_rn(d.tMY, d.tDY); d.iy += d.stepY; }
+    d.c++;
+    return true;
+}
+
+// The cells of the path of the substep of cell v (from its start position to its position now).
+__device__ __forceinline__ void ddaOf(Dda& d, int v) { ddaBegin(d, W.prevX[v], W.prevY[v], W.px[v], W.py[v], P.cellSize); }
+
+__device__ __forceinline__ int ddaCount(int v) {
+    Dda d; ddaOf(d, v);
+    while (ddaNext(d)) {}
+    return d.c;
+}
+
+// ---------------------------------------------------------------- the static grid (rebuildStaticGrid)
+
+// The immovable contour cells (no mass): the number of cells of their path; 0 for the movable ones.
+extern "C" __global__ void bp_static_count() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= P.vertCount) return;
+    const int v = P.verts[k];
+    P.vflag[k] = W.invMass[v] <= 0.0f ? ddaCount(v) : 0;
+}
+
+extern "C" __global__ void bp_static_write() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= P.vertCount || P.vflag[k] == 0) return;
+    const int v = P.verts[k];
+    int at = P.vstart[k];
+    if (at + P.vflag[k] > P.roomStatic) { atomicOr(W.err, ERR_BP_ROOM); return; }
+    Dda d; ddaOf(d, v);
+    do { P.sKey[at] = bpKey(d.ix, d.iy); P.sV[at] = v; at++; } while (ddaNext(d));
+}
+
+// ---------------------------------------------------------------- movers and moved cells
+
+// A full rebuild: the moved flags of all contour cells cleared, the movable ones flagged (movers, sorted next).
+extern "C" __global__ void bp_begin() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= P.vertCount) return;
+    const int v = P.verts[k];
+    P.movedFlag[v] = 0;
+    if (P.full) P.vflag[k] = W.invMass[v] > 0.0f ? 1 : 0;
+}
+
+extern "C" __global__ void bp_movers_write() {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= P.vertCount || P.vflag[k] == 0) return;
+    P.moverKey[P.vstart[k]] = (unsigned long long)P.verts[k];
+    P.moverAux[P.vstart[k]] = 0;
+}
+
+// A full rebuild: every mover is moved (in their sorted order), the grid starts empty.
+extern "C" __global__ void bp_moved_all() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a == 0) { P.count[BP_MOVED] = P.count[BP_MOVERS]; P.count[BP_GRID] = 0; }
+    if (a < P.count[BP_MOVERS]) P.moved[a] = (int)P.moverKey[a];
+}
+
+// An update: a mover further than half the margin from its anchor is moved (in the order of the movers).
+extern "C" __global__ void bp_moved_flags() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= P.count[BP_MOVERS]) return;
+    const int v = (int)P.moverKey[a];
+    const float lim = __fmul_rn(0.5f, P.bpMargin);
+    const float dx = __fsub_rn(W.px[v], P.bpX[v]), dy = __fsub_rn(W.py[v], P.bpY[v]);
+    P.vflag[a] = __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) > __fmul_rn(lim, lim) ? 1 : 0;
+}
+
+extern "C" __global__ void bp_moved_write() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= P.count[BP_MOVERS] || P.vflag[a] == 0) return;
+    P.moved[P.vstart[a]] = (int)P.moverKey[a];
+}
+
+// anchorVertex for moved cell a: the new anchor and the path length, the moved flag, the cells of its new footprint.
+extern "C" __global__ void bp_anchor() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= P.count[BP_MOVED]) return;
+    const int v = P.moved[a];
+    P.movedFlag[v] = 1;
+    P.bpX[v] = W.px[v]; P.bpY[v] = W.py[v];
+    const float sx = __fsub_rn(W.px[v], W.prevX[v]), sy = __fsub_rn(W.py[v], W.prevY[v]);
+    P.bpSweep[v] = __fsqrt_rn(__fadd_rn(__fmul_rn(sx, sx), __fmul_rn(sy, sy)));
+    P.nCount[a] = ddaCount(v);
+}
+
+extern "C" __global__ void bp_new_entries() {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= P.count[BP_MOVED]) return;
+    const int v = P.moved[a];
+    int at = P.nStart[a];
+    if (at + P.nCount[a] > P.roomEntries) { atomicOr(W.err, ERR_BP_ROOM); return; }
+    Dda d; ddaOf(d, v);
+    do { P.nKey[at] = bpKey(d.ix, d.iy); P.nV[at] = v; at++; } while (ddaNext(d));
+}
+
+// The entries of the moving grid that stay: of cells not moved in this update (the order - sorted - kept).
+extern "C" __global__ void bp_grid_flags() {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= P.count[BP_GRID]) return;
+    P.gFlag[i] = P.movedFlag[P.gV[i]] ? 0 : 1;
+}
+
+extern "C" __global__ void bp_grid_keep() {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= P.count[BP_GRID] || P.gFlag[i] == 0) return;
+    P.gKey2[P.gStart[i]] = P.gKey[i]; P.gV2[P.gStart[i]] = P.gV[i];
+}
+
+// ---------------------------------------------------------------- the search of neighbours (queryVertex)
+
+// bonded: neighbours by tissue (a link), one touch group, or a pair overlapping at rest (REST_TOUCH) - no contact.
+__device__ __forceinline__ bool bpBonded(int i, int j) {
+    for (int k = P.adjStart[i]; k < P.adjEnd[i]; k++) if (P.adj[k] == j) return true;
+    if (P.groupOn && P.cellGroup[i] != 0 && P.cellGroup[i] == P.cellGroup[j]) return true;
+    if (P.restTouchOn) {
+        for (int s = P.restStart[i]; s < P.restStart[i + 1]; s++) if (P.restOther[s] == j) return P.restTouch[s] != 0;
+    }
+    return false;
+}
+
+// reach: the pair can touch while both cells stay by their anchors (the static one is its own anchor, no path).
+__device__ __forceinline__ bool bpReach(int v, int j, float jx, float jy, float jSweep) {
+    const float lim = __fadd_rn(__fadd_rn(__fadd_rn(__fadd_rn(P.radius[v], P.radius[j]), P.bpMargin), P.bpSweep[v]), jSweep);
+    const float dx = __fsub_rn(P.bpX[v], jx), dy = __fsub_rn(P.bpY[v], jy);
+    return __fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) <= __fmul_rn(lim, lim);
+}
+
+// The entries of [cell] in the sorted grid key/val (n entries) as candidates of the cell queried (each once; the bit 31 of
+// a candidate - it came from the static grid). False when the candidates overflow.
+__device__ __forceinline__ bool bpGather(const unsigned long long* key, const int* val, int n, unsigned long long cell,
+                                         int self, int tag, int* cand, int& nc) {
+    for (int e = keyRank(key, n, cell); e < n && key[e] == cell; e++) {
+        const int j = val[e];
+        if (j == self) continue;
+        bool seen = false;
+        for (int q = 0; q < nc && !seen; q++) seen = (cand[q] & 0x7fffffff) == j;
+        if (seen) continue;
+        if (nc == BP_CAND) return false;
+        cand[nc++] = j | tag;
+    }
+    return true;
+}
+
+// queryVertex for moved cell a (in moved order): the candidates around its path (3x3 cells around every cell of the path,
+// in the moving and in the static grid) once each; skipped: a moved partner below it (that pair comes from the partner's
+// side), the tissue, out of reach. [write] 0 - the counts (new: partner above, low: partner below), 1 - the keys at their
+// places, the new ones of a cell in order of the partner.
+extern "C" __global__ void bp_query(int write) {
+    const int a = blockIdx.x * blockDim.x + threadIdx.x;
+    if (a >= P.count[BP_MOVED]) return;
+    const int v = P.moved[a];
+    int cand[BP_CAND];
+    int nc = 0;
+    const int gridN = P.count[BP_GRID], staticN = P.count[BP_STATIC];
+    bool room = true;
+    Dda d; ddaOf(d, v);
+    do {
+        for (int ox = -1; ox <= 1 && room; ox++) for (int oy = -1; oy <= 1 && room; oy++) {
+            const unsigned long long cell = bpKey(d.ix + ox, d.iy + oy);
+            room = bpGather(P.gKey, P.gV, gridN, cell, v, 0, cand, nc);
+            if (room && staticN > 0) room = bpGather(P.sKey, P.sV, staticN, cell, v, (int)0x80000000, cand, nc);
+        }
+    } while (room && ddaNext(d));
+    if (!room) { atomicOr(W.err, ERR_BP_ROOM); if (!write) { P.qNew[a] = 0; P.qLow[a] = 0; } return; }
+    // The filters. The partners above are compacted to the front of the list (a place never after the one read), those
+    // below go straight to their keys in the writing pass (their order is made by the sort of the low keys).
+    int nNew = 0, nLow = 0;
+    const int lowAt = write ? P.qLowStart[a] : 0;
+    if (write && (P.qNewStart[a] + P.qNew[a] > P.roomPairs || lowAt + P.qLow[a] > P.roomPairs)) {
+        atomicOr(W.err, ERR_BP_ROOM); return;
+    }
+    for (int q = 0; q < nc; q++) {
+        const bool fromStatic = cand[q] < 0;
+        const int j = cand[q] & 0x7fffffff;
+        bool ok;
+        if (fromStatic) ok = !bpBonded(v, j) && bpReach(v, j, W.px[j], W.py[j], 0.0f);
+        else ok = !(P.movedFlag[j] && j < v) && !bpBonded(v, j) && bpReach(v, j, P.bpX[j], P.bpY[j], P.bpSweep[j]);
+        if (!ok) continue;
+        if (j > v) { cand[nNew++] = j; continue; }
+        if (write) { P.lowKey[lowAt + nLow] = ((unsigned long long)(unsigned)j << 32) | (unsigned)v; P.zeroAux[lowAt + nLow] = 0; }
+        nLow++;
+    }
+    if (!write) { P.qNew[a] = nNew; P.qLow[a] = nLow; return; }
+    for (int x = 1; x < nNew; x++) {
+        const int k = cand[x];
+        int y = x - 1;
+        while (y >= 0 && cand[y] > k) { cand[y + 1] = cand[y]; y--; }
+        cand[y + 1] = k;
+    }
+    const int at = P.qNewStart[a];
+    for (int x = 0; x < nNew; x++) P.newKey[at + x] = ((unsigned long long)(unsigned)v << 32) | (unsigned)cand[x];
+}
+
+// ---------------------------------------------------------------- the pairs: kept, merged
+
+// The old pairs that stay: neither cell moved (the order - canonical - kept). A full rebuild keeps none: a pair of cells
+// that left the contour (not movers any more, so never moved) would stay otherwise.
+extern "C" __global__ void bp_pair_flags() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= P.count[BP_OLD]) return;
+    P.pFlag[p] = (P.full || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
+}
+
+extern "C" __global__ void bp_pair_keep() {
+    const int p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= P.count[BP_OLD] || P.pFlag[p] == 0) return;
+    P.keptKey[P.pStart[p]] = ((unsigned long long)(unsigned)P.oldA[p] << 32) | (unsigned)P.oldB[p];
+}
+
+// mergePairs: the kept, the new and the low keys (each sorted, all distinct) into one list by rank.
+extern "C" __global__ void bp_merge() {
+    const int nk = P.count[BP_KEPT], nn = P.count[BP_NEW], nl = P.count[BP_LOW];
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) P.count[BP_PAIRS] = nk + nn + nl;
+    if (nk + nn + nl > P.roomPairs) { if (i == 0) atomicOr(W.err, ERR_BP_ROOM); return; }
+    unsigned long long k;
+    int pos;
+    if (i < nk) { k = P.keptKey[i]; pos = i + keyRank(P.newKey, nn, k) + keyRank(P.lowKey, nl, k); }
+    else if (i < nk + nn) { const int x = i - nk; k = P.newKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.lowKey, nl, k); }
+    else if (i < nk + nn + nl) { const int x = i - nk - nn; k = P.lowKey[x]; pos = x + keyRank(P.keptKey, nk, k) + keyRank(P.newKey, nn, k); }
+    else return;
+    P.pairA[pos] = (int)(k >> 32); P.pairB[pos] = (int)(k & 0xffffffffULL);
+}
+
+// Layout check of PairWorld (CudaBroadphase.writeWorld), as world_probe.
+extern "C" __global__ void pair_probe(long long* out) {
+    out[0] = (long long)P.bpX;
+    out[1] = (long long)P.count;
+    out[2] = P.n;
+    out[3] = P.roomPairs;
+    out[4] = __float_as_int(P.cellSize);
+    out[5] = __float_as_int(P.bpMargin);
+    out[6] = (long long)sizeof(PairWorld);
+}

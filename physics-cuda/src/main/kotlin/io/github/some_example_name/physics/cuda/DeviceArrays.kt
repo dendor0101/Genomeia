@@ -46,6 +46,34 @@ internal fun CudaDriver.uploadDoubles(a: DoubleArray, count: Int = a.size): Long
     return ptr
 }
 
+/** 64-битные ключи (ячейки, пары широкой фазы): [room] — место на карте не меньше [count] (остаток — нули). */
+internal fun CudaDriver.uploadLongs(a: LongArray, count: Int = a.size, room: Int = count): Long {
+    val ptr = alloc(8L * maxOf(room, count))
+    val buf = MemoryUtil.memCalloc(8 * maxOf(1, room, count))
+    try {
+        buf.asLongBuffer().put(a, 0, count)
+        if (maxOf(room, count) > 0) upload(ptr, buf, 8L * maxOf(room, count))
+    } finally { MemoryUtil.memFree(buf) }
+    return ptr
+}
+
+internal fun CudaDriver.readLongs(ptr: Long, out: LongArray, count: Int = out.size) {
+    val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
+    try {
+        if (count > 0) download(buf, ptr, 8L * count)
+        buf.asLongBuffer().get(out, 0, count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+/** Перезаписать уже выделенный массив карты [ptr] первыми [count] значениями [a]. */
+internal fun CudaDriver.writeInts(ptr: Long, a: IntArray, count: Int = a.size) {
+    val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))
+    try {
+        buf.asIntBuffer().put(a, 0, count)
+        if (count > 0) upload(ptr, buf, 4L * count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
 internal fun CudaDriver.readDoubles(ptr: Long, out: DoubleArray, count: Int = out.size) {
     val buf = MemoryUtil.memAlloc(8 * maxOf(1, count))
     try {

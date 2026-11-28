@@ -1,0 +1,257 @@
+package io.github.some_example_name.physics.cuda
+
+import io.github.some_example_name.physics.ContactPairsExport
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
+import java.nio.ByteOrder
+
+/**
+ * ШИРОКАЯ ФАЗА КАСАНИЙ НА КАРТЕ (кусок 5и, CUDA_PORT.md): BoundaryContacts.updateCandidates — ядра pairs.cuh над
+ * состоянием из выгрузки (ContactPairsExport), адреса и константы — структура PairWorld в памяти констант ([writeWorld]).
+ *
+ * Итог Kotlin — упорядоченный по ключу (меньший номер, больший) список пар, поэтому для битов важно только множество пар:
+ * карта строит его своими средствами — сетка как упорядоченные записи «ячейка → вершина» с двоичным поиском, уцелевшие
+ * пары фильтром по порядку, новые — по перекладываемой вершине в порядке партнёра, слияние трёх упорядоченных списков по
+ * рангу. Счётчики (подвижных, уехавших, записей, пар) живут на карте: запуски идут на место, лишние нити ничего не делают.
+ */
+class CudaBroadphase internal constructor(private val cu: CudaDriver, private val module: Long) : AutoCloseable {
+    private fun fn(name: String) = cu.function(module, name)
+    private val beginKernel = fn("bp_begin")
+    private val staticCountKernel = fn("bp_static_count")
+    private val staticWriteKernel = fn("bp_static_write")
+    private val moversWriteKernel = fn("bp_movers_write")
+    private val movedAllKernel = fn("bp_moved_all")
+    private val movedFlagsKernel = fn("bp_moved_flags")
+    private val movedWriteKernel = fn("bp_moved_write")
+    private val anchorKernel = fn("bp_anchor")
+    private val newEntriesKernel = fn("bp_new_entries")
+    private val gridFlagsKernel = fn("bp_grid_flags")
+    private val gridKeepKernel = fn("bp_grid_keep")
+    private val queryKernel = fn("bp_query")
+    private val pairFlagsKernel = fn("bp_pair_flags")
+    private val pairKeepKernel = fn("bp_pair_keep")
+    private val mergeKernel = fn("bp_merge")
+    private val probeKernel = fn("pair_probe")
+    private val sortTilesKernel = fn("sort_tiles")
+    private val sortMergeKernel = fn("sort_merge")
+    private val sortCopyKernel = fn("sort_copy")
+    private val merge2Kernel = fn("merge2")
+    private val scanKernel = fn("scan_ints")
+    private val worldAddress: Long
+    private val worldBytes: Long
+
+    init {
+        val (a, b) = cu.global(module, "P"); worldAddress = a; worldBytes = b
+    }
+
+    private val owned = ArrayList<Long>()
+    private var ex: ContactPairsExport? = null
+    private var n = 0; private var verts = 0; private var oldN = 0
+    private var roomEntries = 0; private var roomStatic = 0; private var roomPairs = 0
+    private var dBpX = 0L; private var dBpY = 0L; private var dBpSweep = 0L
+    private var dVflag = 0L; private var dVstart = 0L
+    private var dMoverKey = 0L; private var dMoverAux = 0L; private var dMoverKey2 = 0L; private var dMoverAux2 = 0L
+    private var dGKey = 0L; private var dGV = 0L; private var dGKey2 = 0L; private var dGV2 = 0L; private var dGFlag = 0L
+    private var dGStart = 0L; private var dNCount = 0L; private var dNStart = 0L
+    private var dNKey = 0L; private var dNV = 0L; private var dNKey2 = 0L; private var dNV2 = 0L
+    private var dSKey = 0L; private var dSV = 0L; private var dSKey2 = 0L; private var dSV2 = 0L
+    private var dPFlag = 0L; private var dPStart = 0L; private var dQNew = 0L; private var dQLow = 0L
+    private var dQNewStart = 0L; private var dQLowStart = 0L; private var dLowKey = 0L; private var dLowKey2 = 0L
+    private var dZero = 0L; private var dZero2 = 0L; private var dPairA = 0L; private var dPairB = 0L; private var dCount = 0L
+
+    /**
+     * Залить состояние широкой фазы до обновления (повторный вызов — с новыми массивами). Место под записи сеток и пары —
+     * с запасом от нынешних чисел; не хватило — флаг ошибки 128 (ERR_BP_ROOM), список не строится.
+     */
+    fun upload(x: ContactPairsExport) {
+        for (ptr in owned) cu.free(ptr)
+        owned.clear()
+        ex = x
+        n = x.bpX.size; verts = x.verts.size; oldN = x.pairA.size
+        roomEntries = 2 * (x.gridKey.size + 4 * verts) + 1024
+        roomStatic = x.staticKey.size + 4 * verts + 1024
+        roomPairs = 2 * oldN + 48 * verts + 1024
+        val v1 = maxOf(1, verts)
+        val p = ArrayList<Long>()
+        fun keep(ptr: Long) = ptr.also { owned.add(it); p.add(it) }
+        fun f(a: FloatArray) = keep(cu.uploadFloats(a))
+        fun i(a: IntArray) = keep(cu.uploadInts(a))
+        fun b(a: ByteArray) = keep(cu.uploadBytes(a))
+        fun l(a: LongArray, room: Int) = keep(cu.uploadLongs(a, a.size, room))
+        // Порядок — как поля PairWorld в pairs.cuh.
+        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); b(ByteArray(n)); f(x.contactRadius)
+        i(x.verts); dVflag = i(IntArray(v1)); dVstart = i(IntArray(v1))
+        dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = i(IntArray(v1))
+        dMoverKey2 = l(LongArray(0), v1); dMoverAux2 = i(IntArray(v1)); i(IntArray(v1))
+        dGKey = l(x.gridKey, roomEntries); dGV = i(x.gridV.copyOf(roomEntries))
+        dGKey2 = l(LongArray(0), roomEntries); dGV2 = i(IntArray(roomEntries)); dGFlag = i(IntArray(roomEntries))
+        dGStart = i(IntArray(roomEntries)); dNCount = i(IntArray(v1)); dNStart = i(IntArray(v1))
+        dNKey = l(LongArray(0), roomEntries); dNV = i(IntArray(roomEntries)); dNKey2 = l(LongArray(0), roomEntries)
+        dNV2 = i(IntArray(roomEntries))
+        dSKey = l(x.staticKey, roomStatic); dSV = i(x.staticV.copyOf(roomStatic)); dSKey2 = l(LongArray(0), roomStatic)
+        dSV2 = i(IntArray(roomStatic))
+        i(x.pairA); i(x.pairB); dPFlag = i(IntArray(maxOf(1, oldN))); dPStart = i(IntArray(maxOf(1, oldN)))
+        l(LongArray(0), maxOf(1, oldN))
+        dQNew = i(IntArray(v1)); dQLow = i(IntArray(v1)); dQNewStart = i(IntArray(v1)); dQLowStart = i(IntArray(v1))
+        l(LongArray(0), roomPairs); dLowKey = l(LongArray(0), roomPairs); dLowKey2 = l(LongArray(0), roomPairs)
+        dZero = i(IntArray(roomPairs)); dZero2 = i(IntArray(roomPairs)); dPairA = i(IntArray(roomPairs)); dPairB = i(IntArray(roomPairs))
+        i(x.adjStart); i(x.adjEnd); i(x.adj); i(x.cellGroup ?: IntArray(0)); i(x.restStart); i(x.restOther); b(x.restTouch)
+        val count = IntArray(COUNTS)
+        count[MOVERS] = x.movers.size; count[GRID] = x.gridKey.size; count[STATIC] = x.staticKey.size; count[OLD] = oldN
+        dCount = i(count)
+        val ints = intArrayOf(n, verts, x.full.i(), x.staticRebuild.i(), (x.cellGroup != null).i(), x.restTouchOn.i(),
+            roomEntries, roomStatic, roomPairs)
+        val floats = floatArrayOf(x.cellSize, x.bpMargin)
+        writeWorld(p, ints, floats)
+        // Записи сеток у Kotlin — в порядке его хеш-таблиц; поиск на карте — двоичный, по упорядоченным.
+        sort(dGKey, dGV, dGKey2, dGV2, GRID, roomEntries)
+        sort(dSKey, dSV, dSKey2, dSV2, STATIC, roomStatic)
+    }
+
+    private fun Boolean.i() = if (this) 1 else 0
+
+    private var probed = false
+
+    private fun writeWorld(pointers: List<Long>, ints: IntArray, floats: FloatArray) {
+        val size = (8L * pointers.size + 4L * (ints.size + floats.size) + 7) / 8 * 8
+        check(size == worldBytes) { "PairWorld: на карте $worldBytes байт, а у хоста $size — поля разошлись с pairs.cuh" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (ptr in pointers) buf.putLong(ptr)
+            for (v in ints) buf.putInt(v)
+            for (v in floats) buf.putFloat(v)
+            buf.flip()
+            cu.upload(worldAddress, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        if (probed) return
+        val out = cu.alloc(8L * 7)
+        try {
+            MemoryStack.stackPush().use { stack -> cu.launch(probeKernel, 1, 1, 0, KernelArgs(stack, 1).ptr(out).done()) }
+            val got = IntArray(14)
+            cu.readInts(out, got)
+            fun long(k: Int) = (got[2 * k].toLong() and 0xFFFFFFFFL) or (got[2 * k + 1].toLong() shl 32)
+            val want = longArrayOf(pointers.first(), pointers.last(), ints.first().toLong(), ints.last().toLong(),
+                floats.first().toRawBits().toLong(), floats.last().toRawBits().toLong(), worldBytes)
+            for (k in want.indices) check(long(k) == want[k]) { "PairWorld: поле $k на карте ${long(k)}, у хоста ${want[k]}" }
+        } finally { cu.free(out) }
+        probed = true
+    }
+
+    private fun run(kernel: Long, threads: Int, build: (KernelArgs) -> KernelArgs = { it }, argc: Int = 0) {
+        if (threads <= 0) return
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(kernel, (threads + THREADS - 1) / THREADS, THREADS, 0, build(KernelArgs(stack, argc)).done())
+        }
+    }
+
+    private fun countAt(k: Int) = dCount + 4L * k
+
+    /** Префиксная сумма [inp] → [out] (n — счётчик карты [countIdx] или [nConst]), итог — в счётчик [totalIdx]. */
+    private fun scan(inp: Long, out: Long, countIdx: Int, nConst: Int, totalIdx: Int) = MemoryStack.stackPush().use { stack ->
+        cu.launch(scanKernel, 1, 1024, 0, KernelArgs(stack, 5).ptr(inp).ptr(out)
+            .ptr(if (countIdx >= 0) countAt(countIdx) else 0L).int(nConst).ptr(countAt(totalIdx)).done())
+    }
+
+    /** Упорядочить записи (ключ, номер) числом из счётчика [countIdx] на месте [room]: плитки, затем слияния уровнями. */
+    private fun sort(key: Long, aux: Long, key2: Long, aux2: Long, countIdx: Int, room: Int) {
+        if (room <= 0) return
+        val cnt = countAt(countIdx)
+        MemoryStack.stackPush().use { stack ->
+            cu.launch(sortTilesKernel, (room + SORT_TILE - 1) / SORT_TILE, THREADS, 0, KernelArgs(stack, 3).ptr(key).ptr(aux).ptr(cnt).done())
+        }
+        var sk = key; var sa = aux; var dk = key2; var da = aux2
+        var width = SORT_TILE
+        while (width < room) {
+            val w = width
+            val (a1, a2, b1, b2) = listOf(sk, sa, dk, da)
+            run(sortMergeKernel, room, { it.ptr(a1).ptr(a2).ptr(b1).ptr(b2).ptr(cnt).int(w) }, 6)
+            sk = b1; sa = b2; dk = a1; da = a2
+            width *= 2
+        }
+        if (sk != key) {
+            val (a1, a2) = sk to sa
+            run(sortCopyKernel, room, { it.ptr(a1).ptr(a2).ptr(key).ptr(aux).ptr(cnt) }, 5)
+        }
+    }
+
+    /**
+     * Обновление списка пар (updateCandidates): полная перестройка (неподвижная сетка — если залита недействительной,
+     * подвижные — с нуля) или отсев уехавших; привязки, след в сетке, поиск соседей, уцелевшие пары, слияние.
+     */
+    fun update() {
+        val x = ex ?: error("широкая фаза не залита")
+        val v = verts
+        run(beginKernel, v)
+        if (x.full) {
+            if (x.staticRebuild) {
+                run(staticCountKernel, v)
+                scan(dVflag, dVstart, -1, v, STATIC)
+                run(staticWriteKernel, v)
+                sort(dSKey, dSV, dSKey2, dSV2, STATIC, roomStatic)
+            }
+            run(beginKernel, v) // флаги подвижных (поиск неподвижной сетки их затёр)
+            scan(dVflag, dVstart, -1, v, MOVERS)
+            run(moversWriteKernel, v)
+            sort(dMoverKey, dMoverAux, dMoverKey2, dMoverAux2, MOVERS, maxOf(1, v))
+            run(movedAllKernel, maxOf(1, v))
+        } else {
+            run(movedFlagsKernel, v)
+            scan(dVflag, dVstart, MOVERS, 0, MOVED)
+            run(movedWriteKernel, v)
+        }
+        run(anchorKernel, v)
+        scan(dNCount, dNStart, MOVED, 0, NEW_ENT)
+        run(newEntriesKernel, v)
+        sort(dNKey, dNV, dNKey2, dNV2, NEW_ENT, roomEntries)
+        run(gridFlagsKernel, roomEntries)
+        scan(dGFlag, dGStart, GRID, 0, GRID_KEPT)
+        run(gridKeepKernel, roomEntries)
+        run(merge2Kernel, roomEntries, {
+            it.ptr(dGKey2).ptr(dGV2).ptr(countAt(GRID_KEPT)).ptr(dNKey).ptr(dNV).ptr(countAt(NEW_ENT))
+                .ptr(dGKey).ptr(dGV).ptr(countAt(GRID))
+        }, 9)
+        run(queryKernel, v, { it.int(0) }, 1)
+        scan(dQNew, dQNewStart, MOVED, 0, NEW)
+        scan(dQLow, dQLowStart, MOVED, 0, LOW)
+        run(queryKernel, v, { it.int(1) }, 1)
+        sort(dLowKey, dZero, dLowKey2, dZero2, LOW, roomPairs)
+        run(pairFlagsKernel, oldN)
+        scan(dPFlag, dPStart, OLD, 0, KEPT)
+        run(pairKeepKernel, oldN)
+        run(mergeKernel, roomPairs)
+    }
+
+    /** Итог обновления на карте: список пар, привязки, подвижные вершины, записи обеих сеток (упорядочены по ключу). */
+    class Result(
+        val pairA: IntArray, val pairB: IntArray, val bpX: FloatArray, val bpY: FloatArray, val bpSweep: FloatArray,
+        val movers: IntArray, val gridKey: LongArray, val gridV: IntArray, val staticKey: LongArray, val staticV: IntArray,
+        /** Счётчики: уехавших, новых пар (партнёр больше, меньше), уцелевших. */
+        val moved: Int, val newPairs: Int, val lowPairs: Int, val kept: Int,
+    )
+
+    fun result(): Result {
+        val c = IntArray(COUNTS); cu.readInts(dCount, c)
+        val pairs = c[PAIRS]
+        val pa = IntArray(pairs); val pb = IntArray(pairs)
+        if (pairs > 0) { cu.readInts(dPairA, pa, pairs); cu.readInts(dPairB, pb, pairs) }
+        val bx = FloatArray(n); val by = FloatArray(n); val bs = FloatArray(n)
+        if (n > 0) { cu.readFloats(dBpX, bx, n); cu.readFloats(dBpY, by, n); cu.readFloats(dBpSweep, bs, n) }
+        val mk = LongArray(c[MOVERS]); cu.readLongs(dMoverKey, mk, mk.size)
+        val gk = LongArray(c[GRID]); val gv = IntArray(c[GRID])
+        if (gk.isNotEmpty()) { cu.readLongs(dGKey, gk, gk.size); cu.readInts(dGV, gv, gv.size) }
+        val sk = LongArray(c[STATIC]); val sv = IntArray(c[STATIC])
+        if (sk.isNotEmpty()) { cu.readLongs(dSKey, sk, sk.size); cu.readInts(dSV, sv, sv.size) }
+        return Result(pa, pb, bx, by, bs, IntArray(mk.size) { mk[it].toInt() }, gk, gv, sk, sv, c[MOVED], c[NEW], c[LOW], c[KEPT])
+    }
+
+    override fun close() { for (ptr in owned) cu.free(ptr); owned.clear() }
+
+    private companion object {
+        const val THREADS = 256
+        const val SORT_TILE = 1024
+        // Счётчики карты — как BP_* в pairs.cuh.
+        const val MOVERS = 0; const val MOVED = 1; const val GRID = 2; const val GRID_KEPT = 3; const val NEW_ENT = 4
+        const val STATIC = 5; const val KEPT = 6; const val NEW = 7; const val LOW = 8; const val PAIRS = 9; const val OLD = 10
+        const val COUNTS = 16
+    }
+}

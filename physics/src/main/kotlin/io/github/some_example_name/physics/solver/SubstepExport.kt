@@ -661,12 +661,13 @@ fun BodyState.structureStamp(): Int = structureVersion
 fun BodyState.contactStageReference(step: Int, h: Float) = solveContactStage(step, h)
 
 /**
- * Ловушка сверки касаний на карте (BodyState.dbgContactHook), точки подшага [step]: в подготовке касаний после списка пар
- * и до CCD, перед отметкой касаний в учёте импульса (подготовка прошла), до и после solveContacts, в конце скоростей
+ * Ловушка сверки касаний на карте (BodyState.dbgContactHook), точки подшага [step]: в подготовке касаний до обновления
+ * списка пар и после него (до CCD), перед отметкой касаний в учёте импульса (подготовка прошла), до и после solveContacts, в конце скоростей
  * (после velocityPassAfter / finishVelocityTouched, до снятия импульса) и после снятия импульса с потолком скорости
  * (последний подшаг тика).
  */
 interface ContactSolveHook {
+    fun beforePairs(state: BodyState, step: Int)
     fun beforeCcd(state: BodyState, step: Int)
     fun beforeNote(state: BodyState, step: Int)
     fun before(state: BodyState, step: Int)

@@ -213,8 +213,9 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
     contactsVersion = structureVersion
     // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
     finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
-    // Сверка на карте: точка внутри подготовки — после списка пар, до CCD (лямбда — только при ловушке).
+    // Сверка на карте: точки внутри подготовки — до обновления списка пар и после него, до CCD (лямбды — только при ловушке).
     val hook = dbgContactHook
+    finalContacts.dbgBeforePairs = if (hook == null) null else { { hook.beforePairs(this, step) } }
     finalContacts.dbgBeforeCcd = if (hook == null) null else { { hook.beforeCcd(this, step) } }
     finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
     // УДАР БУДИТ СПЯЩЕГО ДО РЕШЕНИЯ КОНТАКТА. Спящий заморожен (обратная масса 0): решённый

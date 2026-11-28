@@ -15,7 +15,11 @@ import io.github.some_example_name.physics.contactStageReference
 import io.github.some_example_name.physics.contactSolveSnapshot
 import io.github.some_example_name.physics.contactStats
 import io.github.some_example_name.physics.ContactPrepareExport
+import io.github.some_example_name.physics.ContactPairsExport
+import io.github.some_example_name.physics.ContactPairsSnapshot
 import io.github.some_example_name.physics.ccdResult
+import io.github.some_example_name.physics.contactPairsSnapshot
+import io.github.some_example_name.physics.exportContactPairs
 import io.github.some_example_name.physics.pierceSnapshot
 import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
@@ -584,7 +588,11 @@ private fun contactSolveCheck(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float,
     st.dbgContactHook = object : ContactSolveHook {
         // Карта получает мир до CCD и делает CCD сама (кусок 5ж); после подготовки у Kotlin — сверка CCD, сборка списка из
         // положений карты и его сверка (5е), отметка касаний в учёте импульса на этом списке (сверка — в before, 5д).
-        override fun beforeCcd(state: BodyState, step: Int) { if (failed == null) build.beforeCcd(state, gpu, h) }
+        override fun beforePairs(state: BodyState, step: Int) { if (failed == null) build.beforePairs(state, gpu, h) }
+
+        override fun beforeCcd(state: BodyState, step: Int) {
+            if (failed == null && !build.beforeCcd(state, gpu, h, "широкая фаза, подшаг ${checked + 1}")) failed = "широкая фаза"
+        }
 
         override fun beforeNote(state: BodyState, step: Int) {
             notePending = false
@@ -855,16 +863,73 @@ private class PrepareCheck {
     private var pending: ContactPrepareExport? = null
     private var ccdState = IntArray(3)
 
-    /** Ловушка beforeCcd: мир и подготовка Kotlin до CCD — на карту, CCD и поиск пробоя на карте. Без ближних пар — ничего. */
-    fun beforeCcd(state: BodyState, gpu: CudaSubstep, h: Float) {
+    /** Широкая фаза: обновлений, полных перестроек, сборок неподвижной сетки; уехавших вершин; пар всего, новых, уцелевших. */
+    var bpUpdates = 0; var bpFull = 0; var bpStatic = 0; var bpMoved = 0L; var bpPairs = 0L; var bpNew = 0L; var bpKept = 0L
+    private var pairsPending = false
+    private var lastPairs: ContactPairsExport? = null
+
+    /**
+     * Ловушка beforePairs (кусок 5и): состояние широкой фазы Kotlin до обновления — на карту, обновление на карте; в
+     * подшаге без обновления (пропуск) — ничего. Сверка — в [beforeCcd], после обновления у Kotlin.
+     */
+    fun beforePairs(state: BodyState, gpu: CudaSubstep, h: Float) {
+        pairsPending = false
+        val px = state.exportContactPairs()
+        if (!px.update) return
+        lastPairs = px
+        gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
+        gpu.broadphase.upload(px)
+        gpu.broadphase.update()
+        pairsPending = true
+        if (px.full) bpFull++
+        if (px.full && px.staticRebuild) bpStatic++
+    }
+
+    /** Широкая фаза карты против Kotlin после обновления: список пар (длина, порядок), привязки, подвижные, записи сеток. */
+    private fun samePairs(state: BodyState, gpu: CudaSubstep, name: String): Boolean {
+        if (!pairsPending) return true
+        pairsPending = false
+        if (!noErrors(gpu, "$name, широкая фаза", state, deadLinks(state))) return false
+        val k = state.contactPairsSnapshot(); val g = gpu.broadphase.result()
+        if (!g.pairA.contentEquals(k.pairA) || !g.pairB.contentEquals(k.pairB)) {
+            val first = (0 until minOf(g.pairA.size, k.pairA.size)).firstOrNull { g.pairA[it] != k.pairA[it] || g.pairB[it] != k.pairB[it] }
+            println("CUDA_SUBSTEP $name: пар на карте ${g.pairA.size}, у Kotlin ${k.pairA.size}; первое расхождение — " +
+                (first?.let { "#$it: карта (${g.pairA[it]}, ${g.pairB[it]}), Kotlin (${k.pairA[it]}, ${k.pairB[it]})" } ?: "в хвосте"))
+            pairsDiff(state, g, k)
+            lastPairs?.let { x ->
+                val (a, b) = (g.pairA.indices.map { g.pairA[it] to g.pairB[it] }.toSet() - k.pairA.indices.map { k.pairA[it] to k.pairB[it] }.toSet())
+                    .firstOrNull() ?: (0 to 0)
+                println("  до обновления: полная ${x.full}, неподвижная заново ${x.staticRebuild}, вершин ${x.verts.size}, подвижных ${x.movers.size}; " +
+                    "$a в вершинах ${a in x.verts}, в подвижных ${a in x.movers}; $b в вершинах ${b in x.verts}, в подвижных ${b in x.movers}; " +
+                    "подвижных после: карта ${g.movers.size}, Kotlin ${k.movers.size}")
+            }
+            return false
+        }
+        val n = state.n
+        if (!sameFloats("$name, широкая фаза", "привязки (x, y)", n, { i -> g.bpX[i] to g.bpY[i] }, { i -> k.bpX[i] to k.bpY[i] }) ||
+            !sameFloats("$name, широкая фаза", "путь подшага привязки", n, { i -> g.bpSweep[i] to g.bpSweep[i] }, { i -> k.bpSweep[i] to k.bpSweep[i] })) return false
+        if (!g.movers.contentEquals(k.movers)) { println("CUDA_SUBSTEP $name: подвижные вершины расходятся (карта ${g.movers.size}, Kotlin ${k.movers.size})"); return false }
+        if (!sameEntries("$name, широкая фаза", "подвижной сетки", g.gridKey, g.gridV, k.gridKey, k.gridV) ||
+            !sameEntries("$name, широкая фаза", "неподвижной сетки", g.staticKey, g.staticV, k.staticKey, k.staticV)) return false
+        bpUpdates++; bpMoved += g.moved; bpPairs += g.pairA.size; bpNew += g.newPairs + g.lowPairs; bpKept += g.kept
+        return true
+    }
+
+    /**
+     * Ловушка beforeCcd: сверка широкой фазы (если она шла на карте), затем мир и подготовка Kotlin до CCD — на карту, CCD
+     * и поиск пробоя на карте. Без ближних пар — ничего. False — расхождение широкой фазы.
+     */
+    fun beforeCcd(state: BodyState, gpu: CudaSubstep, h: Float, name: String): Boolean {
         pending = null
+        if (!samePairs(state, gpu, name)) return false
         val bx = state.exportContactPrepare()
-        if (bx.nearN == 0) return
+        if (bx.nearN == 0) return true
         gpu.upload(state.exportSubstep(h), state.momentumSnapshot().blocked)
         gpu.contactUpload(state.exportContacts(), bx)
         ccdState = gpu.contactCcd()
         gpu.contactPierce()
         pending = bx
+        return true
     }
 
     /** Список пробитых рёбер (длина и порядок) и границы отсева пробоя на карте против Kotlin после подготовки. */
@@ -920,6 +985,9 @@ private class PrepareCheck {
     }
 
     fun report(scene: String) {
+        println("CUDA_SUBSTEP широкая фаза ($scene): обновлений $bpUpdates (полных $bpFull, со сборкой неподвижной сетки " +
+            "$bpStatic), уехавших вершин $bpMoved, пар $bpPairs (новых $bpNew, уцелевших $bpKept) — побитово: список пар " +
+            "(длина, порядок), привязки, подвижные вершины, записи обеих сеток")
         println("CUDA_SUBSTEP CCD ($scene): подшагов $builds, из них с обрезкой $ccdSteps — обрезано клеток $clamped (задетых " +
             "$hitCells, костей целиком $hitBones), глубоких с начала подшага $deepMarks — побитово: положения всех частиц, " +
             "глубокие с начала подшага, число обрезок")
@@ -980,7 +1048,10 @@ private fun prepareOnly(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: In
     val build = PrepareCheck()
     var failed = false
     st.dbgContactHook = object : ContactSolveHook {
-        override fun beforeCcd(state: BodyState, step: Int) { if (!failed) build.beforeCcd(state, gpu, h) }
+        override fun beforePairs(state: BodyState, step: Int) { if (!failed) build.beforePairs(state, gpu, h) }
+        override fun beforeCcd(state: BodyState, step: Int) {
+            if (!failed && !build.beforeCcd(state, gpu, h, "$name, широкая фаза, подшаг ${build.builds + 1}")) failed = true
+        }
         override fun beforeNote(state: BodyState, step: Int) {
             if (!failed && build.afterPrepare(state, gpu, "$name, подшаг ${build.builds + 1}") == null) failed = true
         }
@@ -992,6 +1063,36 @@ private fun prepareOnly(world: StandWorld, gpu: CudaSubstep, h: Float, ticks: In
     repeat(ticks) { world.step() }
     st.dbgContactHook = null
     return if (failed) null else build
+}
+
+/**
+ * Разбор расхождения списков пар широкой фазы: пары, что есть только на одной стороне, — с тем, что решает их судьбу у
+ * Kotlin: связаны ли (ткань), подвижны ли концы, привязки и путь, радиусы, ячейки следа обоих концов.
+ */
+private fun pairsDiff(state: BodyState, g: CudaBroadphase.Result, k: ContactPairsSnapshot) {
+    val gs = g.pairA.indices.map { g.pairA[it] to g.pairB[it] }.toSet()
+    val ks = k.pairA.indices.map { k.pairA[it] to k.pairB[it] }.toSet()
+    val ct = state.contacts ?: return
+    val movers = k.movers.toSet()
+    fun cells(v: Int) = k.gridKey.indices.filter { k.gridV[it] == v }.map { k.gridKey[it] }.map { ((it ushr 32) - (1 shl 20)) to ((it and 0xFFFFFFFFL) - (1 shl 20)) } +
+        k.staticKey.indices.filter { k.staticV[it] == v }.map { "s" + ((k.staticKey[it] ushr 32) - (1 shl 20)) + "," + ((k.staticKey[it] and 0xFFFFFFFFL) - (1 shl 20)) }
+    fun show(tag: String, p: Pair<Int, Int>) {
+        val (a, b) = p
+        println("  $tag (${a}, ${b}): связаны ${ct.isBonded(a, b)}, подвижны ${a in movers}/${b in movers}, invMass ${state.invMass[a]}/${state.invMass[b]}, " +
+            "привязки (${k.bpX[a]}, ${k.bpY[a]}, ${k.bpSweep[a]}) и (${k.bpX[b]}, ${k.bpY[b]}, ${k.bpSweep[b]}), радиусы ${ct.contactRadiusOf(a)}/${ct.contactRadiusOf(b)}, " +
+            "место (${state.px[a]}, ${state.py[a]}) и (${state.px[b]}, ${state.py[b]}), ячейки ${cells(a)} и ${cells(b)}")
+    }
+    (gs - ks).take(5).forEach { show("только на карте", it) }
+    (ks - gs).take(5).forEach { show("только у Kotlin", it) }
+}
+
+/** Записи сетки широкой фазы (ячейка, вершина) на карте и у Kotlin — как множества (порядок записей ни на что не влияет). */
+private fun sameEntries(name: String, what: String, gk: LongArray, gv: IntArray, kk: LongArray, kv: IntArray): Boolean {
+    fun sorted(k: LongArray, v: IntArray) = k.indices.map { k[it] to v[it] }.sortedWith(compareBy({ it.first }, { it.second }))
+    val a = sorted(gk, gv); val b = sorted(kk, kv)
+    if (a == b) return true
+    println("CUDA_SUBSTEP $name: записи $what расходятся — на карте ${a.size}, у Kotlin ${b.size}")
+    return false
 }
 
 /**
