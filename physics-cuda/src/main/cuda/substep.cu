@@ -149,6 +149,8 @@ struct ContactWorld {
     // restitution (piece 5d): approach speeds of the build, the rounds, the impulses of the contacts, the bone sums
     float* vn; int* minPending; unsigned char* pending; float* rsP; float* rsNx; float* rsNy; unsigned char* rsFlag;
     int* rsList; float* rsX; float* rsY; float* rsT; unsigned char* boneTouched; int* rsHits;
+    // the bone entries for rs_bones (piece 18): the bone of each entry, their number, per bone - its first and last entry
+    int* rsKey; int* rsN; int* rsFirst; int* rsLast;
     // fixed contacts (piece 5j): the list of the stops (contacts with an immovable end, in contact order) and its count, the
     // stops of a soft cell this sweep (its mass is split between them); for their restitution - the stops that pushed, the
     // impulse, the normal and the ends of each (bits: 1 - pushes, 2 - end i a bone, 4 - end j a bone)
@@ -164,6 +166,9 @@ struct ContactWorld {
     // the hit bones; the island sums; the state (any impact, clamped cells, hit cells, hit bones)
     const int* verts; float* toi; int* ccdParent; unsigned char* deep; int* hitList; float* boneT; int* boneRep;
     int* boneHit; float* islM; float* islX; float* islY; int* ccdState;
+    // the parallel finish (piece 18): per bone - its first hit cell (place in the hit list); per hit cell - the root of its
+    // island; per island root - its first and last hit cell
+    int* boneFirst; int* hitRoot; int* islFirst; int* islLast;
     // pierce search (piece 5h): the contour edges of each cell ([bndStart, bndEnd) in bndOther, the inner vertex bndOpp),
     // the movable contour cells, the bounds of the search (kept between substeps), the touch groups and the cells without
     // contacts; per pair - the number and the place of its pierced edges; the edges found; the list of the pierced edges;
@@ -1766,14 +1771,15 @@ extern "C" __global__ void contact_probe(long long* out) {
 // other one from the start of the substep" (startDeep: the position pass kills such a cell) and the time of the first
 // impact along the relative path of the substep (from the start positions prevX, prevY); a pair with an impact unites its
 // cells into an island (lock-free, as momentum_note: the islands do not depend on the order) and lowers their times. When
-// there was an impact, the clamp (finishCcd) goes in one thread over the hit cells in contour order (ccd_list, ccd_finish):
-// the hit bones (each clamped whole at its first impact), every cell back to its time of impact, the momentum taken from
-// an island given back evenly per mass. Its float sums go in the order of Kotlin - the soft cells in contour order, then
-// the cells of the hit bones - and one thread keeps that order for free: impacts are rare (3 substeps of 3200 on 34
-// worms, 10.11) and touch a few cells.
+// there was an impact, the clamp (finishCcd) goes over the hit cells in contour order (ccd_list, then ccd_bones_first ...
+// ccd_islands): the hit bones (each clamped whole at its first impact), every cell back to its time of impact, the momentum
+// taken from an island given back evenly per mass. Its float sums go in the order of Kotlin - the soft cells in contour
+// order, then the cells of the hit bones - per island; one thread over all the hits kept that order for free while impacts
+// were rare (3 substeps of 3200 on 34 worms, 10.11), but a world of a million has impacts every substep (~1 ms a substep in
+// one thread, 28.11), so a warp per island keeps it now (piece 18).
 
-// A new CCD pass, one thread per contour cell and per bone: no impact, an island of its own, no mark, the bone not hit;
-// thread 0 zeroes the state.
+// A new CCD pass, one thread per contour cell and per bone: no impact, an island of its own, no mark, the bone not hit (no
+// first hit cell, its time 1 - above every time of impact); thread 0 zeroes the state.
 extern "C" __global__ void ccd_reset() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k == 0) { C.ccdState[0] = 0; C.ccdState[1] = 0; C.ccdState[2] = 0; C.ccdState[3] = 0; C.ccdState[4] = 0; }
@@ -1781,7 +1787,7 @@ extern "C" __global__ void ccd_reset() {
         const int v = C.verts[k];
         C.toi[v] = 1.0f; C.ccdParent[v] = v; C.deep[v] = 0;
     }
-    if (k < C.nb) C.boneRep[k] = -1;
+    if (k < C.nb) { C.boneRep[k] = -1; C.boneFirst[k] = 0x7fffffff; C.boneT[k] = 1.0f; }
 }
 
 // ccdPair for near pair p, the tests and the arithmetic of Kotlin in its order: the mark of a deep start, the skip of a
@@ -1846,87 +1852,163 @@ __device__ __forceinline__ int ccdRoot(int v) {
     return v;
 }
 
-// The cell back by [back] of its path of the substep, the move added to the sums of its island [r] (a cell without mass
-// moves, but adds nothing).
-__device__ __forceinline__ void ccdBack(int v, float back, int r) {
+// finishCcd with gatherCcdBones in four passes over the hit cells (piece 18; before: ccd_finish, one thread over all the
+// hits). Each cell is moved by one thread; only the float sums of an island need an order - the soft cells in contour
+// order, then the cells of the hit bones (bones in the order of their first hit cell, cells in member order) - and one warp
+// per island keeps it:
+//  ccd_bones_first - per hit bone, its first hit cell (the smallest place in the hit list) and its time (the smallest time
+//    of its hit cells: toi starts at 1 and only valid times lower it, so it is never NaN; -0 and +0 may come in another
+//    order than in one thread, but only 1 - time is used, the same for both);
+//  ccd_bones_unite - every other hit cell of a bone joins the island of the first one (momUnite: the islands and their
+//    roots - the smallest cell - do not depend on the order of the unions; one thread linked the roots its own way, but a
+//    root is only the key of the sums of an island and lives until the next CCD pass); the number of hit bones;
+//  ccd_roots - per hit cell, the root of its island; per island, its first and last hit cell;
+//  ccd_islands - a warp per island (the warp of its first hit cell): the soft cells back (contour order), then the cells of
+//    its hit bones (at their first hit cells, in contour order), the sums from zero in that order; when the island took mass
+//    (Kotlin: when anything was clamped and the island sum is above zero), its momentum back evenly per mass. The clamped
+//    cells into ccdState[1], the hit bones into ccdState[3].
+
+extern "C" __global__ void ccd_bones_first() {
+    if (C.ccdState[0] == 0 || !C.bonesOn || C.nb <= 0) return;
+    GRID_EACH(k, C.ccdState[2]) {
+        const int v = C.hitList[k];
+        const int b = W.boneOf[v];
+        if (b < 0 || b >= C.nb) continue;
+        atomicMin(&C.boneFirst[b], k);
+        atomicMin(reinterpret_cast<int*>(C.boneT) + b, __float_as_int(C.toi[v]));
+    }
+}
+
+extern "C" __global__ void ccd_bones_unite() {
+    if (C.ccdState[0] == 0 || !C.bonesOn || C.nb <= 0) return;
+    GRID_EACH(k, C.ccdState[2]) {
+        const int v = C.hitList[k];
+        const int b = W.boneOf[v];
+        if (b < 0 || b >= C.nb) continue;
+        const int first = C.boneFirst[b];
+        if (first == k) { C.boneRep[b] = v; atomicAdd(&C.ccdState[3], 1); }
+        else momUnite(C.ccdParent, v, C.hitList[first]);
+    }
+}
+
+extern "C" __global__ void ccd_roots() {
+    if (C.ccdState[0] == 0) return;
+    GRID_EACH(k, C.ccdState[2]) {
+        const int r = ccdRoot(C.hitList[k]);
+        C.hitRoot[k] = r;
+        atomicMin(&C.islFirst[r], k); atomicMax(&C.islLast[r], k);
+    }
+}
+
+// ccdBack for one lane: the cell back by [back] of its path of the substep; true and its mass and moves (m, m ex, m ey)
+// for the sums of the island when it has mass (a cell without mass moves, but adds nothing).
+__device__ __forceinline__ bool ccdBackLane(int v, float back, float& m, float& mx, float& my) {
     const float ex = __fmul_rn(__fsub_rn(W.px[v], W.prevX[v]), back);
     const float ey = __fmul_rn(__fsub_rn(W.py[v], W.prevY[v]), back);
     W.px[v] = __fsub_rn(W.px[v], ex); W.py[v] = __fsub_rn(W.py[v], ey);
     const float w = W.invMass[v];
-    if (w <= 0.0f) return;
-    const float m = __fdiv_rn(1.0f, w);
-    C.islM[r] = __fadd_rn(C.islM[r], m);
-    C.islX[r] = __fadd_rn(C.islX[r], __fmul_rn(m, ex));
-    C.islY[r] = __fadd_rn(C.islY[r], __fmul_rn(m, ey));
+    if (w <= 0.0f) return false;
+    m = __fdiv_rn(1.0f, w); mx = __fmul_rn(m, ex); my = __fmul_rn(m, ey);
+    return true;
 }
 
-// finishCcd with gatherCcdBones, one thread over the hit cells in contour order: the hit bones (in the order of their
-// first hit cell: its time the smallest of the bone, its cells in the island of that first cell), the island sums from
-// zero, the soft cells back to their times, the bones back whole to their times (all their cells, interior ones too), and,
-// when anything was clamped, the island momentum back evenly per mass. The clamped cells into ccdState[1], the hit bones
-// into ccdState[3].
-extern "C" __global__ void ccd_finish() {
-    if (blockIdx.x != 0 || threadIdx.x != 0 || C.ccdState[0] == 0) return;
+// The terms of the lanes in [mask] added to the island sums (sm, sx, sy) in lane order (every lane keeps the same sums).
+__device__ __forceinline__ void ccdFold(unsigned mask, float m, float mx, float my, float& sm, float& sx, float& sy) {
+    while (mask) {
+        const int l = __ffs(mask) - 1;
+        sm = __fadd_rn(sm, __shfl_sync(0xffffffffu, m, l));
+        sx = __fadd_rn(sx, __shfl_sync(0xffffffffu, mx, l));
+        sy = __fadd_rn(sy, __shfl_sync(0xffffffffu, my, l));
+        mask &= mask - 1;
+    }
+}
+
+// The bone whose first hit cell is at place q of the hit list when q belongs to island r (else -1).
+__device__ __forceinline__ int ccdBoneAt(int q, int from, int last, int r) {
+    if (q < from || q > last || C.hitRoot[q] != r) return -1;
+    const int b = W.boneOf[C.hitList[q]];
+    return b >= 0 && b < C.nb && C.boneFirst[b] == q ? b : -1;
+}
+
+extern "C" __global__ void ccd_islands() {
+    if (C.ccdState[0] == 0) return;
+    const int lane = threadIdx.x & 31;
+    const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, warps = (gridDim.x * blockDim.x) >> 5;
     const int hits = C.ccdState[2];
-    int clamps = 0, bonesHit = 0;
-    if (C.bonesOn && C.nb > 0) {
-        for (int k = 0; k < hits; k++) {
-            const int v = C.hitList[k];
-            const int b = W.boneOf[v];
-            if (b < 0 || b >= C.nb) continue;
-            const float tt = C.toi[v];
-            if (C.boneRep[b] < 0) { C.boneRep[b] = v; C.boneT[b] = tt; C.boneHit[bonesHit++] = b; continue; }
-            if (tt < C.boneT[b]) C.boneT[b] = tt;
-            const int r1 = ccdRoot(v), r2 = ccdRoot(C.boneRep[b]);
-            if (r1 != r2) C.ccdParent[r1] = r2;
+    const bool bonesHit = C.ccdState[3] > 0;
+    for (int k = warp; k < hits; k += warps) {
+        const int r = C.hitRoot[k];
+        if (C.islFirst[r] != k) continue;
+        const int last = C.islLast[r];
+        float sm = 0.0f, sx = 0.0f, sy = 0.0f;
+        int clamps = 0;
+        // the soft cells of the island, contour order
+        for (int base = k & ~31; base <= last; base += 32) {
+            const int q = base + lane;
+            bool soft = false, massive = false;
+            float m = 0.0f, mx = 0.0f, my = 0.0f;
+            if (q >= k && q <= last && C.hitRoot[q] == r) {
+                const int v = C.hitList[q];
+                if (!(bonesHit && W.boneOf[v] >= 0)) { soft = true; massive = ccdBackLane(v, __fsub_rn(1.0f, C.toi[v]), m, mx, my); }
+            }
+            clamps += __popc(__ballot_sync(0xffffffffu, soft));
+            ccdFold(__ballot_sync(0xffffffffu, massive), m, mx, my, sm, sx, sy);
         }
-    }
-    for (int k = 0; k < hits; k++) {
-        const int r = ccdRoot(C.hitList[k]);
-        C.islM[r] = 0.0f; C.islX[r] = 0.0f; C.islY[r] = 0.0f;
-    }
-    for (int k = 0; k < hits; k++) {
-        const int v = C.hitList[k];
-        if (bonesHit > 0 && W.boneOf[v] >= 0) continue;
-        ccdBack(v, __fsub_rn(1.0f, C.toi[v]), ccdRoot(v));
-        clamps++;
-    }
-    for (int k = 0; k < bonesHit; k++) {
-        const int b = C.boneHit[k];
-        const float cut = __fsub_rn(1.0f, C.boneT[b]);
-        const int r = ccdRoot(C.boneRep[b]);
-        for (int s = W.memberStart[b]; s < W.memberStart[b + 1]; s++) {
-            const int i = W.members[s];
-            if (W.boneOf[i] != b) continue;
-            ccdBack(i, cut, r);
-            clamps++;
+        // the cells of the hit bones of the island: each bone at its first hit cell, its cells in member order
+        if (bonesHit) for (int base = k & ~31; base <= last; base += 32) {
+            const int b = ccdBoneAt(base + lane, k, last, r);
+            unsigned firsts = __ballot_sync(0xffffffffu, b >= 0);
+            while (firsts) {
+                const int bone = __shfl_sync(0xffffffffu, b, __ffs(firsts) - 1);
+                firsts &= firsts - 1;
+                const float cut = __fsub_rn(1.0f, C.boneT[bone]);
+                const int s1 = W.memberStart[bone + 1];
+                for (int s0 = W.memberStart[bone]; s0 < s1; s0 += 32) {
+                    const int s = s0 + lane;
+                    bool own = false, massive = false;
+                    float m = 0.0f, mx = 0.0f, my = 0.0f;
+                    if (s < s1) {
+                        const int i = W.members[s];
+                        if (W.boneOf[i] == bone) { own = true; massive = ccdBackLane(i, cut, m, mx, my); }
+                    }
+                    clamps += __popc(__ballot_sync(0xffffffffu, own));
+                    ccdFold(__ballot_sync(0xffffffffu, massive), m, mx, my, sm, sx, sy);
+                }
+            }
         }
-    }
-    if (clamps > 0) {
-        for (int k = 0; k < hits; k++) {
-            const int v = C.hitList[k];
-            if (W.invMass[v] <= 0.0f) continue;
-            if (bonesHit > 0 && W.boneOf[v] >= 0) continue;
-            const int r = ccdRoot(v);
-            const float mm = C.islM[r];
-            if (mm <= 0.0f) continue;
-            W.px[v] = __fadd_rn(W.px[v], __fdiv_rn(C.islX[r], mm));
-            W.py[v] = __fadd_rn(W.py[v], __fdiv_rn(C.islY[r], mm));
+        if (lane == 0) {
+            C.islM[r] = sm; C.islX[r] = sx; C.islY[r] = sy;
+            if (clamps > 0) atomicAdd(&C.ccdState[1], clamps);
+            C.islFirst[r] = 0x7fffffff; C.islLast[r] = -1;
         }
-        for (int k = 0; k < bonesHit; k++) {
-            const int b = C.boneHit[k];
-            const int r = ccdRoot(C.boneRep[b]);
-            const float mm = C.islM[r];
-            if (mm <= 0.0f) continue;
-            const float sx = __fdiv_rn(C.islX[r], mm), sy = __fdiv_rn(C.islY[r], mm);
-            for (int s = W.memberStart[b]; s < W.memberStart[b + 1]; s++) {
-                const int i = W.members[s];
-                if (W.boneOf[i] == b && W.invMass[i] > 0.0f) { W.px[i] = __fadd_rn(W.px[i], sx); W.py[i] = __fadd_rn(W.py[i], sy); }
+        // The momentum of the island back evenly per mass - the same lanes as above for the same cells.
+        if (sm <= 0.0f) continue;
+        for (int base = k & ~31; base <= last; base += 32) {
+            const int q = base + lane;
+            if (q >= k && q <= last && C.hitRoot[q] == r) {
+                const int v = C.hitList[q];
+                if (W.invMass[v] > 0.0f && !(bonesHit && W.boneOf[v] >= 0)) {
+                    W.px[v] = __fadd_rn(W.px[v], __fdiv_rn(sx, sm));
+                    W.py[v] = __fadd_rn(W.py[v], __fdiv_rn(sy, sm));
+                }
+            }
+        }
+        if (!bonesHit) continue;
+        const float bx = __fdiv_rn(sx, sm), by = __fdiv_rn(sy, sm);
+        for (int base = k & ~31; base <= last; base += 32) {
+            const int b = ccdBoneAt(base + lane, k, last, r);
+            unsigned firsts = __ballot_sync(0xffffffffu, b >= 0);
+            while (firsts) {
+                const int bone = __shfl_sync(0xffffffffu, b, __ffs(firsts) - 1);
+                firsts &= firsts - 1;
+                const int s1 = W.memberStart[bone + 1];
+                for (int s = W.memberStart[bone] + lane; s < s1; s += 32) {
+                    const int i = W.members[s];
+                    if (W.boneOf[i] == bone && W.invMass[i] > 0.0f) { W.px[i] = __fadd_rn(W.px[i], bx); W.py[i] = __fadd_rn(W.py[i], by); }
+                }
             }
         }
     }
-    C.ccdState[1] = clamps;
-    C.ccdState[3] = bonesHit;
 }
 
 // ---------------------------------------------------------------- contacts: the pierce search (piece 5h)
@@ -2238,11 +2320,19 @@ __device__ __forceinline__ void rsContact(int c) {
     C.rsP[c] = p; C.rsNx[c] = nx; C.rsNy[c] = ny; C.rsFlag[c] = flag;
 }
 
+// A bone entry of the restitution at place [e] of the list: the contact end ([code] - 2c or 2c + 1) and its bone [b]; per
+// bone, its first and last place (rs_bones goes over that stretch only).
+__device__ __forceinline__ void rsEntry(int e, int code, int b) {
+    C.rsList[e] = code; C.rsKey[e] = b;
+    atomicMin(&C.rsFirst[b], e); atomicMax(&C.rsLast[b], e);
+}
+
 // solveRestitution in one CUDA block. The contacts go in rounds: a pending contact is solved once none of its soft ends has
 // an earlier pending contact (the smallest pending number at each soft end - atomicMin); so every soft particle meets its
 // contacts in the list order, as in the one-thread pass, and the contacts of one round share no soft particle. A bone end
-// takes nothing during the pass (its cells keep the velocity they entered with): its impulses are summed afterwards in the
-// list order (end i before end j), then every bone answers once (RigidContactBatch with velocities: shift and turn).
+// takes nothing during the pass (its cells keep the velocity they entered with): its impulses go to the list of bone
+// entries in the list order (end i before end j), which rs_bones sums per bone; then every bone answers once
+// (RigidContactBatch with velocities: shift and turn).
 extern "C" __global__ void rs_solve() {
     __shared__ int left;
     __shared__ int part[1024];
@@ -2297,36 +2387,61 @@ extern "C" __global__ void rs_solve() {
     }
     int at = t > 0 ? part[t - 1] : 0;
     for (int c = from; c < to; c++) {
-        if (C.rsFlag[c] & 2) C.rsList[at++] = 2 * c;
-        if (C.rsFlag[c] & 4) C.rsList[at++] = 2 * c + 1;
+        if (C.rsFlag[c] & 2) rsEntry(at++, 2 * c, ctBoneIdx(C.cI[c]));
+        if (C.rsFlag[c] & 4) rsEntry(at++, 2 * c + 1, ctBoneIdx(C.cJ[c]));
     }
-    __syncthreads();
-    const int entries = part[T - 1];
-    if (t == 0) {
-        for (int e = 0; e < entries; e++) {
-            const int c = C.rsList[e] >> 1;
-            const bool second = (C.rsList[e] & 1) != 0;
-            const int k = second ? C.cJ[c] : C.cI[c];
-            const int b = ctBoneIdx(k);
-            const float p = second ? -C.rsP[c] : C.rsP[c];
-            const float jx = __fmul_rn(p, C.rsNx[c]), jy = __fmul_rn(p, C.rsNy[c]);
-            const float rx = __fsub_rn(W.px[k], C.boneCx[b]), ry = __fsub_rn(W.py[k], C.boneCy[b]);
-            C.rsX[b] = __fadd_rn(C.rsX[b], jx); C.rsY[b] = __fadd_rn(C.rsY[b], jy);
-            C.rsT[b] = __fadd_rn(C.rsT[b], __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx)));
+    if (t == T - 1) *C.rsN = part[T - 1];
+}
+
+// The bone impulses of the restitution and the answer of each bone (piece 18; before - one thread over all the entries
+// after the rounds of rs_solve, then the block over all the bones: on a world of a million ~1 ms a substep, 28.11): a warp
+// per bone, over its stretch of the list [rsFirst, rsLast] in steps of 32 - the lanes of this bone (ballot) in lane order,
+// so the sums go from zero in the list order, as the one thread made them (end i before end j of a contact); then the bone
+// answers once with all its cells (lanes over the members, each cell on its own). The sums of a bone read positions only,
+// the answers write velocities of its own cells: bones do not meet.
+extern "C" __global__ void rs_bones() {
+    const int lane = threadIdx.x & 31;
+    const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, warps = (gridDim.x * blockDim.x) >> 5;
+    const int entries = *C.rsN;
+    for (int b = warp; b < C.nb; b += warps) {
+        const int first = C.rsFirst[b];
+        if (first == 0x7fffffff) continue;
+        const int last = min(C.rsLast[b], entries - 1);
+        const float cx = C.boneCx[b], cy = C.boneCy[b];
+        float x = 0.0f, y = 0.0f, torque = 0.0f;
+        for (int base = first & ~31; base <= last; base += 32) {
+            const int e = base + lane;
+            const bool mine = e >= first && e <= last && C.rsKey[e] == b;
+            unsigned mask = __ballot_sync(0xffffffffu, mine);
+            float jx = 0.0f, jy = 0.0f, tq = 0.0f;
+            if (mine) {
+                const int code = C.rsList[e];
+                const int c = code >> 1;
+                const bool second = (code & 1) != 0;
+                const int k = second ? C.cJ[c] : C.cI[c];
+                const float p = second ? -C.rsP[c] : C.rsP[c];
+                jx = __fmul_rn(p, C.rsNx[c]); jy = __fmul_rn(p, C.rsNy[c]);
+                const float rx = __fsub_rn(W.px[k], cx), ry = __fsub_rn(W.py[k], cy);
+                tq = __fsub_rn(__fmul_rn(rx, jy), __fmul_rn(ry, jx));
+            }
+            while (mask) {
+                const int l = __ffs(mask) - 1;
+                x = __fadd_rn(x, __shfl_sync(0xffffffffu, jx, l));
+                y = __fadd_rn(y, __shfl_sync(0xffffffffu, jy, l));
+                torque = __fadd_rn(torque, __shfl_sync(0xffffffffu, tq, l));
+                mask &= mask - 1;
+            }
         }
-    }
-    __syncthreads();
-    // Every bone answers once: the impulse as a rigid velocity (positions = false: the turn is the angle itself).
-    for (int b = t; b < C.nb; b += T) {
+        __syncwarp();
+        if (lane == 0) { C.rsX[b] = x; C.rsY[b] = y; C.rsT[b] = torque; C.rsFirst[b] = 0x7fffffff; C.rsLast[b] = -1; }
+        // The answer: the impulse as a rigid velocity (positions = false: the turn is the angle itself).
         const float mass = C.boneM[b];
-        const float x = C.rsX[b], y = C.rsY[b], torque = C.rsT[b];
         if (mass <= 0.0f || (x == 0.0f && y == 0.0f && torque == 0.0f)) continue;
         const float tx = __fdiv_rn(x, mass), ty = __fdiv_rn(y, mass);
         const float inertia = C.boneI[b];
         const float sn = inertia > __fmul_rn(mass, C.minBoneArm2) ? __fdiv_rn(torque, inertia) : 0.0f;
         const float cm1 = 0.0f;
-        const float cx = C.boneCx[b], cy = C.boneCy[b];
-        for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) {
+        for (int q = W.memberStart[b] + lane; q < W.memberStart[b + 1]; q += 32) {
             const int i = W.members[q];
             if (W.invMass[i] <= 0.0f) continue;
             const float rx = __fsub_rn(W.px[i], cx), ry = __fsub_rn(W.py[i], cy);

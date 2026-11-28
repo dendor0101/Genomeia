@@ -107,7 +107,24 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             cu.launch(ccdWriteKernel, blocks, PARTICLE_THREADS, 0, KernelArgs(stack, 2).ptr(dCcdFlag).ptr(dCcdStart).done())
         }
     }
-    private val ccdFinishKernel = cu.function(module, "ccd_finish")
+
+    private val ccdBonesFirstKernel = cu.function(module, "ccd_bones_first")
+    private val ccdBonesUniteKernel = cu.function(module, "ccd_bones_unite")
+    private val ccdRootsKernel = cu.function(module, "ccd_roots")
+    private val ccdIslandsKernel = cu.function(module, "ccd_islands")
+
+    /**
+     * Обрезка CCD после списка задетых (finishCcd, кусок 18): кости — первая задетая клетка и время, острова костей, корни
+     * островов, затем варп на остров (суммы острова в порядке Kotlin). Без удара ядра сразу выходят. Прежде — одна нить
+     * на все задетые (ccd_finish): на миллионе частиц удары каждый подшаг, ~1 мс на подшаг.
+     */
+    private fun ccdFinish() {
+        if (ccdVerts == 0) return
+        runEach(ccdBonesFirstKernel, ccdVerts)
+        runEach(ccdBonesUniteKernel, ccdVerts)
+        runEach(ccdRootsKernel, ccdVerts)
+        boneWarps(ccdIslandsKernel, ccdVerts)
+    }
     private val pcBoundsKernel = cu.function(module, "pc_bounds")
     private val pcCountKernel = cu.function(module, "pc_count")
     private val pcScanKernel = cu.function(module, "pc_scan")
@@ -119,6 +136,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val rsTouchedKernel = cu.function(module, "rs_touched")
     private val rsTouchedBonesKernel = cu.function(module, "rs_touched_bones")
     private val rsSolveKernel = cu.function(module, "rs_solve")
+    private val rsBonesKernel = cu.function(module, "rs_bones")
     private val fdlibmProbeKernel = cu.function(module, "fdlibm_probe")
     private val contactProbeKernel = cu.function(module, "contact_probe")
     private val tickInputKernel = cu.function(module, "tick_input")
@@ -418,6 +436,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         bz(cap)
         iz(2 * maxOf(1, cap)); fz(nb); fz(nb); fz(nb); bz(nb)
         dRsHits = iz(1)
+        // записи костей для rs_bones (кусок 18): кость записи, их число, по кости — первая и последняя запись (нет — MAX, −1)
+        iz(2 * maxOf(1, cap)); iz(1); ifill(nb, Int.MAX_VALUE); ifill(nb, -1)
         // упоры в неподвижное (кусок 5к): список упоров, их число и число толкнувших (к отскоку), упоры мягкой клетки за
         // проход; к отскоку — толкнувшие упоры, толчок, нормаль и концы каждого
         iz(cap); dFxCount = iz(2); iz(n); iz(cap)
@@ -438,6 +458,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // [4] — есть глубокие с начала подшага (их метит CCD; без CCD на карте — по списку Kotlin): без них и без касаний
         // массы костей не пересчитываются (updateBones)
         dCcdState = i(IntArray(5).also { if (x.startDeep.isNotEmpty()) it[4] = 1 })
+        // обрезка варпами (кусок 18): по кости — первая задетая клетка (её ставит ccd_reset), по задетой клетке — корень её
+        // острова, по корню острова — первая и последняя задетая клетка (нет — MAX и −1; после обрезки их снова так ставят)
+        ifill(nb, Int.MAX_VALUE); iz(maxOf(1, verts.size)); ifill(n, Int.MAX_VALUE); ifill(n, -1)
         // Признаки и места задетых для списка CCD (ccdList) — не поля ContactWorld: мимо списка указателей.
         ccdVerts = verts.size
         dCcdFlag = contactPool.zeros(4L * maxOf(1, ccdVerts))
@@ -538,7 +561,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         cu.readInts(dCcdState, state)
         if (state[0] != 0) {
             ccdList()
-            MemoryStack.stackPush().use { stack -> cu.launch(ccdFinishKernel, 1, 1, 0, KernelArgs(stack, 0).done()) }
+            ccdFinish()
             cu.readInts(dCcdState, state)
         }
         return intArrayOf(state[1], state[2], state[3])
@@ -743,6 +766,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val x = ce ?: return
         if (ctM == 0 || x.restitution <= 0.0f) return
         MemoryStack.stackPush().use { stack -> cu.launch(rsSolveKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done()) }
+        boneWarps(rsBonesKernel, ctNb)
         if (fixedCount > 0) MemoryStack.stackPush().use { stack ->
             cu.launch(fxRestitutionKernel, 1, RS_THREADS, 0, KernelArgs(stack, 0).done())
         }
@@ -794,7 +818,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         run(ccdResetKernel, maxOf(b.verts.size, nb))
         runEach(ccdPairsKernel, cap)
         ccdList()
-        one(ccdFinishKernel, 1)
+        ccdFinish()
         if (b.pierceOn) {
             if (update) run(pcBoundsMoversKernel, b.verts.size)
             runEach(pcCountKernel, cap); scanMulti(2, 0, cap); runEach(pcWriteKernel, cap); one(pcListKernel, 1)
@@ -891,6 +915,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val x = ce ?: return
         if (x.restitution <= 0.0f) return
         one(rsSolveKernel, RS_THREADS)
+        boneWarps(rsBonesKernel, ctNb)
         if (fixedPossible) one(fxRestitutionKernel, RS_THREADS)
     }
 
