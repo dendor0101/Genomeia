@@ -92,6 +92,8 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuFuncGetAttribute = fn("cuFuncGetAttribute", T_PTR, T_S32, T_PTR)
     private val cuMemAlloc = fn("cuMemAlloc_v2", T_PTR, T_U64)
     private val cuMemFree = fn("cuMemFree_v2", T_U64)
+    private val cuMemAllocHost = fn("cuMemAllocHost_v2", T_PTR, T_U64)
+    private val cuMemFreeHost = fn("cuMemFreeHost", T_PTR)
     private val cuMemcpyHtoD = fn("cuMemcpyHtoD_v2", T_U64, T_PTR, T_U64)
     private val cuMemcpyDtoH = fn("cuMemcpyDtoH_v2", T_PTR, T_U64, T_U64)
     private val cuLaunchKernel = fn("cuLaunchKernel", T_PTR, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_PTR, T_PTR, T_PTR)
@@ -110,6 +112,9 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuGraphLaunch = fn("cuGraphLaunch", T_PTR, T_PTR)
     private val cuGraphExecDestroy = fn("cuGraphExecDestroy", T_PTR)
     private val cuGraphDestroy = fn("cuGraphDestroy", T_PTR)
+    private val cuGraphGetRootNodes = fn("cuGraphGetRootNodes", T_PTR, T_PTR, T_PTR)
+    private val cuGraphNodeGetDependentNodes = fn("cuGraphNodeGetDependentNodes", T_PTR, T_PTR, T_PTR)
+    private val cuGraphExecKernelNodeSetParams = fn("cuGraphExecKernelNodeSetParams", T_PTR, T_PTR, T_PTR)
     private val cuMemsetD8 = fn("cuMemsetD8_v2", T_U64, T_U32, T_U64)
     private val cuMemsetD32 = fn("cuMemsetD32_v2", T_U64, T_U32, T_U64)
     private val cuOccupancy = fn("cuOccupancyMaxActiveBlocksPerMultiprocessor", T_PTR, T_PTR, T_S32, T_U64)
@@ -217,18 +222,32 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
 
     // --- Память ---
 
-    fun alloc(bytes: Long): Long = outLong(cuMemAlloc, maxOf(bytes, 4L))
-    fun free(ptr: Long) { if (ptr != 0L) { readsLive = false; call(cuMemFree, ptr) } }
-    fun upload(dst: Long, src: ByteBuffer, bytes: Long) { readsLive = false; call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes) }
+    fun alloc(bytes: Long): Long { live(); return outLong(cuMemAlloc, maxOf(bytes, 4L)) }
+
+    /**
+     * Закреплённая память хоста (cuMemAllocHost): копия с неё на карту идёт прямым доступом без промежуточной копии драйвера
+     * — в 3–4 раза быстрее, чем из обычной памяти. Выделение дорогое (миллисекунды): брать с запасом и держать.
+     */
+    fun allocHost(bytes: Long): java.nio.ByteBuffer {
+        live()
+        val addr = outLong(cuMemAllocHost, maxOf(bytes, 16L))
+        check(bytes < Int.MAX_VALUE) { "закреплённый буфер больше 2 ГБ" }
+        return MemoryUtil.memByteBuffer(addr, bytes.toInt())
+    }
+
+    fun freeHost(buf: java.nio.ByteBuffer) { live(); call(cuMemFreeHost, MemoryUtil.memAddress0(buf)) }
+    fun free(ptr: Long) { live(); if (ptr != 0L) { readsLive = false; call(cuMemFree, ptr) } }
+    fun upload(dst: Long, src: ByteBuffer, bytes: Long) { live(); readsLive = false; call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes) }
 
     /** [count] байт карты с [dst] — значением [value] (заливка на самой карте, без копирования с хоста). */
-    fun memsetD8(dst: Long, value: Int, count: Long) { readsLive = false; if (count > 0) call(cuMemsetD8, dst, (value and 0xFF).toLong(), count) }
+    fun memsetD8(dst: Long, value: Int, count: Long) { live(); readsLive = false; if (count > 0) call(cuMemsetD8, dst, (value and 0xFF).toLong(), count) }
 
     /** [count] 32-битных слов карты с [dst] — значением [value]. */
-    fun memsetD32(dst: Long, value: Int, count: Long) { readsLive = false; if (count > 0) call(cuMemsetD32, dst, value.toLong() and 0xFFFFFFFFL, count) }
+    fun memsetD32(dst: Long, value: Int, count: Long) { live(); readsLive = false; if (count > 0) call(cuMemsetD32, dst, value.toLong() and 0xFFFFFFFFL, count) }
 
     /** Чтение с карты: из запаса [cacheReads], пока карта не менялась, иначе копированием. */
     fun download(dst: ByteBuffer, src: Long, bytes: Long) {
+        live()
         if (readsLive) for (k in 0 until cachedN) {
             val dev = cachedDev[k]
             if (src >= dev && src + bytes <= dev + cachedBytes[k]) {
@@ -260,10 +279,81 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     var stream = 0L
 
     /**
+     * Запуски по порядку (кусок 25) — то, что запись графа берёт у запуска с собой: ядро, сетка, блок, общая память и
+     * значения аргументов (их отпечаток, KernelArgs.valuesHash); [nodes] — узлы записанного графа тем же порядком. Память
+     * карты, в том числе структуры в памяти констант, ядра читают уже при проигрывании графа — её в записи нет.
+     */
+    class LaunchTrace {
+        var n = 0; private set
+        var func = LongArray(1024); var grid = IntArray(1024); var block = IntArray(1024); var shared = IntArray(1024)
+        var args = LongArray(1024)
+        var nodes = LongArray(0)
+
+        fun add(f: Long, g: Int, b: Int, s: Int, a: Long) {
+            if (n == func.size) {
+                val c = 2 * n
+                func = func.copyOf(c); grid = grid.copyOf(c); block = block.copyOf(c); shared = shared.copyOf(c); args = args.copyOf(c)
+            }
+            func[n] = f; grid[n] = g; block[n] = b; shared[n] = s; args[n] = a; n++
+        }
+    }
+
+    /** Пока не null — каждый запуск дописывается сюда (запись графа). */
+    var trace: LaunchTrace? = null
+
+    // Сверка графа сухим прогоном ([beginCheck]): запуски не идут на карту, а сверяются по порядку с записанными; запуск с тем
+    // же ядром, но другими сеткой или аргументами правит свой узел в готовом графе (cuGraphExecKernelNodeSetParams); другое
+    // ядро или другое число запусков — граф негоден. Любой другой вызов карты в сухом прогоне — ошибка ([live]).
+    private var checkTrace: LaunchTrace? = null
+    private var checkExec = 0L
+    private var checkAt = 0
+    private var checkBroken = false
+    /** Узлов графа, поправленных последней сверкой. */
+    var checkUpdated = 0; private set
+
+    private fun live() = check(checkTrace == null) { "в сухом прогоне запусков (CudaTick) — вызов карты, а не запуск ядра" }
+
+    /** Начать сверку готового графа [exec], записанного запусками [t]. */
+    fun beginCheck(t: LaunchTrace, exec: Long) {
+        checkTrace = t; checkExec = exec; checkAt = 0; checkBroken = false; checkUpdated = 0
+    }
+
+    /** Конец сверки: true — граф годен (поправленные узлы уже в нём). */
+    fun endCheck(): Boolean {
+        val t = checkTrace ?: return false
+        checkTrace = null
+        return !checkBroken && checkAt == t.n
+    }
+
+    private fun checkLaunch(t: LaunchTrace, function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) {
+        val k = checkAt++
+        if (checkBroken) return
+        if (k >= t.n || t.func[k] != function) { checkBroken = true; return }
+        val a = KernelArgs.valuesHash(params)
+        if (t.grid[k] == gridX && t.block[k] == blockX && t.shared[k] == sharedBytes && t.args[k] == a) return
+        // CUDA_KERNEL_NODE_PARAMS: ядро (8 байт), сетка и блок (по 3 uint), общая память (uint), выравнивание, адреса
+        // аргументов, extra — 56 байт. Значения аргументов драйвер копирует сразу.
+        MemoryStack.stackPush().use { stack ->
+            val p = stack.calloc(56)
+            p.putLong(0, function)
+            p.putInt(8, gridX); p.putInt(12, 1); p.putInt(16, 1)
+            p.putInt(20, blockX); p.putInt(24, 1); p.putInt(28, 1)
+            p.putInt(32, sharedBytes)
+            p.putLong(40, params.address()); p.putLong(48, 0L)
+            call(cuGraphExecKernelNodeSetParams, checkExec, t.nodes[k], MemoryUtil.memAddress(p))
+        }
+        t.grid[k] = gridX; t.block[k] = blockX; t.shared[k] = sharedBytes; t.args[k] = a
+        checkUpdated++
+    }
+
+    /**
      * Запуск ядра на [stream]. [params] — адреса значений аргументов ядра по порядку (как kernelParams у cuLaunchKernel):
      * готовит их [KernelArgs].
      */
     fun launch(function: Long, gridX: Int, blockX: Int, sharedBytes: Int, params: PointerBuffer) {
+        trace?.add(function, gridX, blockX, sharedBytes, KernelArgs.valuesHash(params))
+        val checking = checkTrace
+        if (checking != null) { checkLaunch(checking, function, gridX, blockX, sharedBytes, params); return }
         readsLive = false
         val prof = kernelProfile
         if (prof == null) {
@@ -287,7 +377,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     /** Неблокирующий поток (CU_STREAM_NON_BLOCKING). */
     fun streamCreate(): Long = outLong(cuStreamCreate, 1L)
     fun streamDestroy(s: Long) { if (s != 0L) call(cuStreamDestroy, s) }
-    fun streamSync(s: Long) = call(cuStreamSynchronize, s)
+    fun streamSync(s: Long) { live(); call(cuStreamSynchronize, s) }
 
     /** Начать запись запусков потока [s] в граф (CU_STREAM_CAPTURE_MODE_RELAXED). */
     fun beginCapture(s: Long) = call(cuStreamBeginCapture, s, 2L)
@@ -300,15 +390,34 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     }
 
     fun graphInstantiate(graph: Long): Long = outLong(cuGraphInstantiate, graph, 0L)
-    fun graphLaunch(exec: Long, s: Long) { readsLive = false; call(cuGraphLaunch, exec, s) }
+
+    /**
+     * Узлы графа, записанного с одного потока, по порядку запусков: запись одного потока — цепочка, у каждого узла не больше
+     * одного следующего. [count] — сколько запусков было (проверка: столько узлов и есть).
+     */
+    fun graphChain(graph: Long, count: Int): LongArray = MemoryStack.stackPush().use { stack ->
+        val out = LongArray(count)
+        val one = stack.callocLong(1); val num = stack.callocLong(1)
+        num.put(0, 1L)
+        call(cuGraphGetRootNodes, graph, MemoryUtil.memAddress(one), MemoryUtil.memAddress(num))
+        var k = 0
+        while (num.get(0) == 1L && k < count) {
+            out[k++] = one.get(0)
+            num.put(0, 1L)
+            call(cuGraphNodeGetDependentNodes, out[k - 1], MemoryUtil.memAddress(one), MemoryUtil.memAddress(num))
+        }
+        check(k == count && num.get(0) == 0L) { "граф тика не цепочка из $count узлов: пройдено $k, следующих ${num.get(0)}" }
+        out
+    }
+    fun graphLaunch(exec: Long, s: Long) { live(); readsLive = false; call(cuGraphLaunch, exec, s) }
     fun graphExecDestroy(exec: Long) { if (exec != 0L) call(cuGraphExecDestroy, exec) }
     fun graphDestroy(graph: Long) { if (graph != 0L) call(cuGraphDestroy, graph) }
 
     // --- События-таймеры ---
 
     fun event(): Long = outLong(cuEventCreate, 0L)
-    fun record(event: Long) = call(cuEventRecord, event, stream)
-    fun waitEvent(event: Long) = call(cuEventSynchronize, event)
+    fun record(event: Long) { live(); call(cuEventRecord, event, stream) }
+    fun waitEvent(event: Long) { live(); call(cuEventSynchronize, event) }
     fun destroyEvent(event: Long) = call(cuEventDestroy, event)
 
     /** Время между событиями, мс (разрешение драйвера — около полумикросекунды). */
@@ -358,20 +467,25 @@ class CudaException(val function: String, val code: Int, val codeName: String) :
 
 /**
  * Аргументы ядра для cuLaunchKernel: у каждого — своё место на стеке LWJGL, а [pointers] — их адреса по порядку.
- * Жить должны до возврата launch (драйвер копирует значения при запуске).
+ * Жить должны до возврата launch (драйвер копирует значения при запуске). За последним адресом — ещё одно место:
+ * отпечаток значений аргументов (CudaDriver.launchHash, кусок 25). Драйвер CUDA его не читает — адресов он берёт столько,
+ * сколько параметров у ядра.
  */
-class KernelArgs(private val stack: MemoryStack, capacity: Int) {
-    val pointers: PointerBuffer = stack.mallocPointer(capacity)
+class KernelArgs(private val stack: MemoryStack, private val capacity: Int) {
+    val pointers: PointerBuffer = stack.mallocPointer(capacity + 1)
     private var count = 0
+    private var hash = HASH_START
 
-    fun ptr(value: Long): KernelArgs { val p = stack.mallocLong(1); p.put(0, value); return add(MemoryUtil.memAddress(p)) }
-    fun int(value: Int): KernelArgs { val p = stack.mallocInt(1); p.put(0, value); return add(MemoryUtil.memAddress(p)) }
-    fun float(value: Float): KernelArgs { val p = stack.mallocFloat(1); p.put(0, value); return add(MemoryUtil.memAddress(p)) }
+    fun ptr(value: Long): KernelArgs { val p = stack.mallocLong(1); p.put(0, value); hash = fnvMix(hash, value); return add(MemoryUtil.memAddress(p)) }
+    fun int(value: Int): KernelArgs { val p = stack.mallocInt(1); p.put(0, value); hash = fnvMix(hash, value.toLong()); return add(MemoryUtil.memAddress(p)) }
+    fun float(value: Float): KernelArgs {
+        val p = stack.mallocFloat(1); p.put(0, value); hash = fnvMix(hash, value.toRawBits().toLong()); return add(MemoryUtil.memAddress(p))
+    }
 
     /** Структура из float подряд (выравнивание 4) — например LawConst ядра связей. */
     fun floats(vararg values: Float): KernelArgs {
         val p = stack.mallocFloat(values.size)
-        for ((k, v) in values.withIndex()) p.put(k, v)
+        for ((k, v) in values.withIndex()) { p.put(k, v); hash = fnvMix(hash, v.toRawBits().toLong()) }
         return add(MemoryUtil.memAddress(p))
     }
 
@@ -380,10 +494,19 @@ class KernelArgs(private val stack: MemoryStack, capacity: Int) {
     /**
      * Буфер адресов ровно на добавленные аргументы. Драйвер берёт число параметров из самого ядра и читает столько адресов,
      * сколько их там, — недобор роняет процесс в nvcuda.dll (26.11: floats() вместо трёх float()). Поэтому число
-     * аргументов обязано совпасть с объявленной ёмкостью.
+     * аргументов обязано совпасть с объявленной ёмкостью. Отпечаток значений — сразу за ними ([valuesHash]).
      */
     fun done(): PointerBuffer {
-        check(count == pointers.capacity()) { "аргументов ядра $count, а объявлено ${pointers.capacity()}" }
+        check(count == capacity) { "аргументов ядра $count, а объявлено $capacity" }
+        pointers.put(count, hash)
         pointers.limit(count); return pointers
+    }
+
+    companion object {
+        /** Начало отпечатков FNV (запусков и значений аргументов). */
+        const val HASH_START = -0x340d631b7bdddcdbL
+
+        /** Отпечаток значений аргументов из буфера [done]: он лежит сразу за последним адресом. */
+        fun valuesHash(params: PointerBuffer): Long = MemoryUtil.memGetLong(params.address() + 8L * params.remaining())
     }
 }

@@ -52,7 +52,12 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     }
 
     /** Память карты под заливки (кусок 17, UploadPool): место под записи и пары — сотни мегабайт нулей на миллионе частиц. */
-    private val pool = UploadPool(cu)
+    private val stage = UploadStage(cu, cu.function(module, "scatter_segments"))
+    private val pool = UploadPool(cu, stage)
+
+    /** Байт заливок широкой фазы: залито копией и сверено без заливки — для отчёта о цене (кусок 26). */
+    internal val stagedBytes: Long get() = pool.copied
+    internal val skippedBytes: Long get() = pool.skipped
     private var ex: ContactPairsExport? = null
     private var n = 0; private var verts = 0; private var oldN = 0
     private var roomEntries = 0; private var roomStatic = 0; private var roomPairs = 0
@@ -92,14 +97,18 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         fun f(a: FloatArray) = keep(pool.floats(a))
         fun i(a: IntArray) = keep(pool.ints(a))
         fun b(a: ByteArray) = keep(pool.bytes(a))
+        // Только читают ядра (const в PairWorld) — сверкой с прошлой заливкой (кусок 26).
+        fun cf(a: FloatArray) = keep(pool.constFloats(a))
+        fun ci(a: IntArray) = keep(pool.constInts(a))
+        fun cb(a: ByteArray) = keep(pool.constBytes(a))
         fun l(a: LongArray, room: Int) = keep(pool.longs(a, a.size, room))
         fun iz(count: Int) = keep(pool.zeros(4L * count))
         fun bz(count: Int) = keep(pool.zeros(count.toLong()))
         fun lz(count: Int) = keep(pool.zeros(8L * count))
         fun iRoom(a: IntArray, room: Int) = keep(pool.intsRoom(a, room))
         // Порядок — как поля PairWorld в pairs.cuh.
-        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); bz(n); f(x.contactRadius)
-        i(x.verts); dVflag = iz(v1); dVstart = iz(v1)
+        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); bz(n); cf(x.contactRadius)
+        ci(x.verts); dVflag = iz(v1); dVstart = iz(v1)
         dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = iz(v1)
         dMoverKey2 = lz(v1); dMoverAux2 = iz(v1); iz(v1)
         b(ByteArray(n).also { for (v in x.movers) it[v] = 1 })
@@ -115,17 +124,17 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         dQNew = iz(v1); dQLow = iz(v1); dQNewStart = iz(v1); dQLowStart = iz(v1)
         lz(roomPairs); dLowKey = lz(roomPairs); dLowKey2 = lz(roomPairs)
         dZero = iz(roomPairs); dZero2 = iz(roomPairs); dPairA = iz(roomPairs); dPairB = iz(roomPairs)
-        i(x.adjStart); i(x.adjEnd); i(x.adj); i(x.cellGroup ?: IntArray(0)); i(x.restStart); i(x.restOther); b(x.restTouch)
+        ci(x.adjStart); ci(x.adjEnd); ci(x.adj); ci(x.cellGroup ?: IntArray(0)); ci(x.restStart); ci(x.restOther); cb(x.restTouch)
         val count = IntArray(COUNTS)
         count[MOVERS] = x.movers.size; count[GRID] = x.gridKey.size; count[STATIC] = x.staticKey.size; count[OLD] = oldN
+        count[FULL] = x.full.i()
         dCount = i(count)
         // Сканы — по месту самого длинного сканируемого массива (вершины, записи сетки, старые пары), плитками по 4096.
         scanTiles = maxOf(1, (maxOf(v1, roomEntries, oldCap) + GSCAN_TILE - 1) / GSCAN_TILE)
         dScanPart = pool.take(4L * scanTiles) // не поле PairWorld: мимо списка указателей мира
-        val ints = intArrayOf(n, verts, x.full.i(), x.staticRebuild.i(), (x.cellGroup != null).i(), x.restTouchOn.i(),
-            roomEntries, roomStatic, roomPairs)
+        val ints = intArrayOf(n, verts, (x.cellGroup != null).i(), x.restTouchOn.i(), roomEntries, roomStatic, roomPairs)
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
-        worldPointers = p; worldInts = ints; worldFloats = floats
+        pool.flush()
         writeWorld(p, ints, floats)
         // Записи сеток у Kotlin — в порядке его хеш-таблиц; поиск на карте — двоичный, по упорядоченным.
         sort(dGKey, dGV, dGKey2, dGV2, GRID, roomEntries)
@@ -266,20 +275,17 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     // --- цепочка тика (кусок 7): широкая фаза живёт на карте между подшагами ---
 
     private var oldCap = 0
-    private var worldPointers: List<Long> = emptyList()
-    private var worldInts = IntArray(0)
-    private var worldFloats = FloatArray(0)
+    private val setFullKernel = fn("bp_set_full")
 
     /**
      * Обновление над тем, что уже на карте (залито [upload] с resident = true): [full] и [staticRebuild] — как решил бы
      * Kotlin (bpValid, staticValid); затем новый список пар становится старым (bp_roll). Хост ничего не читает: нехватку
-     * места видно по [overflow] после тика.
+     * места видно по [overflow] после тика. Признак полной перестройки ставит запуск (bp_set_full), а не запись хоста
+     * посреди тика: так первый тик после заливки тоже идёт графом (кусок 25); [staticRebuild] решает только хост — какие
+     * ядра запускать.
      */
     fun updateResident(full: Boolean, staticRebuild: Boolean) {
-        if (worldInts[2] != full.i() || worldInts[3] != staticRebuild.i()) {
-            worldInts[2] = full.i(); worldInts[3] = staticRebuild.i()
-            writeWorld(worldPointers, worldInts, worldFloats)
-        }
+        MemoryStack.stackPush().use { stack -> cu.launch(setFullKernel, 1, 1, 0, KernelArgs(stack, 1).int(full.i()).done()) }
         pass(full, staticRebuild, oldCap)
         runEach(rollKernel, roomPairs)
     }
@@ -375,7 +381,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             "партнёров у клетки до ${c[CAND_MAX]} из $CANDIDATES, уехавших ${c[MOVED]}, повторов с большим местом $regrows"
     }
 
-    override fun close() { pool.free() }
+    override fun close() { pool.free(); stage.free() }
 
     private companion object {
         const val THREADS = 256
@@ -390,6 +396,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         const val MOVERS = 0; const val MOVED = 1; const val GRID = 2; const val GRID_KEPT = 3; const val NEW_ENT = 4
         const val STATIC = 5; const val KEPT = 6; const val NEW = 7; const val LOW = 8; const val PAIRS = 9; const val OLD = 10
         const val CAND_MAX = 12; const val OVER = 13; const val NEED_ENT = 14; const val NEED_STATIC = 15; const val NEED_PAIRS = 16
+        /** Признак полной перестройки следующего обновления — BP_FULL в pairs.cuh (ставит bp_set_full). */
+        const val FULL = 20
         const val COUNTS = 24
         /** Партнёров у одной уехавшей клетки — BP_CAND в pairs.cuh. */
         const val CANDIDATES = 256

@@ -40,38 +40,51 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     private var firstStatic = false
     private var alwaysFull = false
 
-    /** Залить мир [st] (между тиками: после тика Kotlin или в начале). */
+    /**
+     * Залить мир [st] (между тиками: после тика Kotlin или в начале). Записанные графы тика остаются, но до первого запуска
+     * после заливки каждый сверяется сухим прогоном (кусок 25, [tickGraph]).
+     */
     fun start(st: BodyState) {
-        dropGraph()
         ticksSinceStart = 0
-        var t = System.nanoTime() // время — только для отчёта (exportNs), на логику не влияет
+        // Время — только для отчёта (exportNs, uploadNs), на логику не влияет.
+        var t = System.nanoTime()
         val ex = st.exportSubstep(h); val blocked = st.momentumSnapshot().blocked
-        exportNs += System.nanoTime() - t
+        var t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
         gpu.upload(ex, blocked)
+        t = System.nanoTime(); uploadNs[0] += t - t2
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
-            t = System.nanoTime()
             val px = st.exportContactPairs()
-            exportNs += System.nanoTime() - t
+            t2 = System.nanoTime(); exportNs += t2 - t; exportParts[1] += t2 - t
             gpu.limitFixedTo(px.verts)
             gpu.broadphase.upload(px, resident = true)
-            t = System.nanoTime()
+            t = System.nanoTime(); uploadNs[1] += t - t2
             val cx = st.exportContacts(chain = true); val prepare = st.exportContactPrepare(chain = true)
-            exportNs += System.nanoTime() - t
+            t2 = System.nanoTime(); exportNs += t2 - t; exportParts[2] += t2 - t
             gpu.contactUpload(cx, prepare, gpu.broadphase)
             gpu.chainStart()
             firstUpdate = true; firstFull = px.full; firstStatic = px.staticRebuild; alwaysFull = px.alwaysFull
+            t = System.nanoTime(); uploadNs[2] += t - t2
         }
-        t = System.nanoTime()
         val plastic = st.exportPlastic()
-        exportNs += System.nanoTime() - t
-        gpu.plasticUpload(plastic)
-        t = System.nanoTime()
         val sleepWake = st.exportSleepWake()
-        exportNs += System.nanoTime() - t
+        t2 = System.nanoTime(); exportNs += t2 - t; exportParts[3] += t2 - t
+        gpu.plasticUpload(plastic)
         gpu.sleepUpload(sleepWake)
+        uploadNs[3] += System.nanoTime() - t2
+        for (g in graphs.values) g.checked = false
     }
+
+    /**
+     * Цена заливок по частям (нс за все заливки, только для отчёта): выгрузка у Kotlin и копия на карту — мир (частицы и
+     * стадии), широкая фаза, касания, пластичность и сон.
+     */
+    val exportParts = LongArray(4)
+    val uploadNs = LongArray(4)
+
+    /** Сколько раз граф тика после заливки прошёл сверку сухим прогоном и пошёл в дело без записи (для отчёта о цене). */
+    var graphsKept = 0L; private set
 
     /** Время выгрузок мира у Kotlin во всех заливках (нс, для отчёта о цене заливки: остальное — копирование на карту). */
     var exportNs = 0L; private set
@@ -112,49 +125,98 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     // --- тик графом CUDA ---
 
-    /** Тиков с последней заливки ([start]): 0 — следующий тик идёт запусками по одному. */
+    /** Тиков с последней заливки ([start]): 0 — следующий тик первый после неё (свой граф: первая перестройка пар). */
     var ticksSinceStart = 0; private set
     /** Сколько раз граф тика записывался заново (для отчёта о цене). */
     var captures = 0L; private set
+    /** Сверок графа после заливки, в которых пришлось поправить узлы, и сколько узлов поправлено всего (для отчёта о цене). */
+    var graphsUpdated = 0L; private set
+    var nodesUpdated = 0L; private set
+    /** Сверок, после которых граф негоден (другие ядра или другое их число) и записывается заново (для отчёта о цене). */
+    var graphsStale = 0L; private set
     private var gStream = 0L
-    private var gGraph = 0L
-    private var gExec = 0L
-    private var gKey = ""
+
+    /** Граф тика одного вида: записанный граф, готовый к запуску, его запуски по порядку; сверен ли с последней заливки. */
+    private class TickGraph(val graph: Long, val exec: Long, val trace: CudaDriver.LaunchTrace) { var checked = true }
+
+    /** Графы тика по виду: ключ — первый ли тик после заливки (и как в нём перестраивается широкая фаза), липучки, быстрый проход. */
+    private val graphs = HashMap<String, TickGraph>()
 
     /**
      * Тот же тик, что [tick], но его запуски записаны графом CUDA один раз и дальше проигрываются целиком: у каждого
      * запуска на Windows своя цена, а их ~150 на подшаг (замер 28.11: 100 тыс. частиц — 50 мс на тик запусками по одному).
-     * Первый тик после заливки идёт запусками по одному (в нём первая перестройка пар может быть полной, флаги широкой фазы
-     * переписываются с хоста); граф записывается заново, если сменились число липучек или быстрый проход. Входы тика
-     * заливаются до графа, после графа — ожидание его конца (раз в тик: следующие входы перепишут то, что он читает).
+     * Графов — по виду тика: первый тик после заливки (его первая перестройка пар — как решил Kotlin: полная или нет, с
+     * неподвижной сеткой или без; признак полной ставит запуск в графе) и обычный; число липучек и быстрый проход — тоже в
+     * ключе. Входы тика заливаются до графа, после графа — ожидание его конца (раз в тик: следующие входы перепишут то, что
+     * он читает).
+     *
+     * Граф переживает заливку мира (кусок 25). Запись берёт у запуска только ядро, сетку, блок и значения аргументов, а память
+     * карты (массивы мира, структуры в памяти констант) ядра читают уже при проигрывании. Поэтому после заливки граф годен,
+     * если тик запустил бы те же ядра в том же порядке, — это и проверяет сверка ([checkGraph]): тик сухим прогоном, без
+     * карты, запуск за запуском против записанных. Сетки и аргументы, сменившиеся с заливкой (вершин контура, пар среды,
+     * связей, блоков стало больше или меньше), правятся прямо в готовом графе по узлу; другие ядра или другое их число —
+     * граф записывается заново. Запись с instantiate стоила ~23 мс на тик мира игры, сверка — запуски с хоста без карты
+     * (замер 28.11, CUDA_PORT.md).
      */
     fun tickGraph(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
-        // Ждать — только поток по умолчанию (там первый тик и вход тика), а не весь контекст: у других миров карты (этап 4,
-        // CudaWorlds) в том же контексте идут свои графы, и ожидание контекста ставило бы миры в очередь.
-        if (ticksSinceStart == 0) { tick(input, joints, fastAllowed); gpu.driver.streamSync(0L); return }
         val cu = gpu.driver
         gpu.tickInput(input); gpu.joints(joints)
-        cu.streamSync(0L) // заливка и ядро входа тика (поток по умолчанию) — до графа на своём потоке
-        val key = "${joints.a.size}|$fastAllowed"
-        if (gExec == 0L || key != gKey) {
-            dropGraph()
+        // Ждать — только поток по умолчанию (там вход тика), а не весь контекст: у других миров карты (этап 4, CudaWorlds) в
+        // том же контексте идут свои графы, и ожидание контекста ставило бы миры в очередь.
+        cu.streamSync(0L)
+        val first = ticksSinceStart == 0 && contacts
+        val key = (if (first) "F|$firstFull|$firstStatic|" else "R|") + "${joints.a.size}|$fastAllowed"
+        var g = graphs[key]
+        if (g != null && !g.checked) {
+            if (checkGraph(g, fastAllowed)) {
+                g.checked = true
+                val fixed = cu.checkUpdated
+                if (fixed == 0) graphsKept++ else { graphsUpdated++; nodesUpdated += fixed }
+            } else { cu.graphExecDestroy(g.exec); cu.graphDestroy(g.graph); graphs.remove(key); g = null; graphsStale++ }
+        }
+        if (g == null) {
             if (gStream == 0L) gStream = cu.streamCreate()
             gpu.lerpsFixed = true
             cu.stream = gStream
+            val trace = CudaDriver.LaunchTrace()
+            cu.trace = trace
             cu.beginCapture(gStream)
-            try { body(fastAllowed) } finally { gGraph = cu.endCapture(gStream); cu.stream = 0L; gpu.lerpsFixed = false }
-            gExec = cu.graphInstantiate(gGraph); gKey = key
+            var graph = 0L
+            try { body(fastAllowed) } finally {
+                graph = cu.endCapture(gStream); cu.stream = 0L; gpu.lerpsFixed = false; cu.trace = null
+            }
+            trace.nodes = cu.graphChain(graph, trace.n)
+            g = TickGraph(graph, cu.graphInstantiate(graph), trace)
+            graphs[key] = g
             captures++
-        }
-        cu.graphLaunch(gExec, gStream)
+        } else if (first) firstUpdate = false // без записи хост не прошёл первую перестройку пар — отметить, что она была
+        cu.graphLaunch(g.exec, gStream)
         cu.streamSync(gStream)
         ticksSinceStart++
+    }
+
+    /**
+     * Сверка графа [g] сухим прогоном (CudaDriver.beginCheck): [body] — те же решения хоста и те же запуски, что при записи,
+     * но на карту ничего не идёт, а узлы со сменившимися сеткой или аргументами правятся в готовом графе. То, что body
+     * меняет на хосте как тик (направления обхода блоков и касаний, первая перестройка пар), возвращается как было: дальше
+     * тик либо проиграет сверенный граф, либо запишет новый с того же состояния. false — граф негоден.
+     */
+    private fun checkGraph(g: TickGraph, fastAllowed: Boolean): Boolean {
+        val cu = gpu.driver
+        val keepBackwards = backwards; val keepFirst = firstUpdate; val keepChain = gpu.chainDirection
+        gpu.lerpsFixed = true
+        cu.beginCheck(g.trace, g.exec)
+        var ok = false
+        try { body(fastAllowed) } finally { ok = cu.endCheck(); gpu.lerpsFixed = false }
+        backwards = keepBackwards; firstUpdate = keepFirst; gpu.chainDirection = keepChain
+        return ok
     }
 
     /** Время [ticks] тиков графом по событиям карты на потоке графа (вместе с заливкой входов), мс на тик. */
     fun timedGraph(ticks: Int, input: TickInputExport, joints: JointsExport, fastAllowed: Boolean): Double {
         val cu = gpu.driver
         tickGraph(input, joints, fastAllowed) // граф записан
+        tickGraph(input, joints, fastAllowed) // и обычный (после первого тика после заливки)
         val s = gStream
         val a = cu.event(); val b = cu.event()
         try {
@@ -166,14 +228,14 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         } finally { cu.destroyEvent(a); cu.destroyEvent(b) }
     }
 
-    private fun dropGraph() {
+    private fun dropGraphs() {
         val cu = gpu.driver
-        cu.graphExecDestroy(gExec); cu.graphDestroy(gGraph)
-        gExec = 0L; gGraph = 0L; gKey = ""
+        for (g in graphs.values) { cu.graphExecDestroy(g.exec); cu.graphDestroy(g.graph) }
+        graphs.clear()
     }
 
-    /** Освободить поток и граф. */
-    fun close() { dropGraph(); gpu.driver.streamDestroy(gStream); gStream = 0L }
+    /** Освободить поток и графы. */
+    fun close() { dropGraphs(); gpu.driver.streamDestroy(gStream); gStream = 0L }
 
     // Части тика по порядку solveTick — отдельно, чтобы сверка могла звать их в точках ловушки Kotlin внутри подшага.
 

@@ -39,6 +39,7 @@
 #define BP_NEED_ENT 14
 #define BP_NEED_STATIC 15
 #define BP_NEED_PAIRS 16
+#define BP_FULL 20       // this update is a full rebuild: set by bp_set_full, a launch the tick graph holds (piece 25)
 #define BP_COUNTS 24
 #define ERR_BP_ROOM 128  // the partners of one moved cell over BP_CAND: the list is not made
 #define ERR_BP_DUAL 256  // a cell is in both grids (a mover and in the static grid): the search below assumes they never meet
@@ -68,7 +69,7 @@ struct PairWorld {
     // counts on the card (BP_*)
     int* count;
     // ---- ints
-    int n; int vertCount; int full; int staticRebuild; int groupOn; int restTouchOn; int roomEntries; int roomStatic;
+    int n; int vertCount; int groupOn; int restTouchOn; int roomEntries; int roomStatic;
     int roomPairs;
     // ---- floats
     float cellSize; float bpMargin;
@@ -181,13 +182,18 @@ extern "C" __global__ void bp_room(int phase) {
 
 // ---------------------------------------------------------------- movers and moved cells
 
+// The full-rebuild flag of the next update, in the counts on the card (piece 25): the host used to write it into PairWorld
+// between the launches of a tick, and a write of the host is not part of the tick graph - so the first tick after an upload
+// (its first update may be full) went launch by launch. A launch is in the graph.
+extern "C" __global__ void bp_set_full(int full) { if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_FULL] = full; }
+
 // A full rebuild: the moved flags of all contour cells cleared, the movable ones flagged (movers, sorted next).
 extern "C" __global__ void bp_begin() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= P.vertCount) return;
     const int v = P.verts[k];
     P.movedFlag[v] = 0;
-    if (P.full) { P.vflag[k] = W.invMass[v] > 0.0f ? 1 : 0; P.isMover[v] = (unsigned char)P.vflag[k]; }
+    if (P.count[BP_FULL]) { P.vflag[k] = W.invMass[v] > 0.0f ? 1 : 0; P.isMover[v] = (unsigned char)P.vflag[k]; }
 }
 
 extern "C" __global__ void bp_movers_write() {
@@ -447,7 +453,7 @@ extern "C" __global__ void bp_query(int write) {
 // The old pairs that stay: neither cell moved (the order - canonical - kept). A full rebuild keeps none: a pair of cells
 // that left the contour (not movers any more, so never moved) would stay otherwise.
 extern "C" __global__ void bp_pair_flags() {
-    GRID_EACH(p, P.count[BP_OLD]) P.pFlag[p] = (P.full || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
+    GRID_EACH(p, P.count[BP_OLD]) P.pFlag[p] = (P.count[BP_FULL] || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
 }
 
 extern "C" __global__ void bp_pair_keep() {

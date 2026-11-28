@@ -121,6 +121,40 @@ extern "C" __global__ void copy_segments(const unsigned long long* src, const un
     }
 }
 
+// An upload in one copy (piece 26, UploadStage): segment k - bytes[k] bytes to dst[k]: from src + off[k], or, when the top bit
+// of off[k] is set, the 32-bit pattern in its low half (zeros and fillers: on a byte-aligned place the pattern bytes go
+// in order - the patterns used are 0 and all-ones, the same in every byte, or 4-byte aligned places). A block per segment
+// (segments grid-stride); long arrays come as many segments. Bytes are copied as they are.
+#define SEG_FILL 0x8000000000000000ULL
+
+extern "C" __global__ void scatter_segments(const unsigned long long* dst, const unsigned long long* off,
+                                            const unsigned long long* bytes, unsigned long long src, int count) {
+    for (int k = blockIdx.x; k < count; k += gridDim.x) {
+        const unsigned long long d = dst[k], o = off[k], n = bytes[k];
+        if (o & SEG_FILL) {
+            const unsigned int v = (unsigned int)(o & 0xFFFFFFFFULL);
+            if (((d | n) & 3ULL) == 0ULL) {
+                unsigned int* d4 = (unsigned int*)d;
+                for (unsigned long long i = threadIdx.x; i < (n >> 2); i += blockDim.x) d4[i] = v;
+            } else {
+                unsigned char* d1 = (unsigned char*)d;
+                for (unsigned long long i = threadIdx.x; i < n; i += blockDim.x) d1[i] = (unsigned char)(v >> (8 * (i & 3ULL)));
+            }
+            continue;
+        }
+        const unsigned long long s = src + o;
+        if (((s | d | n) & 3ULL) == 0ULL) {
+            const unsigned int* s4 = (const unsigned int*)s;
+            unsigned int* d4 = (unsigned int*)d;
+            for (unsigned long long i = threadIdx.x; i < (n >> 2); i += blockDim.x) d4[i] = s4[i];
+        } else {
+            const unsigned char* s1 = (const unsigned char*)s;
+            unsigned char* d1 = (unsigned char*)d;
+            for (unsigned long long i = threadIdx.x; i < n; i += blockDim.x) d1[i] = s1[i];
+        }
+    }
+}
+
 // ---------------------------------------------------------------- a contact wakes a sleeper (BodySleep.noteSleepContacts)
 //
 // After the contact list of a substep is built: a contact of an awake particle that went farther than the wake threshold

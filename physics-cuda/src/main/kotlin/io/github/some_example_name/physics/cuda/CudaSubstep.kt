@@ -171,11 +171,20 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Сколько блоков ядра блоков по [threads] нитей помещается на SM разом: на большом мире обход блоков упирается в это. */
     fun blockKernelsPerSm(threads: Int): Int = cu.blocksPerSm(blockKernel, threads)
 
-    /** Память карты под заливки (кусок 17): мир, касания, пластичность, сон — свой пул у каждой (порядок массивов свой). */
-    private val worldPool = UploadPool(cu)
-    private val contactPool = UploadPool(cu)
-    private val plasticPool = UploadPool(cu)
-    private val sleepPool = UploadPool(cu)
+    /**
+     * Память карты под заливки (кусок 17): мир, касания, пластичность, сон — свой пул у каждой (порядок массивов свой); на
+     * карту всё идёт одним копированием на заливку (кусок 26, UploadStage).
+     */
+    private val uploadStage = UploadStage(cu, cu.function(module, "scatter_segments"))
+    private val worldPool = UploadPool(cu, uploadStage)
+    private val contactPool = UploadPool(cu, uploadStage)
+    private val plasticPool = UploadPool(cu, uploadStage)
+    private val sleepPool = UploadPool(cu, uploadStage)
+
+    /** Байт заливок: залито копией и сверено без заливки (были те же) — для отчёта о цене (кусок 26). */
+    val uploadBytes: LongArray get() = longArrayOf(
+        worldPool.copied + contactPool.copied + plasticPool.copied + sleepPool.copied + broadphase.stagedBytes,
+        worldPool.skipped + contactPool.skipped + plasticPool.skipped + sleepPool.skipped + broadphase.skippedBytes)
 
     lateinit var e: SubstepExport
         private set
@@ -211,13 +220,19 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         threads = System.getProperty("cuda.threads")?.toIntOrNull() ?: if (widest > 64) 128 else 32
         // Пределы длины кусками по числу нитей: их общая память в ядре — на MAX_THREADS (block.cuh), не меньше варпа.
         require(threads in 32..256 && threads % 32 == 0) { "нитей на блок $threads: нужно кратное 32 от 32 до 256" }
-        // Массивы — в пул заливки (UploadPool: память карты переиспользуется, нули — заливкой на карте).
+        // Массивы — в пул заливки (UploadPool: память карты переиспользуется, нули — заливкой на карте, всё — одной копией).
+        // Массив, который ядра только читают (const в DeviceWorld) и хост между заливками не пишет, — сверкой с прошлой
+        // заливкой (cf, ci, cb, cd; кусок 26): на карту только сменившиеся куски.
         worldPool.begin()
         val p = ArrayList<Long>()
         fun f(a: FloatArray) = worldPool.floats(a).also { p.add(it) }
         fun i(a: IntArray) = worldPool.ints(a).also { p.add(it) }
         fun b(a: ByteArray) = worldPool.bytes(a).also { p.add(it) }
         fun d(a: DoubleArray) = worldPool.doubles(a).also { p.add(it) }
+        fun cf(a: FloatArray) = worldPool.constFloats(a).also { p.add(it) }
+        fun ci(a: IntArray) = worldPool.constInts(a).also { p.add(it) }
+        fun cb(a: ByteArray) = worldPool.constBytes(a).also { p.add(it) }
+        fun cd(a: DoubleArray) = worldPool.constDoubles(a).also { p.add(it) }
         fun fz(count: Int) = worldPool.zeros(4L * count).also { p.add(it) }
         fun iz(count: Int) = worldPool.zeros(4L * count).also { p.add(it) }
         fun bz(count: Int) = worldPool.zeros(count.toLong()).also { p.add(it) }
@@ -226,69 +241,71 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // Порядок — как поля DeviceWorld в substep.cu.
         // частицы
         dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); dVx = f(e.vx); dVy = f(e.vy)
-        f(e.invMass); f(e.radius); dInContact = b(e.inContact); i(e.boneOf); f(e.contactRadius)
+        cf(e.invMass); cf(e.radius); dInContact = b(e.inContact); ci(e.boneOf); cf(e.contactRadius)
         dBlocked = b(ByteArray(e.n) { if (blocked != null && blocked[it]) 1 else 0 })
         dBoneHit = bz(e.memberStart.size - 1); bz(e.n)
         // наборы
-        i(e.firstParticle); b(e.active)
+        ci(e.firstParticle); cb(e.active)
         // связи
-        i(e.conA); i(e.conB); dConRest = f(e.conRest); i(e.conMuscle); b(e.conDead)
-        b(e.conBoundary); dConCellScale = f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
-        dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget); b(e.conTendon)
-        i(e.links.bucketGroup); i(e.links.groupStart); i(e.links.items)
+        ci(e.conA); ci(e.conB); dConRest = f(e.conRest); ci(e.conMuscle); cb(e.conDead)
+        cb(e.conBoundary); dConCellScale = f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
+        dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget); cb(e.conTendon)
+        ci(e.links.bucketGroup); ci(e.links.groupStart); ci(e.links.items)
         // площади
-        i(e.triA); i(e.triB); i(e.triC); dTriRest2 = f(e.triRest2); i(e.triMuscle)
-        dTriCellScale = f(e.triCellScale); f(e.triSoftness); b(e.triAliveById); i(e.triId)
+        ci(e.triA); ci(e.triB); ci(e.triC); dTriRest2 = f(e.triRest2); ci(e.triMuscle)
+        dTriCellScale = f(e.triCellScale); f(e.triSoftness); cb(e.triAliveById); ci(e.triId)
         b(e.triFiberById)
-        i(e.areas.bucketGroup); i(e.areas.groupStart); i(e.areas.items)
+        ci(e.areas.bucketGroup); ci(e.areas.groupStart); ci(e.areas.items)
         // изгибы
-        i(e.bendA); i(e.bendB); f(e.bendRest)
-        i(e.bends.bucketGroup); i(e.bends.groupStart); i(e.bends.items)
-        // створки
-        i(e.flapA); i(e.flapB); i(e.flapV); f(e.flapRest); dContactRamp = f(e.contactRamp)
-        f(e.bodyX); f(e.bodyY)
-        i(e.flaps.bucketGroup); i(e.flaps.groupStart); i(e.flaps.items)
+        ci(e.bendA); ci(e.bendB); cf(e.bendRest)
+        ci(e.bends.bucketGroup); ci(e.bends.groupStart); ci(e.bends.items)
+        // створки; мягкий старт касаний хост пишет каждый тик (writeGrowth) — целиком
+        ci(e.flapA); ci(e.flapB); ci(e.flapV); cf(e.flapRest); dContactRamp = f(e.contactRamp)
+        cf(e.bodyX); cf(e.bodyY)
+        ci(e.flaps.bucketGroup); ci(e.flaps.groupStart); ci(e.flaps.items)
         // кости
-        i(e.boneStart); i(e.boneList); i(e.memberStart); i(e.members)
-        f(e.boneQx); f(e.boneQy); f(e.matchWeight); fz(e.members.size); fz(e.members.size)
+        ci(e.boneStart); ci(e.boneList); ci(e.memberStart); ci(e.members)
+        cf(e.boneQx); cf(e.boneQy); cf(e.matchWeight); fz(e.members.size); fz(e.members.size)
         // пределы длины
-        i(e.limStart); i(e.limItems); dNearItems = iz(e.limItems.size); dNearCount = iz(e.bucketCount)
+        ci(e.limStart); ci(e.limItems); dNearItems = iz(e.limItems.size); dNearCount = iz(e.bucketCount)
         // результаты
         dErr = iz(1); dEventAt = ifill(e.bucketCount, -1); dCapHits = iz(1)
         dErrAt = worldPool.zeros(4L * SUBSTEPS) // не поле DeviceWorld: флаги после каждого подшага (err_at)
         // скорости и среда
         val v = e.vel
-        b(v.awake); f(v.dragScale)
-        f(v.cellGrip); f(v.cellHomeCompliance); f(v.cellHomeX); f(v.cellHomeY)
+        cb(v.awake); cf(v.dragScale)
+        cf(v.cellGrip); cf(v.cellHomeCompliance); cf(v.cellHomeX); cf(v.cellHomeY)
         dBeforeX = f(v.beforeX); dBeforeY = f(v.beforeY); dTargetX = d(v.targetX); dTargetY = d(v.targetY); dTargetL = d(v.targetL)
         dSpeedCaps = iz(1); dPeak = iz(1)
-        i(v.viscosity.bucketGroup); i(v.viscosity.groupStart); i(v.viscosity.items)
-        // сопротивление среды раз в тик; суммы импульса организмов (comAcc) — рабочие: до первого прохода на карте нули
+        ci(v.viscosity.bucketGroup); ci(v.viscosity.groupStart); ci(v.viscosity.items)
+        // сопротивление среды раз в тик; суммы импульса организмов (comAcc) — рабочие: до первого прохода на карте нули;
+        // «серия покоя не началась» хост пишет каждый тик (writeCalmZero) — целиком
         val g = e.drag
         val orgs = g.organismCount; val pairs = g.pairOrg.size
-        i(g.organismOf); dJitterX = f(g.tickJitterX); dJitterY = f(g.tickJitterY); dAnchorX = f(g.sleepAnchorX); dAnchorY = f(g.sleepAnchorY)
-        f(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
+        ci(g.organismOf); dJitterX = f(g.tickJitterX); dJitterY = f(g.tickJitterY); dAnchorX = f(g.sleepAnchorX); dAnchorY = f(g.sleepAnchorY)
+        cf(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
         dComAccX = fz(orgs); dComAccY = fz(orgs); dCalmZero = b(g.calmZero)
         dOrgDrift2 = fz(orgs)
-        i(g.pairOrg); i(g.pairFrom); i(g.pairTo); i(g.orgPairStart)
+        ci(g.pairOrg); ci(g.pairFrom); ci(g.pairTo); ci(g.orgPairStart)
         dz(pairs); dz(pairs); bz(pairs); fz(pairs)
-        i(g.edges.bucketGroup); i(g.edges.groupStart); i(g.edges.items); i(g.boundA); i(g.boundB)
+        ci(g.edges.bucketGroup); ci(g.edges.groupStart); ci(g.edges.items); ci(g.boundA); ci(g.boundB)
         // учёт импульса за тик: суммы групп по корню (как у TickMomentum); куски сумм, число отрезков «кусок × группа» в
         // куске и сами отрезки на местах chunkFrom + номер (корень, шесть сумм, удержание) — рабочие; последняя частица
         // группы (−1 — до сплющивания)
         val mo = e.momentum
-        b(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
+        cb(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
         repeat(7) { dz(e.n) } // масса, центр x и y, импульс x и y, момент, инерция
-        d(doubleArrayOf(mo.minArm2))
-        i(mo.chunkFrom); i(mo.chunkTo); iz(mo.chunkFrom.size)
+        cd(doubleArrayOf(mo.minArm2))
+        ci(mo.chunkFrom); ci(mo.chunkTo); iz(mo.chunkFrom.size)
         iz(e.n); dz(6 * e.n); bz(e.n)
         ifill(e.n, -1)
         // ориентация контура
         val o = e.orient
-        i(o.steps.bucketGroup); i(o.steps.groupStart); i(o.steps.items); i(o.boundOpp); b(o.orientation)
+        ci(o.steps.bucketGroup); ci(o.steps.groupStart); ci(o.steps.items); ci(o.boundOpp); cb(o.orientation)
         dOrientHits = iz(1)
         // частицы касаний для скоростей (кусок 5г): помечает markTouched, до того — никто
         bz(e.n)
+        worldPool.flush()
         writeWorld(p)
         // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
         tickInput(e.tick)
@@ -296,7 +313,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     // --- вход тика (кусок 4) ---
 
-    private val tickArrays = ReusedDeviceArrays(cu, TICK_INPUT_ARRAYS)
+    private val tickArrays = ReusedDeviceArrays(cu, TICK_INPUT_ARRAYS, uploadStage)
     private var tickPointers: List<Long> = emptyList()
     private var tickInts = IntArray(0)
     private var tickContraction = 0.0f
@@ -321,6 +338,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         tickInts = intArrayOf(t.scaleLink.size, t.scaleTri.size, t.growLink.size, t.growTri.size, t.activation.size,
             t.fibersOn.i(), t.softnessOn.i())
         tickContraction = t.contraction
+        // Вход тика и всё, что хост записал на карту перед ним (положения и скорости, покой, дорастание — writeMotion и
+        // соседи), — одной копией (кусок 27): прежде ~35 копий по одной на тик.
+        uploadStage.flush()
         writeTick()
         val n = maxOf(tickInts[0], tickInts[1], tickInts[2])
         if (n > 0) MemoryStack.stackPush().use { stack ->
@@ -414,6 +434,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         fun f(a: FloatArray) = contactPool.floats(a).also { p.add(it) }
         fun i(a: IntArray) = contactPool.ints(a).also { p.add(it) }
         fun b(a: ByteArray) = contactPool.bytes(a).also { p.add(it) }
+        // Только читают ядра (const в ContactWorld) — сверкой с прошлой заливкой (кусок 26).
+        fun cf(a: FloatArray) = contactPool.constFloats(a).also { p.add(it) }
+        fun ci(a: IntArray) = contactPool.constInts(a).also { p.add(it) }
+        fun cb(a: ByteArray) = contactPool.constBytes(a).also { p.add(it) }
         fun raw(bytes: Long) = contactPool.take(bytes).also { p.add(it) }
         fun fz(count: Int) = contactPool.zeros(4L * count).also { p.add(it) }
         fun iz(count: Int) = contactPool.zeros(4L * count).also { p.add(it) }
@@ -430,7 +454,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dCtLam = fz(cap)
         dCtKind = listB(x.kind); dCtBone = listB(x.bone)
         fz(cap); fz(cap); fz(cap); fz(cap); bz(cap)
-        f(x.contactRadius); i(x.orgKey); dCtImmune = b(x.immune); dCtKill = bz(n)
+        // неуязвимость делящихся хост пишет каждый тик (writeGrowth) — целиком
+        cf(x.contactRadius); ci(x.orgKey); dCtImmune = b(x.immune); dCtKill = bz(n)
         iz(n); iz(n + 1); iz(n); iz(2 * maxOf(1, cap))
         fz(n); fz(n); fz(n); fz(n); iz(n)
         dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
@@ -438,7 +463,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // Таблица «кость — сосед»: ключи — пусто (все единицы, BT_EMPTY), счёты — нули; занятые ячейки и их число (кусок 20:
         // ct_bt_clear чистит только их, а не всю таблицу каждый подшаг).
         ifill(2 * table, -1); iz(table); raw(4L * table); iz(1)
-        i(x.startDeep)
+        ci(x.startDeep)
         // отскок (кусок 5г)
         // скорости сближения, наименьшее ожидающее касание у частицы, список ожидающих (две половины: эта волна и следующая,
         // кусок 22), импульс, нормаль, признаки
@@ -456,14 +481,14 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // сборка (кусок 5е): ближние пары, записи покоя, по паре — флаг, расстояние касания и место; число касаний
         val near = if (chain != null) cap else build?.nearN ?: 0
         if (chain != null) { p.add(chain.pairAPtr); p.add(chain.pairBPtr); ifill(cap, -2) }
-        else { i(build?.nearA ?: IntArray(0)); i(build?.nearB ?: IntArray(0)); i(build?.nearRestSlot ?: IntArray(0)) }
-        i(build?.restStart ?: IntArray(0)); i(build?.restOther ?: IntArray(0)); f(build?.restDist ?: FloatArray(0))
-        b(build?.restSpacing ?: ByteArray(0))
+        else { ci(build?.nearA ?: IntArray(0)); ci(build?.nearB ?: IntArray(0)); ci(build?.nearRestSlot ?: IntArray(0)) }
+        ci(build?.restStart ?: IntArray(0)); ci(build?.restOther ?: IntArray(0)); cf(build?.restDist ?: FloatArray(0))
+        cb(build?.restSpacing ?: ByteArray(0))
         dCbFlag = iz(near); dCbRR = fz(near); iz(near); dCbCount = iz(1)
         // CCD (кусок 5ж): вершины контура; по клетке — время удара, дерево островов, метка; задетые клетки; по кости — время,
         // представитель, порядок задетых; суммы островов; состояние
         val verts = build?.verts ?: IntArray(0)
-        i(verts); fz(n); iz(n); dCcdDeep = bz(n); iz(maxOf(1, verts.size))
+        ci(verts); fz(n); iz(n); dCcdDeep = bz(n); iz(maxOf(1, verts.size))
         fz(nb); iz(nb); iz(nb); fz(n); fz(n); fz(n)
         // [4] — есть глубокие с начала подшага (их метит CCD; без CCD на карте — по списку Kotlin): без них и без касаний
         // массы костей не пересчитываются (updateBones)
@@ -482,10 +507,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // рёбер (уже лежащие в нём и место под найденные); состояние
         val pcCap = if (build != null) maxOf(64, near) else 0
         val pierce0 = build?.pierceA ?: IntArray(0)
-        i(build?.bndStart ?: IntArray(0)); i(build?.bndEnd ?: IntArray(0)); i(build?.bndOther ?: IntArray(0))
-        i(build?.bndOpp ?: IntArray(0)); i(build?.movers ?: IntArray(0))
+        ci(build?.bndStart ?: IntArray(0)); ci(build?.bndEnd ?: IntArray(0)); ci(build?.bndOther ?: IntArray(0))
+        ci(build?.bndOpp ?: IntArray(0)); ci(build?.movers ?: IntArray(0))
         dPReach = f(build?.pierceReach ?: FloatArray(0)); dPMove = f(build?.pierceMove ?: FloatArray(0))
-        i(build?.cellGroup ?: IntArray(0)); b(build?.noContact ?: ByteArray(0))
+        ci(build?.cellGroup ?: IntArray(0)); cb(build?.noContact ?: ByteArray(0))
         iz(near); iz(near); iz(2 * pcCap)
         dPierceA = iRoom(pierce0, pierce0.size + pcCap); dPierceB = iRoom(build?.pierceB ?: IntArray(0), pierce0.size + pcCap)
         dPierceState = iz(2)
@@ -501,6 +526,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             (build?.cellGroup != null).i(), (build?.noContact != null).i(), pierce0.size, pcCap)
         ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution,
             build?.ccdCore ?: 0.0f, build?.ccdGate ?: 0.0f, build?.minMove ?: 0.0f)
+        contactPool.flush()
         writeContactWorld()
     }
 
@@ -800,6 +826,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Начало цепочки (касания залиты [contactUpload] с chain): направление обхода касаний — как у Kotlin до переключения. */
     fun chainStart() { chainBackwards = ce?.backwards ?: false }
 
+    /** Направление обхода касаний цепочки — сухой прогон тика (CudaTick.dryHash) возвращает его как было. */
+    internal var chainDirection: Boolean
+        get() = chainBackwards
+        set(v) { chainBackwards = v }
+
     /** Начало тика цепочки: давление касаний тика с нуля (solveTick). */
     fun chainTickBegin() { if (ce != null) run(ctPressureClearKernel, e.n) }
 
@@ -854,7 +885,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun sleepUpload(s: SleepWakeExport) {
         sleepPool.begin()
         sleepWake = s
-        dSleepBits = if (s.on) sleepPool.bytes(s.bits) else 0L
+        dSleepBits = if (s.on) sleepPool.constBytes(s.bits) else 0L
+        sleepPool.flush()
     }
 
     /**
@@ -862,8 +894,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * дорастание (easeNewborn), а у карты они с заливки. [ramp] — BodyState.contactRamp (длина — число частиц).
      */
     fun writeGrowth(immune: ByteArray, ramp: FloatArray) {
-        if (ce != null && dCtImmune != 0L) cu.writeBytes(dCtImmune, immune, e.n)
-        if (dContactRamp != 0L && ramp.size >= e.n && e.contactRamp.size >= e.n) cu.writeFloats(dContactRamp, ramp, e.n)
+        // В копию входа тика (кусок 27), как writeMotion.
+        if (ce != null && dCtImmune != 0L) uploadStage.bytes(dCtImmune, immune, 0, e.n)
+        if (dContactRamp != 0L && ramp.size >= e.n && e.contactRamp.size >= e.n) uploadStage.floats(dContactRamp, ramp, 0, e.n)
     }
 
     /** Часть стадии касаний цепочки: направление обхода, массы костей, решение, упоры, события. */
@@ -937,10 +970,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun plasticUpload(p: PlasticExport) {
         plasticPool.begin()
         plastic = p
-        dConGone = plasticPool.bytes(p.conGone)
-        dTriOff = plasticPool.bytes(p.triOff)
+        // Мёртвые рёбра ядра только читают — сверкой (кусок 26); выдержки пишут — целиком.
+        dConGone = plasticPool.constBytes(p.conGone)
+        dTriOff = plasticPool.constBytes(p.triOff)
         dConHold = plasticPool.bytes(p.conHold)
         dTriHold = plasticPool.bytes(p.triHold)
+        plasticPool.flush()
     }
 
     private var dTriOff = 0L
@@ -1017,9 +1052,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * (скорость жгутика, перестановка, рамка мира после шага).
      */
     fun writeMotion(px: FloatArray, py: FloatArray, prevX: FloatArray, prevY: FloatArray, vx: FloatArray, vy: FloatArray) {
+        // В копию входа тика (кусок 27): на карте — после tickInput (он сливает копию до запусков тика).
         val n = e.n
-        cu.writeFloats(dPx, px, n); cu.writeFloats(dPy, py, n); cu.writeFloats(dPrevX, prevX, n); cu.writeFloats(dPrevY, prevY, n)
-        cu.writeFloats(dVx, vx, n); cu.writeFloats(dVy, vy, n)
+        uploadStage.floats(dPx, px, 0, n); uploadStage.floats(dPy, py, 0, n)
+        uploadStage.floats(dPrevX, prevX, 0, n); uploadStage.floats(dPrevY, prevY, 0, n)
+        uploadStage.floats(dVx, vx, 0, n); uploadStage.floats(dVy, vy, 0, n)
     }
 
     /** Число частиц залитого мира. */
@@ -1047,12 +1084,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun writeCalmZero(calmTicks: IntArray) {
         val m = e.drag.organismCount
         if (!e.drag.calmOn || m == 0) return
-        val buf = org.lwjgl.system.MemoryUtil.memAlloc(m)
-        try {
-            for (o in 0 until m) buf.put(o, if (calmTicks[o] == 0) 1 else 0)
-            cu.upload(dCalmZero, buf, m.toLong())
-        } finally { org.lwjgl.system.MemoryUtil.memFree(buf) }
+        if (calmZero.size < m) calmZero = ByteArray(maxOf(m, 2 * calmZero.size))
+        for (o in 0 until m) calmZero[o] = if (calmTicks[o] == 0) 1 else 0
+        uploadStage.bytes(dCalmZero, calmZero, 0, m) // в копию входа тика (кусок 27), как writeMotion
     }
+
+    private var calmZero = ByteArray(0)
 
     /** DeviceWorld: указатели по 8 байт, затем int и float по 4 — тот же порядок, что в substep.cu; проверка — world_probe. */
     private fun writeWorld(pointers: List<Long>) {
@@ -1088,8 +1125,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             buf.flip()
             cu.upload(worldAddress, buf, size)
         } finally { MemoryUtil.memFree(buf) }
-        probeOf(probeKernel, pointers, ints, floats, worldBytes, "DeviceWorld")
+        // Раскладка от заливки к заливке не меняется: проверки на первой хватает (проба ждёт карту).
+        if (!worldProbed) { probeOf(probeKernel, pointers, ints, floats, worldBytes, "DeviceWorld"); worldProbed = true }
     }
+
+    private var worldProbed = false
 
     /**
      * Концы каждой группы полей структуры в памяти констант так, как их читает карта (ядро [kernel]): разойдись порядок —
@@ -1141,7 +1181,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     // --- липучки (кусок 6) ---
 
-    private val jointArrays = ReusedDeviceArrays(cu, JOINT_ARRAYS)
+    private val jointArrays = ReusedDeviceArrays(cu, JOINT_ARRAYS, uploadStage)
     private var jointN = 0
     private var jointSeams = false
     private var jointSlot = IntArray(0)
@@ -1161,6 +1201,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // Порядок — как поля JointWorld в substep.cu.
         i(x.a); i(x.b); f(x.rest); f(x.compliance); dJointLive = b(x.live)
         dJointTorn = i(IntArray(maxOf(1, jointN))); dJointState = i(IntArray(1))
+        uploadStage.flush()
         writeConst(jointAddress, jointBytes, p, intArrayOf(jointN), floatArrayOf(x.tear), if (jointProbed) null else jointProbeKernel, "JointWorld")
         jointProbed = true
     }
@@ -1515,6 +1556,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         clearJoints()
         plasticPool.free()
         sleepPool.free(); dSleepBits = 0L
+        uploadStage.free()
         broadphase.close()
         cu.unload(module)
     }

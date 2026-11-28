@@ -73,13 +73,18 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     /** Название карты (после первого тика). */
     val deviceName: String get() = cu?.let { it.deviceName(dev) } ?: "—"
 
+    /** Заливок по причинам (номера UPLOAD_*, имена — UPLOAD_NAMES) — для отчёта. */
+    val uploadWhy = LongArray(UPLOAD_NAMES.size)
+    /** Почему мир карты устарел ([stale]): первая заливка, отказ, отброшенный тик или событие посреди тика. */
+    private var staleWhy = UPLOAD_FIRST
+
     override fun tick(world: PhysicsWorld): Boolean {
         // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
-        if (world !== lastWorld) { lastWorld = world; stale = true }
+        if (world !== lastWorld) { lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST }
         val st = world.state
         st.deviceTickBegin()
         val r = st.deviceTickRefusal()
-        if (r != DEVICE_TAKES) { refusals[r]++; stale = true; return false }
+        if (r != DEVICE_TAKES) { refusals[r]++; stale = true; staleWhy = UPLOAD_REFUSED; return false }
         val g = open()
         val c = chain!!
         val tStart = System.nanoTime() // время — только для отчёта (timeReport), на логику не влияет
@@ -87,8 +92,18 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         // дорастании, первая команда мышцы (множители клеток), среда мира.
         val constants = st.deviceConstantsStamp()
         var tUp = 0L
-        if (stale || st.structureStamp() != structure || st.sleepStamp() != sleepVer || st.deviceVersion != version ||
-            st.n != count || constants != constantsStamp) {
+        // Причина заливки — только для отчёта (report): какие перемены чаще всего заставляют заливать мир заново.
+        val upWhy = when {
+            stale -> staleWhy
+            st.n != count -> UPLOAD_COUNT
+            st.structureStamp() != structure -> UPLOAD_STRUCTURE
+            st.sleepStamp() != sleepVer -> UPLOAD_SLEEP
+            st.deviceVersion != version -> UPLOAD_VERSION
+            constants != constantsStamp -> UPLOAD_CONSTANTS
+            else -> -1
+        }
+        if (upWhy >= 0) {
+            uploadWhy[upWhy]++
             val t = System.nanoTime()
             c.start(st); uploads++
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
@@ -113,8 +128,10 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         g.gatherTickResults()
         val tAfter = System.nanoTime()
         timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
-        // Тик карты не графом: первый после заливки (запусками по одному) и тик с записью графа.
-        if (firstTick) { timeFirst += tAfter - tGpu; firstTicks++ } else if (c.captures != captures) { timeCapture += tAfter - tGpu; captureTicks++ }
+        // Первый тик после заливки (с записью графа или сверенным графом) и прочие тики с записью графа.
+        if (firstTick) {
+            if (c.captures != captures) { timeFirst += tAfter - tGpu; firstTicks++ } else { timeFirstKept += tAfter - tGpu; firstKeptTicks++ }
+        } else if (c.captures != captures) { timeCapture += tAfter - tGpu; captureTicks++ }
         val why = dropReason(g, c)
         if (why != null) {
             // Событие посреди тика (разрыв, раздавливание, гибель, пробой, удар по спящему): подшаги до него — с карты, тик
@@ -126,7 +143,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
                 val from = s - s % 2
                 if (from > 0 && midTick(st, g, c, input, joints, fast, from)) { timeMid += System.nanoTime() - tAfter; return true }
             }
-            dropped++; lastDrop = why; stale = true; return false
+            dropped++; lastDrop = why; stale = true; staleWhy = UPLOAD_DROPPED; return false
         }
         accept(st, g)
         val tAccepted = System.nanoTime()
@@ -141,13 +158,14 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private var timeUpload = 0L; private var uploadsTimed = 0L; private var timedTicks = 0L
     private var timeIn = 0L; private var timeGpu = 0L; private var timeAccept = 0L; private var timeTail = 0L; private var timeMid = 0L
     private var timeFirst = 0L; private var firstTicks = 0L; private var timeCapture = 0L; private var captureTicks = 0L
+    private var timeFirstKept = 0L; private var firstKeptTicks = 0L
     private var midTimed = 0L
 
     /** Начать замер времени по частям заново (после разогрева: первая заливка и запись графа — разовая цена). */
     fun resetTimes() {
         timeUpload = 0L; uploadsTimed = 0L; timedTicks = 0L
         timeIn = 0L; timeGpu = 0L; timeAccept = 0L; timeTail = 0L; timeMid = 0L
-        timeFirst = 0L; firstTicks = 0L; timeCapture = 0L; captureTicks = 0L
+        timeFirst = 0L; firstTicks = 0L; timeCapture = 0L; captureTicks = 0L; timeFirstKept = 0L; firstKeptTicks = 0L
         midParts.fill(0L); midTimed = midTicks
     }
 
@@ -158,9 +176,15 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         fun each(ns: Long, k: Long) = "%.1f".format(ns / 1e6 / maxOf(1L, k))
         val mids = midTicks - midTimed
         val exportAll = maxOf(exportSeen, chain?.exportNs ?: 0L)
+        // Заливка по частям во всех заливках (с первой): выгрузка у Kotlin / копия на карту, мс на одну.
+        val ex = chain?.exportParts ?: exportPartsSeen; val up = chain?.uploadNs ?: uploadPartsSeen
+        val parts = UPLOAD_PARTS.indices.joinToString(", ") { "${UPLOAD_PARTS[it]} ${each(ex[it], uploads)}/${each(up[it], uploads)}" }
+        val bytes = gpu?.uploadBytes ?: bytesSeen
         return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по ${each(timeUpload, uploadsTimed)} мс; выгрузка у Kotlin во всех " +
-            "${uploads} заливках в среднем ${each(exportAll, uploads)} мс), входы ${ms(timeIn)}, " +
-            "тик карты ${ms(timeGpu)} (из них первые после заливки $firstTicks шт. по ${each(timeFirst, firstTicks)} мс, с записью " +
+            "${uploads} заливках в среднем ${each(exportAll, uploads)} мс; по частям выгрузка/копия: $parts; на карту залито " +
+            "%.1f МБ, сверено и не залито %.1f МБ), входы ${ms(timeIn)}, ".format(bytes[0] / 1e6, bytes[1] / 1e6) +
+            "тик карты ${ms(timeGpu)} (из них первые после заливки: с записью графа $firstTicks шт. по ${each(timeFirst, firstTicks)} " +
+            "мс, сверенным графом $firstKeptTicks шт. по ${each(timeFirstKept, firstKeptTicks)} мс; прочие с записью " +
             "графа $captureTicks шт. по ${each(timeCapture, captureTicks)} мс), приём итога ${ms(timeAccept)}, конец тика " +
             "${ms(timeTail)}, события посреди тика ${ms(timeMid)} мс на тик (тиков $timedTicks; событий $mids, на одно: заливка " +
             "${each(midParts[0], mids)}, подшаги карты ${each(midParts[1], mids)}, приём ${each(midParts[2], mids)}, досчёт Kotlin " +
@@ -189,8 +213,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
                         fast: Boolean, s: Int): Boolean {
         val t0 = System.nanoTime()
-        c.start(st); uploads++
-        stale = true
+        c.start(st); uploads++; uploadWhy[UPLOAD_MID_START]++
+        stale = true; staleWhy = UPLOAD_MID
         val t1 = System.nanoTime()
         c.tickTo(input, joints, fast, s)
         if (g.errors() != 0 || c.overflow()) return false
@@ -280,9 +304,21 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
 
     /** Время выгрузок у Kotlin во всех заливках (нс) — копия CudaTick.exportNs, чтобы отчёт читался и после [close]. */
     private var exportSeen = 0L
+    // Копии частей заливки и счётчиков графов цепочки (CudaTick) — чтобы отчёт читался и после [close].
+    private var exportPartsSeen = LongArray(UPLOAD_PARTS.size); private var uploadPartsSeen = LongArray(UPLOAD_PARTS.size)
+    private var graphsSeen = LongArray(5)
+    private var bytesSeen = LongArray(2)
+
+    /** Сверки графов тика после заливок: годен как есть, поправлен (узлов), негоден, записей всего. */
+    private fun graphCounts(): LongArray = chain?.let { longArrayOf(it.graphsKept, it.graphsUpdated, it.nodesUpdated, it.graphsStale, it.captures) }
+        ?: graphsSeen
 
     override fun close() {
-        chain?.let { exportSeen = it.exportNs }
+        chain?.let {
+            exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
+            graphsSeen = graphCounts()
+        }
+        gpu?.let { bytesSeen = it.uploadBytes }
         chain?.close(); chain = null
         gpu?.close(); gpu = null
         cu?.close(); cu = null
@@ -290,13 +326,37 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     }
 
     /** Счётчики одной строкой: тики карты, отброшенные, заливки, отказы по причинам. */
-    override fun report(): String = "на карте $deviceTicks, с событием посреди тика $midTicks" +
+    override fun report(): String {
+        val g = graphCounts()
+        return "на карте $deviceTicks, с событием посреди тика $midTicks" +
         (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
         ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
-        "заливок $uploads, отказов " + (1 until refusals.size).filter { refusals[it] > 0 }
-            .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" }
+        "заливок $uploads (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
+            .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
+        "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}), отказов " +
+        (1 until refusals.size).filter { refusals[it] > 0 }
+            .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" } +
+        "; время: " + timeReport()
+    }
 
     companion object {
+        // Причины заливки (report): мир устарел — первая, после отказа, после отброшенного тика, после события посреди тика;
+        // иначе — что сменилось: число частиц, топология, сон, материал/мышь (deviceVersion), постоянные мира; и заливка в
+        // начале тика с событием посреди тика.
+        const val UPLOAD_FIRST = 0
+        const val UPLOAD_REFUSED = 1
+        const val UPLOAD_DROPPED = 2
+        const val UPLOAD_MID = 3
+        const val UPLOAD_COUNT = 4
+        const val UPLOAD_STRUCTURE = 5
+        const val UPLOAD_SLEEP = 6
+        const val UPLOAD_VERSION = 7
+        const val UPLOAD_CONSTANTS = 8
+        const val UPLOAD_MID_START = 9
+        val UPLOAD_NAMES = arrayOf("первая", "после отказа", "после отброшенного тика", "после события посреди тика",
+            "число частиц", "топология", "сон", "материал или мышь", "постоянные мира", "начало тика с событием")
+        /** Части заливки (CudaTick.exportParts, uploadNs). */
+        val UPLOAD_PARTS = arrayOf("мир", "широкая фаза", "касания", "пластичность и сон")
         /** Флаги карты — события физики: топология (ERR_EVENT 4, ERR_CONTACT_EVENT 512) и удар по спящему (2048). */
         private const val EVENT_FLAGS = 4 or 512 or 2048
 
