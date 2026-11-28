@@ -17,11 +17,33 @@ private const val DEVICE_TICKS = 40
 
 internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     if (!deviceTwins("поезд в спящий рельеф, 0.5 связи за тик") { wallWorld(pool, speed = 0.5).first.also { sleepFixed(it.world) } }) return false
+    // Рост: рождения раз в GROW_PERIOD тиков (заливка заново), между ними — дорастание (метки, мягкий старт касаний).
+    if (!deviceTwins("рост тел геномов") { growthWorld(pool)!!.first }) return false
+    // Удар в спящего: у каждой пары второе тело спит с начала, первое летит в него — пока не коснулось, тики со спящими
+    // подвижными на карте; удар будит (флаг 2048) — тик за Kotlin.
+    if (!deviceTwins("удар в спящих, 0.5 связи за тик") { sleepyTargets(contactWorld(pool, speed = 0.5)) }) return false
+    // Покой: тела без толчка засыпают через SLEEP_TICKS тиков, дальше карта ведёт мир со спящими.
+    if (!deviceTwins("тела засыпают в покое", ticks = SLEEP_SCENE_TICKS) { contactWorld(pool, speed = 0.0).first.also { it.world.sleepOn = true } }) return false
     for (speed in doubleArrayOf(0.5, 3.0, 10.0)) {
         if (!deviceTwins("столкновение, $speed связи за тик") { contactWorld(pool, speed = speed).first }) return false
         if (!deviceTwins("поезд в стенку, $speed связи за тик") { wallWorld(pool, speed = speed).first }) return false
     }
     return true
+}
+
+/** Тиков сцены «тела засыпают в покое»: засыпание — через SLEEP_TICKS (60) тиков покоя, дальше мир со спящими. */
+private const val SLEEP_SCENE_TICKS = 100
+
+/** Сон включён, второе тело каждой пары (летит к первому, но его толчок снят) спит с начала. */
+private fun sleepyTargets(scene: Pair<StandWorld, List<io.github.some_example_name.physics.lab.stands.StandBody>>): StandWorld {
+    val (w, bodies) = scene
+    w.world.sleepOn = true
+    for (k in 1 until bodies.size step 2) {
+        val b = bodies[k]
+        for (q in 0 until b.count) { val i = b.particle(q); w.world.setVelocity(i, 0.0f, 0.0f) }
+        w.world.sleepNow(b.particle(0))
+    }
+    return w
 }
 
 /** Сон включён, неподвижные частицы (рельеф) усыплены сразу — как StaticTerrain в игре. */
@@ -31,12 +53,12 @@ private fun sleepFixed(world: PhysicsWorld) {
     for (i in 0 until st.n) if (st.restInvMass[i] == 0.0f && !st.cellDead[i] && !st.cellUnborn[i]) world.sleepNow(i)
 }
 
-private fun deviceTwins(scene: String, build: () -> StandWorld): Boolean {
+private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> StandWorld): Boolean {
     val a = build(); val b = build()
     val device = CudaTickDevice()
     a.world.tickDevice = device
     try {
-        for (t in 0 until DEVICE_TICKS) {
+        for (t in 0 until ticks) {
             a.step(); b.step()
             val sa = a.world.state; val sb = b.world.state
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
@@ -58,8 +80,10 @@ private fun deviceTwins(scene: String, build: () -> StandWorld): Boolean {
         device.close()
     }
     if (device.deviceTicks == 0L) { println("CUDA_SUBSTEP устройство ($scene): ни одного тика на карте — не проверено; ${device.report()}"); return false }
-    println("CUDA_SUBSTEP устройство ($scene): $DEVICE_TICKS тиков, ${device.report()} — побитово с миром Kotlin: хэш физики " +
-        "каждый тик, снимок мира в конце")
+    val st = a.world.state
+    val asleep = (0 until st.organismCount).count { st.sleep.isAsleep(it) }
+    println("CUDA_SUBSTEP устройство ($scene): $ticks тиков, ${device.report()}; в конце спит организмов $asleep — побитово с " +
+        "миром Kotlin: хэш физики каждый тик, снимок мира в конце")
     return true
 }
 

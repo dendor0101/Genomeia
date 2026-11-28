@@ -73,9 +73,12 @@ extern "C" __global__ void plastic_links(const unsigned char* gone, unsigned cha
     W.conRest[c] = __fmul_rn(target, __fadd_rn(1.0f, __fmul_rn(over, k)));
 }
 
-extern "C" __global__ void plastic_tris(unsigned char* hold, int count, float k, float yield, int holdMax) {
+// [off] - the triangle is not walked by Kotlin this tick (with sleepers: not in an awake bucket, applyPlasticity by blocks).
+// With sleepers the links get the same through [gone] of plastic_links.
+extern "C" __global__ void plastic_tris(const unsigned char* off, unsigned char* hold, int count, float k, float yield,
+                                        int holdMax) {
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
-    if (t >= count || !W.triAliveById[W.triId[t]]) return;
+    if (t >= count || off[t] || !W.triAliveById[W.triId[t]]) return;
     if (W.triMuscle[t] >= 0 || (W.cellScalesOn && W.triCellScale[t] != 1.0f)) return;
     const float rest2 = W.triRest2[t];
     if (fabsf(rest2) < 1e-18f) return;
@@ -87,6 +90,28 @@ extern "C" __global__ void plastic_tris(unsigned char* hold, int count, float k,
     if (over == 0.0f) { hold[t] = 0; return; }
     if (hold[t] < holdMax) { hold[t]++; return; }
     W.triRest2[t] = __fmul_rn(rest2, __fadd_rn(1.0f, __fmul_rn(over, k)));
+}
+
+// ---------------------------------------------------------------- a contact wakes a sleeper (BodySleep.noteSleepContacts)
+//
+// After the contact list of a substep is built: a contact of an awake particle that went farther than the wake threshold
+// from its place at the start of the tick with a sleeping particle that is not fixed wakes the sleeper in Kotlin - in the
+// middle of the tick, with new masses and the contacts prepared again. The chain does not do that: the flag hands the whole
+// tick to Kotlin. [bits] per particle: 1 - its organism sleeps, 2 - fixed (never woken). [wake2], [ground2] - the squared
+// thresholds (the ground one for a particle with a home spring), computed by Kotlin in float.
+#define ERR_SLEEP_WAKE 2048
+
+extern "C" __global__ void ct_sleep_wake(const unsigned char* bits, float wake2, float ground2) {
+    GRID_EACH(k, ctM()) {
+        const int i = C.cI[k], j = C.cJ[k];
+        const int si = bits[i] & 1, sj = bits[j] & 1;
+        if (si == sj) continue;
+        const int mover = si ? j : i, sleeper = si ? i : j;
+        if (bits[sleeper] & 2) continue;
+        const float dx = __fsub_rn(W.px[mover], W.jitterX[mover]), dy = __fsub_rn(W.py[mover], W.jitterY[mover]);
+        const float limit2 = W.cellHomeCompliance[sleeper] > 0.0f ? ground2 : wake2;
+        if (__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) > limit2) atomicOr(W.err, ERR_SLEEP_WAKE);
+    }
 }
 
 // ---------------------------------------------------------------- multi-block exclusive scans

@@ -5,6 +5,7 @@ import io.github.some_example_name.physics.ContactExport
 import io.github.some_example_name.physics.JointsExport
 import io.github.some_example_name.physics.PlasticExport
 import io.github.some_example_name.physics.SUBSTEPS
+import io.github.some_example_name.physics.SleepWakeExport
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
 import org.lwjgl.system.MemoryStack
@@ -137,6 +138,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dFlowVX = 0L; private var dFlowVY = 0L; private var dComAccX = 0L; private var dComAccY = 0L; private var dOrgDrift2 = 0L
     private var dParent = 0L
     private var dCalmZero = 0L
+    private var dContactRamp = 0L; private var dCtImmune = 0L
     private var dConRest = 0L; private var dConCellScale = 0L; private var dMuscleScale = 0L; private var dGrowTarget = 0L
     private var dTriRest2 = 0L; private var dTriCellScale = 0L
     private var dOrientHits = 0L
@@ -180,7 +182,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         i(e.bendA); i(e.bendB); f(e.bendRest)
         i(e.bends.bucketGroup); i(e.bends.groupStart); i(e.bends.items)
         // створки
-        i(e.flapA); i(e.flapB); i(e.flapV); f(e.flapRest); f(e.contactRamp)
+        i(e.flapA); i(e.flapB); i(e.flapV); f(e.flapRest); dContactRamp = f(e.contactRamp)
         f(e.bodyX); f(e.bodyY)
         i(e.flaps.bucketGroup); i(e.flaps.groupStart); i(e.flaps.items)
         // кости
@@ -361,7 +363,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dCtLam = f(FloatArray(cap))
         dCtKind = listB(x.kind); dCtBone = listB(x.bone)
         f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); f(FloatArray(cap)); b(ByteArray(cap))
-        f(x.contactRadius); i(x.orgKey); b(x.immune); dCtKill = b(ByteArray(n))
+        f(x.contactRadius); i(x.orgKey); dCtImmune = b(x.immune); dCtKill = b(ByteArray(n))
         i(IntArray(n)); i(IntArray(n + 1)); i(IntArray(n)); i(IntArray(2 * maxOf(1, cap)))
         f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); f(FloatArray(n)); i(IntArray(n))
         dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
@@ -740,7 +742,35 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
             runEach(pcCountKernel, cap); scanMulti(2, 0, cap); runEach(pcWriteKernel, cap); one(pcListKernel, 1)
         }
         runEach(cbFlagsKernel, cap); scanMulti(1, 0, cap); runEach(cbWriteKernel, cap)
+        val sw = sleepWake
+        if (sw != null && sw.on) MemoryStack.stackPush().use { stack ->
+            cu.launch(ctSleepWakeKernel, minOf((cap + PARTICLE_THREADS - 1) / PARTICLE_THREADS, GRID_CAP), PARTICLE_THREADS, 0,
+                KernelArgs(stack, 3).ptr(dSleepBits).float(sw.wake2).float(sw.ground2).done())
+        }
         if (e.cancelSpinOn) runEach(momNoteKernel, cap)
+    }
+
+    private val ctSleepWakeKernel = cu.function(module, "ct_sleep_wake")
+    private var sleepWake: SleepWakeExport? = null
+    private var dSleepBits = 0L
+
+    /**
+     * Сон для цепочки (с заливкой мира): признаки по частице для проверки «удар будит спящего» (ct_sleep_wake, флаг 2048 —
+     * тик отдаётся Kotlin). Без спящих проверки нет.
+     */
+    fun sleepUpload(s: SleepWakeExport) {
+        cu.free(dSleepBits); dSleepBits = 0L
+        sleepWake = s
+        if (s.on) dSleepBits = cu.uploadBytes(s.bits)
+    }
+
+    /**
+     * Метки неуязвимости делящихся и мягкий старт касаний новорождённых — на карту перед тиком: их каждый тик пишет
+     * дорастание (easeNewborn), а у карты они с заливки. [ramp] — BodyState.contactRamp (длина — число частиц).
+     */
+    fun writeGrowth(immune: ByteArray, ramp: FloatArray) {
+        if (ce != null && dCtImmune != 0L) cu.writeBytes(dCtImmune, immune, e.n)
+        if (dContactRamp != 0L && ramp.size >= e.n && e.contactRamp.size >= e.n) cu.writeFloats(dContactRamp, ramp, e.n)
     }
 
     /** Часть стадии касаний цепочки: направление обхода, массы костей, решение, упоры, события. */
@@ -791,9 +821,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         for (ptr in plasticOwned) cu.free(ptr); plasticOwned.clear()
         plastic = p
         dConGone = cu.uploadBytes(p.conGone).also { plasticOwned.add(it) }
+        dTriOff = cu.uploadBytes(p.triOff).also { plasticOwned.add(it) }
         dConHold = cu.uploadBytes(p.conHold).also { plasticOwned.add(it) }
         dTriHold = cu.uploadBytes(p.triHold).also { plasticOwned.add(it) }
     }
+
+    private var dTriOff = 0L
 
     /** Пластичность раз в тик после подшагов: связи, затем треугольники (каждый сам по себе). */
     fun plasticity() {
@@ -806,7 +839,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         }
         if (tris > 0) MemoryStack.stackPush().use { stack ->
             cu.launch(plasticTrisKernel, (tris + PARTICLE_THREADS - 1) / PARTICLE_THREADS, PARTICLE_THREADS, 0,
-                KernelArgs(stack, 5).ptr(dTriHold).int(tris).float(p.k).float(p.yieldStrain).int(p.holdMax).done())
+                KernelArgs(stack, 6).ptr(dTriOff).ptr(dTriHold).int(tris).float(p.k).float(p.yieldStrain).int(p.holdMax).done())
         }
     }
 
@@ -1277,6 +1310,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         clearJoints()
         for (ptr in plasticOwned) cu.free(ptr)
         plasticOwned.clear()
+        cu.free(dSleepBits); dSleepBits = 0L
         broadphase.close()
         cu.unload(module)
     }

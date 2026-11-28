@@ -37,40 +37,31 @@ interface TickDevice {
 const val DEVICE_TAKES = 0
 
 /** Причины отказа устройства от тика по номерам [deviceTickRefusal] (для счётчиков и печати). */
-val DEVICE_REFUSALS = arrayOf("берёт", "пустой мир", "спящие подвижные", "тяга мышью", "пересборка после разрывов",
-    "раскол костей", "отладка решателя", "режим обхода", "дорастание")
+val DEVICE_REFUSALS = arrayOf("берёт", "пустой мир", "тяга мышью", "пересборка после разрывов", "раскол костей",
+    "отладка решателя", "режим обхода")
 
 /**
- * Почему устройство не может взять тик этого мира (после входов тика), или [DEVICE_TAKES].
- *  - Сон подвижных устройство пока не знает: спящие блоки оно бы считало, а Kotlin пропускает. Спящие неподвижные (стенка,
- *    рельеф — обратная масса 0 всегда) для него те же, что бодрствующие: блок из них ничего не двигает, скорость 0.
- *  - Дорастание: метки неуязвимости делящихся, мягкий старт касаний и цели дорастания меняются каждый тик
- *    (easeNewborn), а у устройства они с заливки.
- *  - Мышь, раскол костей и пересборка после разрывов — работа процессора в начале solveTick, редкая.
+ * Начало тика устройства — до отказа и до тика на устройстве: пробуждение по входам (мышцы, липучки, мышь, толчки игры —
+ * wakeByInput, начало solveTick). Оно может разбудить организм, и устройство должно взять мир уже с ним. Если тик потом
+ * считает Kotlin, solveTick зовёт wakeByInput ещё раз — без последствий: занятые уже отмечены, разбуженные не спят.
+ */
+fun BodyState.deviceTickBegin() = wakeByInput()
+
+/**
+ * Почему устройство не может взять тик этого мира (после входов тика и [deviceTickBegin]), или [DEVICE_TAKES]. Мышь,
+ * раскол костей и пересборка после разрывов — работа процессора в начале solveTick, редкая.
  */
 fun BodyState.deviceTickRefusal(): Int = when {
     n == 0 -> 1
-    sleep.asleepCount > 0 && movableAsleep() -> 2
-    dragId >= 0 -> 3
+    dragId >= 0 -> 2
     // Порванные связи ждут уплотнения (tearsPending) многие тики — это устройству не мешает: мёртвые связи у него в
     // выгрузке, а уплотнение — в конце тика у процессора. Мешает только непересобранный контур (refreshSurface).
-    baked.dirtyCount != 0 -> 4
-    boneDirtyN != 0 -> 5
-    watchCell >= 0 || dbgContactHook != null || dbgSubstepHook != null -> 6
+    baked.dirtyCount != 0 -> 3
+    boneDirtyN != 0 -> 4
+    watchCell >= 0 || dbgContactHook != null || dbgSubstepHook != null -> 5
     // Устройство меняет направление обхода раз в подшаг: при одном проходе за подшаг это оба режима SWEEP_FLIP.
-    (sweepFlip != 1 && sweepFlip != 2) || SOLVER_ITERS != 1 || CANCEL_INTERNAL_DRIFT || CONTACT_BEFORE_INTEGRATE -> 7
-    growEdgeN != 0 || growTriN != 0 || rampN != 0 -> 8
+    (sweepFlip != 1 && sweepFlip != 2) || SOLVER_ITERS != 1 || CANCEL_INTERNAL_DRIFT || CONTACT_BEFORE_INTEGRATE -> 6
     else -> DEVICE_TAKES
-}
-
-/** Спит ли организм, у которого есть подвижная частица. Проход по организмам и частицам спящих — раз в тик. */
-private fun BodyState.movableAsleep(): Boolean {
-    val s = sleep
-    for (o in 0 until organismCount) {
-        if (!s.asleep[o]) continue
-        for (i in s.first[o]..s.last[o]) if (organismOf[i] == o && !isFixed(i)) return true
-    }
-    return false
 }
 
 /**
@@ -103,8 +94,8 @@ fun BodyState.deviceTickSink(): DeviceTickSink {
 
 /**
  * Состояние среды с устройства (положения начала тика, место начала покоя, удаление от него, запас среды и суммы
- * импульса организмов) — только бодрствующим: Kotlin обходит одних их (beginTickMotion, removeTickJitter, среда), а
- * устройство считает всех, и у спящих неподвижных его числа — мёртвое состояние, которое Kotlin не пишет. Массивы
+ * импульса организмов) — только бодрствующим: Kotlin обходит одних их (beginTickMotion, removeTickJitter, среда), а у
+ * спящих числа устройства — мёртвое состояние, которое Kotlin не пишет (пробуждение ставит его заново). Массивы
  * заводятся, как их завёл бы тик Kotlin.
  */
 fun BodyState.acceptDeviceDrag(jx: FloatArray, jy: FloatArray, ax: FloatArray, ay: FloatArray, drift: FloatArray,
@@ -119,8 +110,11 @@ fun BodyState.acceptDeviceDrag(jx: FloatArray, jy: FloatArray, ax: FloatArray, a
         tickJitterX[i] = jx[i]; tickJitterY[i] = jy[i]; sleepAnchorX[i] = ax[i]; sleepAnchorY[i] = ay[i]
     }
     for (o in 0 until organismCount) {
+        // Удаление от места покоя Kotlin каждый тик обнуляет у всех организмов (removeTickJitter), у спящих оно так и 0 —
+        // и у карты тоже: его — всем.
+        orgSleepDrift2[o] = drift[o]
         if (any && s.asleep[o]) continue
-        orgSleepDrift2[o] = drift[o]; flowVX[o] = fx[o]; flowVY[o] = fy[o]; comAccX[o] = cx[o]; comAccY[o] = cy[o]
+        flowVX[o] = fx[o]; flowVY[o] = fy[o]; comAccX[o] = cx[o]; comAccY[o] = cy[o]
     }
 }
 
@@ -137,8 +131,7 @@ fun BodyState.finishDeviceTick(backwards: Boolean) {
     // раздавленных клеток в принятом тике нет (раздавливание — разрыв связи, событие).
     java.util.Arrays.fill(crushedCell, false)
     contacts?.workers = activeWorkers
-    // Спящих нет (отказ): пробуждение по входам только отмечает организмы занятыми — это читает засыпание в конце тика.
-    wakeByInput()
+    // Пробуждение по входам — уже в deviceTickBegin, до тика устройства.
     islandsLastTick = 0
     islandCellsLastTick = 0
     // --- подшаги (устройство) ---
@@ -161,3 +154,26 @@ fun BodyState.finishDeviceTick(backwards: Boolean) {
 
 /** Счётчик засыпаний и пробуждений: сменился — устройство заливает мир заново (как и по structureStamp, deviceVersion). */
 fun BodyState.sleepStamp(): Int = sleep.version
+
+/**
+ * Отпечаток постоянных мира, которые устройство берёт только при заливке: признаки (множители клеток, мягкость, волокна,
+ * площади, изгиб, мягкий старт касаний, кости, разрывы, рамка, учёт импульса, касания, гибель от проникновения) и числа
+ * (среда, рамка, пороги разрыва, масштаб). Их меняют и вызовы PhysicsWorld, и стенды прямо в полях — например, первая
+ * команда мышцы включает множители клеток у всего мира (setCellScale). Сменился — заливка заново. Десятки полей за тик.
+ */
+fun BodyState.deviceConstantsStamp(): Long {
+    var x = -0x340d631b7bdddcdbL
+    fun mix(v: Long) { x = (x xor v) * 0x100000001b3L }
+    fun b(v: Boolean) = mix(if (v) 1L else 0L)
+    fun f(v: Float) = mix(v.toRawBits().toLong())
+    b(cellScalesOn); b(softnessOn); b(fibersOn); b(areasOn); f(bendCompliance()); mix(bendLevel.toLong()); b(rampN > 0)
+    b(bonesRigid); b(tearingOn); b(membranePassTear); b(cancelSpinOn); b(contactsOn); b(deepKillOn); b(crushBurstOn)
+    b(boundsOn); f(boundsMinX); f(boundsMinY); f(boundsMaxX); f(boundsMaxY)
+    val env = environment
+    f(env.gravityY); f(env.mediumDrag); f(env.normalDrag); f(env.normalDragQuadratic); f(env.softCompliance)
+    f(env.areaCompliance); f(env.contactFriction)
+    f(fiberThicken); f(linkTearStrain); f(tendonTear); f(membraneTearStrain); f(pressureBurst); f(tangentDrag)
+    f(muscleContraction); f(muscleRateContract); f(muscleRateRelax); f(linkScale)
+    mix(sweepFlip.toLong()); mix(trapKillTicks.toLong()); b(trapKillFolds)
+    return x
+}

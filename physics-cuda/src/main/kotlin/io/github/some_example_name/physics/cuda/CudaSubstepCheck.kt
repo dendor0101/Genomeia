@@ -806,7 +806,7 @@ private fun growthTicks(pool: PhysicsWorkers?, gpu: CudaSubstep, h: Float, ticks
 }
 
 /** Мир роста: до четырёх тел геномов по 80–300 клеток со стадиями, от зиготы, стадии раз в [GROW_PERIOD] тиков, без сна. */
-private fun growthWorld(pool: PhysicsWorkers?): Pair<StandWorld, Int>? {
+internal fun growthWorld(pool: PhysicsWorkers?): Pair<StandWorld, Int>? {
     val entries = GenomeBodies.entries.filter { it.cells in 80..300 && it.stages > 2 }.shuffled(java.util.Random(20261127L)).take(4)
     val shapes = entries.map { GenomeBodies.shape(it.slug) }.filter { it.genome != null }
     if (shapes.isEmpty()) { println("CUDA_SUBSTEP рост: нет тел геномов со стадиями"); return null }

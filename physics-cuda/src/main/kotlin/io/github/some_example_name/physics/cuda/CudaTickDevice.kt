@@ -8,7 +8,10 @@ import io.github.some_example_name.physics.PhysicsWorld
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.TickDevice
 import io.github.some_example_name.physics.acceptDeviceDrag
+import io.github.some_example_name.physics.deviceConstantsStamp
+import io.github.some_example_name.physics.deviceTickBegin
 import io.github.some_example_name.physics.deviceTickRefusal
+import io.github.some_example_name.physics.exportImmune
 import io.github.some_example_name.physics.deviceTickSink
 import io.github.some_example_name.physics.exportJoints
 import io.github.some_example_name.physics.exportTickInput
@@ -43,6 +46,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private var thread: Thread? = null
     private var stale = true
     private var lastWorld: PhysicsWorld? = null
+    private var constantsStamp = 0L
+    private var immune = ByteArray(0)
     private var structure = 0
     private var sleepVer = 0
     private var version = 0
@@ -66,18 +71,27 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
         if (world !== lastWorld) { lastWorld = world; stale = true }
         val st = world.state
+        st.deviceTickBegin()
         val r = st.deviceTickRefusal()
         if (r != DEVICE_TAKES) { refusals[r]++; stale = true; return false }
         val g = open()
         val c = chain!!
+        // Постоянные мира карты (признаки и числа заливки): их меняют и без смены топологии — мягкий старт касаний при
+        // дорастании, первая команда мышцы (множители клеток), среда мира.
+        val constants = st.deviceConstantsStamp()
         if (stale || st.structureStamp() != structure || st.sleepStamp() != sleepVer || st.deviceVersion != version ||
-            st.n != count) {
+            st.n != count || constants != constantsStamp) {
             c.start(st); uploads++
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
+            constantsStamp = constants
             stale = false
         } else {
             g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
             g.writeCalmZero(st.sleep.calmTicks)
+            // Метки неуязвимости делящихся и мягкий старт касаний пишет каждый тик дорастание (easeNewborn).
+            if (immune.size != st.n) immune = ByteArray(st.n)
+            st.exportImmune(immune)
+            g.writeGrowth(immune, st.contactRamp)
         }
         val input = st.exportTickInput()
         val joints = st.exportJoints()

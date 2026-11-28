@@ -82,6 +82,15 @@ internal fun CudaDriver.readDoubles(ptr: Long, out: DoubleArray, count: Int = ou
     } finally { MemoryUtil.memFree(buf) }
 }
 
+/** Перезаписать уже выделенный массив карты [ptr] первыми [count] байтами [a]. */
+internal fun CudaDriver.writeBytes(ptr: Long, a: ByteArray, count: Int = a.size) {
+    val buf = MemoryUtil.memAlloc(maxOf(1, count))
+    try {
+        buf.put(a, 0, count).flip()
+        if (count > 0) upload(ptr, buf, count.toLong())
+    } finally { MemoryUtil.memFree(buf) }
+}
+
 /** Перезаписать уже выделенный массив карты [ptr] первыми [count] значениями [a]. */
 internal fun CudaDriver.writeFloats(ptr: Long, a: FloatArray, count: Int = a.size) {
     val buf = MemoryUtil.memAlloc(4 * maxOf(1, count))

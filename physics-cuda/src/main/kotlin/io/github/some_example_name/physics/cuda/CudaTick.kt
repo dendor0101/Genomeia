@@ -9,6 +9,7 @@ import io.github.some_example_name.physics.exportContactPairs
 import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
 import io.github.some_example_name.physics.exportPlastic
+import io.github.some_example_name.physics.exportSleepWake
 import io.github.some_example_name.physics.exportSubstep
 import io.github.some_example_name.physics.momentumSnapshot
 
@@ -54,6 +55,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             firstUpdate = true; firstFull = px.full; firstStatic = px.staticRebuild; alwaysFull = px.alwaysFull
         }
         gpu.plasticUpload(st.exportPlastic())
+        gpu.sleepUpload(st.exportSleepWake())
     }
 
     /**

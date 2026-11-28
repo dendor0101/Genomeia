@@ -53,16 +53,22 @@ fun BodyState.exportContactPairs(): ContactPairsExport {
     val rp = ct.rest
     val state = ct.restState
     val g = ct.group
+    val full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
+    // Полная перестройка подвижных, их сетки и старых пар не читает (подвижные — заново по обратной массе, старые пары
+    // отброшены). А сами они могут быть от мира до уплотнения: номера частиц больше нынешнего числа (устройство тика
+    // заливает мир после уплотнения в конце тика). Поэтому при полной — пустые.
     return ContactPairsExport(
         verts = ct.verts.copyOf(ct.vertCount),
         update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid,
-        full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
+        full = full,
         alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
         staticRebuild = !ct.staticValid,
         bpX = take(ct.bpX), bpY = take(ct.bpY), bpSweep = take(ct.bpSweep),
-        movers = ct.movers.copyOf(ct.moverCount),
-        gridKey = gk.copyOf(c), gridV = gv.copyOf(c), staticKey = sk, staticV = sv,
-        pairA = ct.pairA.copyOf(ct.pairN), pairB = ct.pairB.copyOf(ct.pairN),
+        movers = if (full) IntArray(0) else ct.movers.copyOf(ct.moverCount),
+        gridKey = if (full) LongArray(0) else gk.copyOf(c), gridV = if (full) IntArray(0) else gv.copyOf(c),
+        // Неподвижная сетка при её пересборке собирается с нуля — по той же причине пустая.
+        staticKey = if (ct.staticValid) sk else LongArray(0), staticV = if (ct.staticValid) sv else IntArray(0),
+        pairA = if (full) IntArray(0) else ct.pairA.copyOf(ct.pairN), pairB = if (full) IntArray(0) else ct.pairB.copyOf(ct.pairN),
         adjStart = IntArray(n + 1) { ct.adjStart[minOf(it, ct.adjStart.size - 1)] },
         adjEnd = IntArray(n) { if (it < ct.adjEnd.size) ct.adjEnd[it] else ct.adjStart[minOf(it, ct.adjStart.size - 1)] },
         adj = ct.adj.copyOf(),
