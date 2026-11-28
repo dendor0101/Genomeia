@@ -152,9 +152,9 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     if (muscleActivationPrev.size >= mc) muscleActivationPrev = pick(muscleActivationPrev, mNew, mc, mcNew)
 
     // --- рабочие списки: ёмкость по полному описанию, как при загрузке, хвост пуст ---
-    compactLinks(pNew, eNew, def.linkCount)
+    compactLinks(pNew, eNew)
     compactConstraints(pNew, eNew, mNew, def.linkCount)
-    compactTriangleList(pNew, tNew, mNew, def.triCount)
+    compactTriangleList(pNew, tNew, mNew)
     // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
     // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0
@@ -297,63 +297,69 @@ private fun pick(a: IntArray, map: IntArray, count: Int, cap: Int, values: IntAr
     return r
 }
 
+/*
+ * РАБОЧИЕ СПИСКИ — СДВИГОМ НА МЕСТЕ (29.11.2026, «без пересборок мира»). Прежде здесь заводились новые массивы точно по
+ * описанию оставшихся тел. Запись k уходит на место m ≤ k, поэтому прямой проход безопасен; ёмкость остаётся. Хвост за
+ * новой длиной у массивов, которые новое тело берёт себе без записи (выдержка пластики, инверсия), — нули, как у новых
+ * массивов прежде; остальное новое тело пишет само. Массивы, чья длина — поведение (conGrowTarget, conGrowAge: окно
+ * коротких массивов, DeferredPacking.auxListsShort), — по-прежнему новые, точно по числу связей описания.
+ */
+
 /** Связи рабочего списка оставшихся тел в прежнем порядке, с новыми номерами частиц и рёбер. */
-private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray, cap: Int) {
-    val a = IntArray(cap); val b = IntArray(cap); val e = IntArray(cap)
+private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray) {
     var m = 0
     for (k in 0 until lnkCount) {
         val i = pNew[lnkA[k]]
         // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuildAfterTear).
         if (i < 0 || !keptEdge(lnkEdge[k])) continue
-        a[m] = i; b[m] = pNew[lnkB[k]]; e[m] = eNew[lnkEdge[k]]; m++
+        val j = pNew[lnkB[k]]; val e = eNew[lnkEdge[k]]
+        lnkA[m] = i; lnkB[m] = j; lnkEdge[m] = e; m++
     }
-    lnkA = a; lnkB = b; lnkEdge = e; lnkCount = m
+    lnkCount = m
 }
 
 /** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. */
 private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: IntArray, cap: Int) {
-    val a = IntArray(cap); val b = IntArray(cap); val rest = FloatArray(cap)
-    val mus = IntArray(cap); val edge = IntArray(cap)
-    val dead = BooleanArray(cap); val torn = BooleanArray(cap)
-    val hold = if (conHold.isNotEmpty()) ByteArray(cap) else conHold
     val grow = if (conGrowTarget.isNotEmpty()) FloatArray(cap) else conGrowTarget
     val growAge = if (conGrowAge.isNotEmpty()) ByteArray(cap) else conGrowAge
+    val holdOn = conHold.isNotEmpty()
     var m = 0
     for (c in 0 until conCount) {
         val i = pNew[conA[c]]
         if (i < 0 || !keptEdge(conEdge[c])) continue
-        a[m] = i; b[m] = pNew[conB[c]]; rest[m] = conRest[c]
-        mus[m] = if (conMuscle[c] < 0) conMuscle[c] else mNew[conMuscle[c]]
-        edge[m] = eNew[conEdge[c]]; dead[m] = conDead[c]; torn[m] = linkTorn[c]
-        if (hold.isNotEmpty() && c < conHold.size) hold[m] = conHold[c]
+        val j = pNew[conB[c]]
+        conA[m] = i; conB[m] = j; conRest[m] = conRest[c]
+        conMuscle[m] = if (conMuscle[c] < 0) conMuscle[c] else mNew[conMuscle[c]]
+        conEdge[m] = eNew[conEdge[c]]; conDead[m] = conDead[c]; linkTorn[m] = linkTorn[c]
+        if (holdOn) conHold[m] = if (c < conHold.size) conHold[c] else 0
         if (grow.isNotEmpty() && c < conGrowTarget.size) grow[m] = conGrowTarget[c]
         if (growAge.isNotEmpty() && c < conGrowAge.size) growAge[m] = conGrowAge[c]
         m++
     }
-    conA = a; conB = b; conRest = rest; conMuscle = mus; conEdge = edge
-    conDead = dead; linkTorn = torn; conHold = hold; conGrowTarget = grow; conGrowAge = growAge
-    conBoundary = BooleanArray(cap); conTendon = BooleanArray(cap)
+    if (holdOn) java.util.Arrays.fill(conHold, m, conHold.size, 0)
+    conGrowTarget = grow; conGrowAge = growAge
+    // Граница и сухожилие — заново по оставшимся (rebuildDerived); прежде — новые массивы, хвост — false.
+    java.util.Arrays.fill(conBoundary, false); java.util.Arrays.fill(conTendon, false)
     conCount = m
 }
 
 /** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. */
-private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray, cap: Int) {
-    val a = IntArray(cap); val b = IntArray(cap); val c = IntArray(cap)
-    val area = FloatArray(cap); val id = IntArray(cap); val mus = IntArray(cap); val inv = BooleanArray(cap)
-    val hold = if (triHold.isNotEmpty()) ByteArray(cap) else triHold
+private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray) {
+    val holdOn = triHold.isNotEmpty()
     var m = 0
     for (t in 0 until triCount) {
         val i = pNew[triA[t]]
         if (i < 0 || !keptTriangle(triId[t])) continue
-        a[m] = i; b[m] = pNew[triB[t]]; c[m] = pNew[triC[t]]
-        area[m] = triRestArea2[t]; id[m] = tNew[triId[t]]
-        mus[m] = if (triMuscle[t] < 0) triMuscle[t] else mNew[triMuscle[t]]
-        inv[m] = triInverted[t]
-        if (hold.isNotEmpty() && t < triHold.size) hold[m] = triHold[t]
+        val j = pNew[triB[t]]; val k = pNew[triC[t]]
+        triA[m] = i; triB[m] = j; triC[m] = k
+        triRestArea2[m] = triRestArea2[t]; triId[m] = tNew[triId[t]]
+        triMuscle[m] = if (triMuscle[t] < 0) triMuscle[t] else mNew[triMuscle[t]]
+        triInverted[m] = triInverted[t]
+        if (holdOn) triHold[m] = if (t < triHold.size) triHold[t] else 0
         m++
     }
-    triA = a; triB = b; triC = c; triRestArea2 = area; triId = id; triMuscle = mus; triInverted = inv
-    triHold = hold
+    java.util.Arrays.fill(triInverted, m, triInverted.size, false)
+    if (holdOn) java.util.Arrays.fill(triHold, m, triHold.size, 0)
     triCount = m
 }
 
