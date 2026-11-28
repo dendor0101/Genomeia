@@ -2,6 +2,7 @@
 //! (`physics/.../solver/*.kt`).
 
 pub mod blocks;
+pub mod blocks_oracle;
 pub mod bones;
 pub mod color_order;
 pub mod fiber;

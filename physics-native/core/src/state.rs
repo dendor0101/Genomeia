@@ -277,6 +277,40 @@ pub struct BodyState {
     pub tear_queue_n: usize,
     pub torn_total: i32,
     pub tear_queue_quiet: i32,
+    // --- УПАКОВКА ПО МЕСТУ (rebuild_after_tear; BodyState.kt «задача без пересборок мира», 28.11.2026) ---
+    /// Записей рабочих связей, которые выбросила бы полная упаковка, а упаковка по месту оставила (`deferredDeadCons`).
+    pub deferred_dead_cons: usize,
+    /// То же у треугольников (`deferredDeadTris`).
+    pub deferred_dead_tris: usize,
+    /// Связи с поднятым `link_torn` с прошлой упаковки (`tornMarks`): упаковка снимает пометку по этому списку.
+    pub torn_marks: Vec<i32>,
+    pub torn_mark_n: usize,
+    /// Поднимала ли диагностика `tri_inverted` с прошлой упаковки (`triInvertedAny`; в Rust диагностики нет — всегда false).
+    pub tri_inverted_any: bool,
+    /// Рёбра и треугольники (по номеру описания), чьи мёртвые записи учла прошлая упаковка по месту (`edgeSettled`,
+    /// `triSettled`).
+    pub edge_settled: Vec<bool>,
+    pub tri_settled: Vec<bool>,
+    /// Дописанное тело застало в списках погибших с прошлой упаковки: ближайшая упаковка — полная (`blocksHoldDead`).
+    pub blocks_hold_dead: bool,
+    /// ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (topology/deferred.rs, `record_tail_*`; `tailCon*`/`tailTri*` в BodyState.kt).
+    /// Полная упаковка сдвигала записи на тике разрыва, и места за новой длиной хранили значения записей с того тика;
+    /// новое тело наследует их (выдержку пластики, возраст дорастания, волокно). Упаковка по месту сдвигает позже,
+    /// поэтому значения будущего хвоста запоминаются на тике, где сдвинула бы полная, и кладутся на место при сдвиге.
+    /// Мест хвоста [top − n, top): top — длина списка на прошлой сверке раскладок, n — сколько мест записано (буферы — от
+    /// верхнего места вниз); end — номер в нашем списке, за которым одни погибшие с прошлой упаковки.
+    pub tail_con_top: usize,
+    pub tail_con_n: usize,
+    pub tail_con_end: usize,
+    pub tail_con_hold: Vec<i8>,
+    pub tail_con_grow_age: Vec<i8>,
+    pub tail_con_fiber: Vec<f32>,
+    pub tail_tri_top: usize,
+    pub tail_tri_n: usize,
+    pub tail_tri_end: usize,
+    pub tail_tri_hold: Vec<i8>,
+    /// Только для оракулов упаковки (`forceFullPacking`): каждая упаковка — полная, как до 28.11.2026.
+    pub force_full_packing: bool,
 
     // --- временные связи роста (TempLinks.kt) ---
     pub temp_retire_start: Vec<i32>,
@@ -573,6 +607,25 @@ impl BodyState {
             tear_queue_n: 0,
             torn_total: 0,
             tear_queue_quiet: 0,
+            deferred_dead_cons: 0,
+            deferred_dead_tris: 0,
+            torn_marks: vec![0; 16],
+            torn_mark_n: 0,
+            tri_inverted_any: false,
+            edge_settled: Vec::new(),
+            tri_settled: Vec::new(),
+            blocks_hold_dead: false,
+            tail_con_top: 0,
+            tail_con_n: 0,
+            tail_con_end: 0,
+            tail_con_hold: Vec::new(),
+            tail_con_grow_age: Vec::new(),
+            tail_con_fiber: Vec::new(),
+            tail_tri_top: 0,
+            tail_tri_n: 0,
+            tail_tri_end: 0,
+            tail_tri_hold: Vec::new(),
+            force_full_packing: false,
             temp_retire_start: Vec::new(),
             temp_retire_edge: Vec::new(),
             temp_retire_other: Vec::new(),

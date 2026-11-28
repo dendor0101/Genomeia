@@ -1,0 +1,93 @@
+package io.github.some_example_name.physics
+
+import io.github.some_example_name.physics.rust.RustPhysics
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+
+/**
+ * ДОПИСЫВАНИЕ БЛОКОВ В RUST (задача «без пересборок мира», 28.11.2026): сцена BlockAppendOracleTest — растущее тело,
+ * гибель клеток, разрывы, рождения, тела разного размера (один блок, несколько блоков со своим набором швов, с костью)
+ * и свободные частицы — на паре миров Kotlin и Rust. Каждый тик — сверка отпечатков; после каждого дописывания Rust
+ * сравнивает свою раскладку по месту с полной сборкой на том же состоянии (RustWorld.blocksMatchFullBuild). Kotlin
+ * сверяет то же своё в BlockAppendOracleTest — вместе это «Rust по месту = Kotlin по месту = полная сборка».
+ */
+class RustBlockAppendParityTest {
+    @Before
+    fun needLibrary() {
+        assumeTrue("нет библиотеки физики Rust: ${RustPhysics.loadError}", RustPhysics.available)
+    }
+
+    private fun body(x0: Float, y0: Float, cols: Int, rows: Int, bone: Boolean = false): BodyDefinition =
+        RustScenes.lattice(cols, rows, x0, y0, bones = if (bone) listOf(IntArray(cols) { it + cols }) else emptyList())
+
+    private fun scene(p: RustScenes.Pair) {
+        val st = p.k.state
+        val grow = body(0f, 0f, 24, 22)
+        val born = BooleanArray(grow.count) { it < grow.count / 2 }
+        val growId = p.k.addBody(grow, born); p.r.addBody(grow, born)
+        val boned = body(1.2f, 0f, 8, 6, bone = true)
+        p.k.addBody(boned); p.r.addBody(boned)
+        p.check("начало")
+        var incremental = 0
+        for (round in 0 until 14) {
+            repeat(2) { p.step("круг $round") }
+            // Гибель клетки и разрыв — правят наборы по ходу тика (края контура, изгибы, пределы — в хвост).
+            val first = p.k.bodyFirst(growId)
+            val cell = first + (round * 37) % (grow.count / 2)
+            if (!st.cellDead[cell]) { p.k.kill(cell); p.r.kill(cell) }
+            val ec = st.baked.edgeCount
+            var e = (round * 7919) % ec
+            for (guard in 0 until ec) { if (!st.baked.edgeDead[e]) break; e = (e + 1) % ec }
+            if (!st.baked.edgeDead[e]) { p.k.killEdge(e); p.r.killEdgeNow(e) }
+            p.step("круг $round, разрыв")
+            // Рождение: нерождённая клетка рядом с рождённой.
+            for (k in grow.count / 2 until grow.count) {
+                val c = first + k
+                if (!p.k.isUnborn(c)) continue
+                var near = false
+                for (s in st.baked.vertStart[c] until st.baked.vertStart[c + 1]) {
+                    val u = st.baked.vertOther[s]
+                    if (!st.cellDead[u] && !st.cellUnborn[u]) { near = true; break }
+                }
+                if (near) { p.k.activate(c); p.r.activate(c); break }
+            }
+            p.step("круг $round, рождение")
+            val byPlace = st.tearQueueN == 0 && st.baked.trianglesGone == 0
+            val cols = if (round % 3 == 0) 30 else 6 + round
+            val rows = if (round % 3 == 0) 20 else 5
+            val def = body(2.5f + round * 0.9f, 1.5f, cols, rows, bone = round % 2 == 1)
+            p.k.addBody(def); p.r.addBody(def)
+            if (byPlace) incremental++
+            p.check("круг $round, тело")
+            assertTrue("круг $round: раскладка Rust по месту ≠ полной сборке (подробности — в stderr)", p.r.blocksMatchFullBuild())
+            // Свободные частицы: пул растёт телом-пулом из одиночек — они продолжают последний блок одиночек.
+            repeat(40) { val x = 3f + round * 0.9f + it * 0.05f; p.k.addFree(x, 3f, RustScenes.R); p.r.addFree(x, 3f, RustScenes.R) }
+            p.check("круг $round, свободные")
+            assertTrue("круг $round, свободные: раскладка Rust по месту ≠ полной сборке", p.r.blocksMatchFullBuild())
+        }
+        assertTrue("путь по месту не пройден ни разу ($incremental)", incremental >= 5)
+        // После дописываний мир живёт дальше: разрывы, гибель и упаковка на раскладке по месту.
+        for (t in 0 until 30) {
+            if (t % 5 == 0) {
+                val ec = st.baked.edgeCount
+                var e = (t * 104729) % ec
+                for (guard in 0 until ec) { if (!st.baked.edgeDead[e]) break; e = (e + 1) % ec }
+                if (!st.baked.edgeDead[e]) { p.k.killEdge(e); p.r.killEdgeNow(e) }
+            }
+            p.step("после дописываний")
+        }
+    }
+
+    @Test
+    fun appendedBlocksMatchKotlinAndFullBuild() {
+        RustScenes.Pair(contacts = true).use { scene(it) }
+    }
+
+    /** То же с воркерами Rust: швы сдвигаются, черновики воркеров собираются заново, параллельный обход новых блоков. */
+    @Test
+    fun appendedBlocksWithWorkersMatch() {
+        RustScenes.Pair(RustScenes.withWorkers(4), contacts = true).use { scene(it) }
+    }
+}

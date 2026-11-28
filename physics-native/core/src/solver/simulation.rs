@@ -77,6 +77,8 @@ impl BodyState {
         self.con_muscle = vec![0; lc];
         self.con_edge = vec![0; lc];
         self.con_count = self.fill_constraints();
+        // Списки новые: мёртвых записей и пометок упаковки по месту нет (rebuild_after_tear).
+        self.clear_deferred_packing();
         self.tri_muscle = (0..self.tri_count).map(|t| self.muscle_of_tri(self.tri_a[t], self.tri_b[t], self.tri_c[t])).collect();
         self.tri_inverted = vec![false; self.tri_count];
         self.cell_scale = vec![1.0; n];

@@ -1,0 +1,80 @@
+//! ДОПИСЫВАНИЕ БЛОКОВ = ПОЛНАЯ СБОРКА (`BlockAppendOracleTest.kt`, задача «без пересборок мира», 28.11.2026): раскладка,
+//! которую ведёт [BodyState::append_constraint_blocks], против [BodyState::initialize_constraint_blocks] на том же
+//! состоянии. Только для тестов (операция 151 обвязки): блоки частиц, наборы швов, прогоны, «в один поток»,
+//! бодрствующие, места треугольников и состав с порядком каждого набора.
+
+use crate::solver::blocks::{BlockIndex, ConstraintBlocks, DenseBlockIndex};
+use crate::state::BodyState;
+
+impl BodyState {
+    /// Первое расхождение раскладки по месту с полной сборкой или None. Раскладка по месту остаётся на месте; черновики
+    /// воркеров сбрасываются, как после сборки.
+    pub fn blocks_mismatch_full(&mut self) -> Option<String> {
+        let inc = self.constraint_blocks.take()?;
+        self.initialize_constraint_blocks();
+        let full = self.constraint_blocks.take().expect("полная сборка");
+        self.constraint_blocks = Some(inc);
+        self.local_boundary.attached = true;
+        self.parallel = crate::solver::parallel::ParallelState::default();
+        let a = self.constraint_blocks.as_ref().unwrap();
+        self.compare_layouts(&full, a)
+    }
+
+    fn compare_layouts(&self, f: &ConstraintBlocks, a: &ConstraintBlocks) -> Option<String> {
+        macro_rules! same {
+            ($what:expr, $x:expr, $y:expr) => {
+                if $x != $y {
+                    return Some(format!("{}: полная {:?}, по месту {:?}", $what, $x, $y));
+                }
+            };
+        }
+        same!("блоков", f.block_count, a.block_count);
+        same!("первый шов", f.seam, a.seam);
+        same!("наборов", f.buckets, a.buckets);
+        for i in 0..self.n {
+            same!(format!("блок частицы {i}"), f.particle_block[i], a.particle_block[i]);
+        }
+        for b in 0..=f.block_count {
+            same!(format!("первая частица блока {b}"), f.first_particle[b], a.first_particle[b]);
+        }
+        for b in 0..f.block_count {
+            same!(format!("шов блока {b}"), f.seam_bucket[b], a.seam_bucket[b]);
+            same!(format!("прогон блока {b}"), f.body_run_of[b], a.body_run_of[b]);
+            same!(format!("один поток блока {b}"), f.serial_block[b], a.serial_block[b]);
+            same!(format!("бодрствующих в блоке {b}"), f.awake[b], a.awake[b]);
+        }
+        same!("блоков в один поток", f.serial_blocks, a.serial_blocks);
+        for b in 0..f.buckets {
+            same!(format!("связи набора {b}"), dense(&f.links, b), dense(&a.links, b));
+            same!(format!("площади набора {b}"), dense(&f.areas, b), dense(&a.areas, b));
+            same!(format!("пределы набора {b}"), linked(&f.limits, b), linked(&a.limits, b));
+            same!(format!("кости набора {b}"), linked(&f.bones, b), linked(&a.bones, b));
+            same!(format!("изгибы набора {b}"), linked(&f.bends, b), linked(&a.bends, b));
+            same!(format!("створки набора {b}"), linked(&f.flaps, b), linked(&a.flaps, b));
+            same!(format!("места контура набора {b}"), linked(&f.edges, b), linked(&a.edges, b));
+        }
+        for t in 0..self.tri_count {
+            let id = self.tri_id[t] as usize;
+            same!(format!("место треугольника {id}"), f.triangle_slot[id], a.triangle_slot[id]);
+        }
+        None
+    }
+}
+
+/// Живые номера набора [b] плотного индекса — в порядке обхода.
+fn dense(d: &DenseBlockIndex, b: usize) -> Vec<i32> {
+    let from = d.start[b] as usize;
+    let to = from + d.count[b] as usize;
+    d.items[from..to].iter().copied().filter(|&id| id >= 0).collect()
+}
+
+/// Номера набора [b] связного индекса — в порядке списка.
+fn linked(index: &BlockIndex, b: usize) -> Vec<i32> {
+    let mut r = Vec::new();
+    let mut c = index.head[b];
+    while c >= 0 {
+        r.push(c);
+        c = index.next[c as usize];
+    }
+    r
+}

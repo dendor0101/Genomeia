@@ -21,6 +21,9 @@ impl BodyState {
     /// [bone_on] — какие кости включены (мутация в кость).
     pub fn append_body(&mut self, def: &BodyDefinition, born: Option<&[bool]>, bone_on: Option<&[bool]>) {
         assert!(self.n > 0, "первое тело загружается load, дописывается — следующее");
+        // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
+        // полная упаковка выбросила их на своём тике (topology/deferred.rs).
+        self.relabel_pack_deferred();
         let n0 = self.n;
         let l0 = self.body.link_count();
         let t0 = self.body.tri_count();
@@ -316,6 +319,8 @@ impl BodyState {
         }
 
         // --- поверхность и контур: только новые вершины ---
+        // Где начинаются изгибы, створки и места контура нового тела (дописывание блоков, append_constraint_blocks).
+        let (bend0, flap0, edge0) = (self.local_boundary.bend.count, self.local_boundary.flap.count, self.local_boundary.count);
         self.local_boundary.detach_blocks();
         self.local_surface.grow(n, &self.baked);
         self.local_boundary.grow(n, &self.baked);
@@ -351,10 +356,22 @@ impl BodyState {
             self.contact_pressure_n = vec![0; n];
         }
 
-        // --- блоки решателя: заново, как при загрузке ---
-        self.constraint_blocks = None;
-        self.initialize_constraint_blocks();
+        // --- блоки решателя: по новому телу (append_constraint_blocks); полной сборкой — только если в списках есть
+        // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. blocks_hold_dead) ---
+        if self.constraint_blocks.is_some() && self.tear_queue_n == 0 && self.baked.triangles_gone == 0 {
+            self.append_constraint_blocks(n0, con0, tri0, b0, bend0, flap0, edge0);
+            // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
+            self.parallel = crate::solver::parallel::ParallelState::default();
+        } else {
+            self.constraint_blocks = None;
+            self.initialize_constraint_blocks();
+        }
         self.rebuild_temp_retire();
+        // Погибшие с прошлой упаковки снова в блоках (сборка блоков берёт все записи списков): снимет их только сдвиг
+        // полной упаковки — ближайшая будет полной (rebuild_after_tear).
+        if self.tear_queue_n > 0 || self.baked.triangles_gone > 0 {
+            self.blocks_hold_dead = true;
+        }
         self.structure_version = self.structure_version.wrapping_add(1);
     }
 

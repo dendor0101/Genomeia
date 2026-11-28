@@ -656,6 +656,38 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
         149 => return yes(w.state.baked.edge_dead[iu]),
         // Частиц удалённых тел до уплотнения (PhysicsWorld.removedParticles): у фасада с Rust счётчик Kotlin не ведётся.
         150 => return w.removed_particles as f64,
+        // Дописывание блоков = полная сборка (тесты: RustBlockAppendParityTest): 0 — раскладка по месту совпала с полной
+        // сборкой на том же состоянии; 1 — нет, первое расхождение — в stderr.
+        151 => {
+            return match w.state.blocks_mismatch_full() {
+                None => 0.0,
+                Some(what) => {
+                    eprintln!("раскладка блоков Rust по месту ≠ полной сборке: {what}");
+                    1.0
+                }
+            };
+        }
+        // Оракулы упаковки (только тесты: RustPackingTailParityTest, PackingTailOracleTest основной сессии): каждая
+        // упаковка полная (`forceFullPacking`); выдержка пластики связи и треугольника по номеру записи; цель дорастания
+        // связи i со значением a — массив сперва ровно до j мест, как `conGrowTarget.copyOf(conA.size)` в тесте Kotlin.
+        152 => w.state.force_full_packing = a != 0.0,
+        153 => {
+            if iu < w.state.con_hold.len() {
+                w.state.con_hold[iu] = j as i8;
+            }
+        }
+        154 => {
+            if iu < w.state.tri_hold.len() {
+                w.state.tri_hold[iu] = j as i8;
+            }
+        }
+        155 => {
+            let g = &mut w.state.con_grow_target;
+            if g.len() < ju {
+                g.resize(ju, 0.0);
+            }
+            g[iu] = af;
+        }
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0

@@ -37,6 +37,29 @@ rust, при этом что бы это побитово совпало с ве
 
   Свободная частица (+/−) — около нуля у обоих. Второй процесс Rust на S24 поймал шумную медиану шага без событий
   (11.1 мс), его прибавки в таблицу не взяты.
+- **Перенос в Rust правки основной сессии** (`1752df6a`, `docs/physics/no-rebuild-plan.md`) — побитово, по её рабочей
+  копии, затем сверено с коммитом (отличие — только счётчики версий наборов для выгрузки на карту CUDA, на счёт не
+  влияют; в Rust не нужны):
+  - упаковка по месту: `rebuild_after_tear` (topology/runtime.rs) — на тех же тиках, что и полная, но без сдвига
+    списков; полная (`pack_working_lists`, прежний код) — при 1/8 отложенных записей или `blocks_hold_dead`;
+    `mark_link_torn` во всех местах разрыва; `BoundaryLinkLimits::normalize/remap`; уплотнение выбрасывает отложенные
+    фильтром (`kept_edge`, `kept_triangle`); чистая перенумерация перед дописыванием — topology/deferred.rs;
+  - дописывание блоков по месту: `append_constraint_blocks` (solver/iteration.rs), `ConstraintBlocks::append_particles`,
+    сдвиг наборов швов во всех индексах (`shift_buckets`), сегменты новых наборов в конец (`append_segments`),
+    выравнивание наборов, куда дописывали не по порядку (`sort_unsorted`), `compute_serial_blocks_from` (solver/blocks.rs,
+    solver/parallel.rs);
+  - проверка «по месту = полная сборка» и в Rust: solver/blocks_oracle.rs, операция 151 (договор ABI 11), тест
+    `RustBlockAppendParityTest` — сцена `BlockAppendOracleTest` основной сессии на паре Kotlin–Rust (1 и 4 воркера Rust),
+    после каждого тела Rust сверяет свою раскладку с полной сборкой. Тест проверен мутантом: без `sort_unsorted` он
+    падает на первом же теле («пределы набора 1»), а сверка отпечатков Kotlin–Rust в этот момент расхождения ещё не видит;
+  - починка основной сессии `eaf60b63` (хвост списков и окно коротких массивов дорастания): `record_tail_cons/tris`,
+    `restore_tail_cons/tris`, `aux_lists_short`, `queued_dead_cons` (topology/deferred.rs), их места в
+    `rebuild_after_tear`, `settle_*_in_place`, `pack_working_lists` и `relabel_pack_deferred`; крючок
+    `force_full_packing`. Тест `RustPackingTailParityTest` — обе сцены `PackingTailOracleTest` на паре Kotlin–Rust
+    (выдержка пластики и цели дорастания переписываются в обоих мирах одинаково — операции 152–155, только для
+    тестов) и третья — обе стороны с полной упаковкой на каждом тике. Запас ёмкости массивов частиц (`Capacity.kt`) Rust
+    не повторяет: Vec и так растёт с запасом, а у массивов частиц места нового тела у обоих — значения по умолчанию.
+  - ветка основной сессии (`1752df6a` + `eaf60b63`) влита в rust-port коммитом `98194a8c`.
 
 ## Итог на 27.11, ночь: сборка для игроков (кратко для автора)
 

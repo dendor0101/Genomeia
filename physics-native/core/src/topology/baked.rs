@@ -26,6 +26,10 @@ pub struct BakedTopology {
     pub inverted_ticks: Vec<i8>,
     pub triangle_revision: i64,
     pub live_triangle_count: i32,
+    /// Треугольники, выбывшие из рабочего списка с прошлого обнуления (`trianglesGone`): номера —
+    /// `gone_triangles[..triangles_gone]` (упаковка по месту, `BodyState::rebuild_after_tear`).
+    pub triangles_gone: usize,
+    pub gone_triangles: Vec<i32>,
     pub tri_use: Vec<i32>,
     pub dirty_vertices: Vec<i32>,
     dirty: Vec<bool>,
@@ -406,7 +410,19 @@ impl BakedTopology {
     pub fn forget_tri_unborn(&mut self, t: usize) {
         if self.is_tri_unborn(t) {
             self.tri_unborn[t] = false;
+            self.note_gone(t);
         }
+    }
+
+    /// Треугольник выбыл из рабочего списка (погиб живой, забыт нерождённый) — `noteGone`: по списку упаковка по месту
+    /// ведёт `deferred_dead_tris` и пометки `tri_settled` (задача «без пересборок мира», 28.11.2026).
+    fn note_gone(&mut self, t: usize) {
+        if self.triangles_gone == self.gone_triangles.len() {
+            let cap = (self.triangles_gone * 2).max(16);
+            self.gone_triangles.resize(cap, 0);
+        }
+        self.gone_triangles[self.triangles_gone] = t as i32;
+        self.triangles_gone += 1;
     }
 
     pub fn revive(&mut self, e: usize) -> bool {
@@ -464,6 +480,7 @@ impl BakedTopology {
         self.triangle_revision += 1;
         self.inverted_ticks.fill(0);
         self.live_triangle_count = body.tri_count() as i32;
+        self.triangles_gone = 0;
         self.tri_use.copy_from_slice(&self.use_init);
         self.bare_edges = 0;
         for e in 0..self.tri_use.len() {
@@ -496,6 +513,7 @@ impl BakedTopology {
             return false;
         }
         self.tri_alive[t] = false;
+        self.note_gone(t);
         self.triangle_revision += 1;
         self.inverted_ticks[t] = 0;
         self.live_triangle_count -= 1;

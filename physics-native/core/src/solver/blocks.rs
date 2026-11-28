@@ -33,6 +33,12 @@ pub struct BlockIndex {
     color_items: Vec<Vec<i32>>,
     pub color_count: Vec<i32>,
     color_stale: Vec<bool>,
+    /// Набор, куда после сборки дописали номер меньше хвостового (`unsorted`; задача «без пересборок мира», 28.11.2026):
+    /// полная сборка кладёт номера по возрастанию, и дописывание тела вместо неё выравнивает такие наборы
+    /// ([Self::sort_unsorted]).
+    unsorted: Vec<bool>,
+    unsorted_list: Vec<i32>,
+    unsorted_n: usize,
 }
 
 impl BlockIndex {
@@ -49,7 +55,102 @@ impl BlockIndex {
             color_items: vec![Vec::new(); blocks],
             color_count: vec![0; blocks],
             color_stale: vec![true; blocks],
+            unsorted: vec![false; blocks],
+            unsorted_list: vec![0; 16],
+            unsorted_n: 0,
         }
+    }
+
+    fn mark_unsorted(&mut self, b: usize) {
+        self.unsorted[b] = true;
+        if self.unsorted_n == self.unsorted_list.len() {
+            let cap = (self.unsorted_n * 2).max(16);
+            self.unsorted_list.resize(cap, 0);
+        }
+        self.unsorted_list[self.unsorted_n] = b as i32;
+        self.unsorted_n += 1;
+    }
+
+    /// `shiftBuckets`: наборы швов [old_seam, old_buckets) — на [delta] номеров дальше, всего наборов [new_buckets]
+    /// (дописанное тело). Владельцы элементов сдвинутых наборов переписываются.
+    pub fn shift_buckets(&mut self, old_seam: usize, old_buckets: usize, delta: usize, new_buckets: usize) {
+        self.head.resize(new_buckets, -1);
+        self.tail.resize(new_buckets, -1);
+        self.dense_items.resize(new_buckets, Vec::new());
+        self.dense_dirty.resize(new_buckets, true);
+        self.dense_count.resize(new_buckets, 0);
+        self.color_items.resize(new_buckets, Vec::new());
+        self.color_count.resize(new_buckets, 0);
+        self.color_stale.resize(new_buckets, true);
+        self.unsorted.resize(new_buckets, false);
+        if delta > 0 {
+            for b in (old_seam..old_buckets).rev() {
+                let nb = b + delta;
+                self.head[nb] = self.head[b];
+                self.tail[nb] = self.tail[b];
+                self.dense_items[nb] = std::mem::take(&mut self.dense_items[b]);
+                self.dense_dirty[nb] = self.dense_dirty[b];
+                self.dense_count[nb] = self.dense_count[b];
+                self.color_items[nb] = std::mem::take(&mut self.color_items[b]);
+                self.color_count[nb] = self.color_count[b];
+                self.color_stale[nb] = self.color_stale[b];
+                self.unsorted[nb] = self.unsorted[b];
+                self.head[b] = -1;
+                self.tail[b] = -1;
+                self.dense_dirty[b] = true;
+                self.dense_count[b] = 0;
+                self.color_count[b] = 0;
+                self.color_stale[b] = true;
+                self.unsorted[b] = false;
+                let mut c = self.head[nb];
+                while c >= 0 {
+                    self.owner[c as usize] = nb as i32;
+                    c = self.next[c as usize];
+                }
+            }
+        }
+        for k in 0..self.unsorted_n {
+            if self.unsorted_list[k] as usize >= old_seam {
+                self.unsorted_list[k] += delta as i32;
+            }
+        }
+    }
+
+    /// `sortUnsorted`: списки наборов, куда дописывали не по возрастанию, — по возрастанию номеров (как их кладёт полная
+    /// сборка). Плотная копия и раскраска таких наборов — заново.
+    pub fn sort_unsorted(&mut self) {
+        let mut scratch: Vec<i32> = Vec::new();
+        for k in 0..self.unsorted_n {
+            let b = self.unsorted_list[k] as usize;
+            if !self.unsorted[b] {
+                continue;
+            }
+            self.unsorted[b] = false;
+            scratch.clear();
+            let mut c = self.head[b];
+            while c >= 0 {
+                scratch.push(c);
+                c = self.next[c as usize];
+            }
+            scratch.sort_unstable();
+            let mut p: i32 = -1;
+            for &id in &scratch {
+                self.prev[id as usize] = p;
+                if p < 0 {
+                    self.head[b] = id;
+                } else {
+                    self.next[p as usize] = id;
+                }
+                p = id;
+            }
+            if p >= 0 {
+                self.next[p as usize] = -1;
+                self.tail[b] = p;
+            }
+            self.dense_dirty[b] = true;
+            self.color_stale[b] = true;
+        }
+        self.unsorted_n = 0;
     }
 
     #[inline]
@@ -121,6 +222,8 @@ impl BlockIndex {
         self.owner.fill(-1);
         self.dense_dirty.fill(true);
         self.color_stale.fill(true);
+        self.unsorted.fill(false);
+        self.unsorted_n = 0;
     }
 
     pub fn add(&mut self, id: i32, block: i32) {
@@ -132,6 +235,10 @@ impl BlockIndex {
             return;
         }
         let b = block as usize;
+        let last = self.tail[b];
+        if last >= 0 && id < last && !self.unsorted[b] {
+            self.mark_unsorted(b);
+        }
         self.owner[idu] = block;
         self.next[idu] = -1;
         self.prev[idu] = self.tail[b];
@@ -202,6 +309,11 @@ impl BlockIndex {
             self.prev[q] = to;
         }
         self.owner[fu] = -1;
+        // Новый номер на старом месте может встать не по возрастанию (место контура, перенесённое на удалённое).
+        let (p, q) = (self.prev[tu], self.next[tu]);
+        if ((p >= 0 && p > to) || (q >= 0 && q < to)) && !self.unsorted[b] {
+            self.mark_unsorted(b);
+        }
     }
 
     fn grow(&mut self, need: usize) {
@@ -231,6 +343,12 @@ pub struct DenseBlockIndex {
     pub color_items: Vec<i32>,
     pub color_count: Vec<i32>,
     color_stale: Vec<bool>,
+    /// Конец занятой части [items] (`itemsEnd`): за ним — место под сегменты дописанных наборов. ДОПИСЫВАНИЕ (задача
+    /// «без пересборок мира», 28.11.2026): новое тело получает свои наборы, их сегменты ложатся в конец [items]
+    /// ([append_segments]); сегменты старых наборов не трогаются. Сегменты наборов не обязаны лежать подряд в порядке
+    /// номеров набора — обход читает набор от start[b]. Наборы швов сдвигаются на число новых блоков
+    /// ([shift_buckets]), как их номера при полной сборке.
+    items_end: i32,
 }
 
 impl DenseBlockIndex {
@@ -248,6 +366,113 @@ impl DenseBlockIndex {
             color_items: Vec::new(),
             color_count: vec![0; blocks],
             color_stale: vec![true; blocks],
+            items_end: 0,
+        }
+    }
+
+    /// `shiftBuckets`: наборы швов [old_seam, old_buckets) — на [delta] номеров дальше (перед ними встали новые
+    /// блоки), всего наборов — [new_buckets]; новые наборы пусты. Владельцы элементов швов переписываются: O(элементов
+    /// швов).
+    pub fn shift_buckets(&mut self, old_seam: usize, old_buckets: usize, delta: usize, new_buckets: usize) {
+        self.start.resize(new_buckets, 0);
+        self.count.resize(new_buckets, 0);
+        self.live_count.resize(new_buckets, 0);
+        self.color_count.resize(new_buckets, 0);
+        self.dirty.resize(new_buckets, false);
+        self.color_stale.resize(new_buckets, true);
+        // Сверху вниз: место b + delta уже освобождено ходом прежнего набора, поэтому перекрытие безопасно.
+        if delta > 0 {
+            for b in (old_seam..old_buckets).rev() {
+                let nb = b + delta;
+                self.start[nb] = self.start[b];
+                self.count[nb] = self.count[b];
+                self.live_count[nb] = self.live_count[b];
+                self.color_count[nb] = self.color_count[b];
+                self.dirty[nb] = self.dirty[b];
+                self.color_stale[nb] = self.color_stale[b];
+                self.start[b] = 0;
+                self.count[b] = 0;
+                self.live_count[b] = 0;
+                self.color_count[b] = 0;
+                self.dirty[b] = false;
+                self.color_stale[b] = true;
+                let from = self.start[nb] as usize;
+                let to = from + self.count[nb] as usize;
+                for slot in from..to {
+                    let id = self.items[slot];
+                    if id >= 0 {
+                        self.owner[id as usize] = nb as i32;
+                    }
+                }
+            }
+        }
+        // Новые наборы швов в хвосте — пустые, раскраска с нуля.
+        for b in old_buckets + delta..new_buckets {
+            self.color_stale[b] = true;
+        }
+        if self.dirty_blocks.len() < new_buckets {
+            self.dirty_blocks.resize(new_buckets, 0);
+        }
+        for k in 0..self.dirty_count {
+            if self.dirty_blocks[k] as usize >= old_seam {
+                self.dirty_blocks[k] += delta as i32;
+            }
+        }
+    }
+
+    /// `growItems`: ёмкость по номерам элементов до [capacity].
+    pub fn grow_items(&mut self, capacity: usize) {
+        if self.owner.len() >= capacity {
+            return;
+        }
+        self.owner.resize(capacity, -1);
+        self.position.resize(capacity, -1);
+        if self.items.len() < capacity {
+            self.items.resize(capacity, 0);
+            if !self.color_items.is_empty() {
+                self.color_items.resize(capacity, 0);
+            }
+        }
+    }
+
+    /// `appendSegments`: сегменты элементов [from_id, to_id) — все они в новых наборах (owner задан add): новые блоки
+    /// [block_from, block_to) и новые наборы швов [seam_from, seam_to). Сегменты — в конец занятой части, элементы в
+    /// порядке номеров: так их положила бы полная сборка внутри набора.
+    pub fn append_segments(&mut self, from_id: usize, to_id: usize, block_from: usize, block_to: usize, seam_from: usize, seam_to: usize) {
+        for id in from_id..to_id {
+            let b = self.owner[id];
+            if b >= 0 {
+                self.count[b as usize] += 1;
+            }
+        }
+        let mut offset = self.items_end;
+        for b in (block_from..block_to).chain(seam_from..seam_to) {
+            self.start[b] = offset;
+            offset += self.count[b];
+            self.count[b] = 0;
+        }
+        if offset as usize > self.items.len() {
+            let cap = (offset as usize).max(self.items.len() * 2);
+            self.items.resize(cap, 0);
+            if !self.color_items.is_empty() {
+                self.color_items.resize(cap, 0);
+            }
+        }
+        self.items_end = offset;
+        for id in from_id..to_id {
+            let b = self.owner[id];
+            if b < 0 {
+                continue;
+            }
+            let bu = b as usize;
+            let dst = (self.start[bu] + self.count[bu]) as usize;
+            self.count[bu] += 1;
+            self.items[dst] = id as i32;
+            self.position[id] = dst as i32;
+        }
+        for b in (block_from..block_to).chain(seam_from..seam_to) {
+            self.live_count[b] = self.count[b];
+            self.color_stale[b] = true;
         }
     }
 
@@ -281,6 +506,7 @@ impl DenseBlockIndex {
         self.dirty.fill(false);
         self.dirty_count = 0;
         self.color_stale.fill(true);
+        self.items_end = 0;
     }
 
     #[inline]
@@ -301,6 +527,7 @@ impl DenseBlockIndex {
             offset += self.count[b];
             self.count[b] = 0;
         }
+        self.items_end = offset;
         for slot in 0..self.owner.len() {
             let id = slot;
             let b = self.owner[id];
@@ -425,6 +652,30 @@ pub struct ConstraintBlocks {
     /// биту на цвет; между раскрасками — нули. Наборы, которые раскрашиваются одновременно (блоки одной чётности, швы
     /// разных тел, острова), частиц не делят, поэтому массив общий (и у тени острова — тот же). Без цветов пустой.
     pub color_mask: Vec<u64>,
+    // --- ПРОДОЛЖЕНИЕ РАЗБИЕНИЯ (дописывание тела, задача «без пересборок мира», 28.11.2026) ---
+    // Состояние разбиения на последней частице: append_particles продолжает тот же цикл на дописанных частицах, и
+    // выходит то же, что дала бы полная сборка — номера кусков и блоков идут подряд, прежние частицы блоков не меняют.
+    block_size: i32,
+    /// Частиц в последнем блоке.
+    tail_size: i32,
+    /// Кусок (`bakedBodies`) последней частицы и одиночка ли он.
+    tail_body: i32,
+    tail_single: bool,
+    /// Кусков всего: дописанные получают номера дальше.
+    pub body_labels: i32,
+    /// Наборов швов, выданных телам из нескольких блоков (первый совпадает с общим seam).
+    seam_sets: usize,
+    /// Первый набор швов, куда могут лечь связи дописанного тела ([append_particles]): дальше — только новые.
+    pub appended_seam_from: usize,
+}
+
+/// `shifted` (appendParticles): значения по наборам при дописывании тела — блоки [0, old_seam) на месте, швы
+/// [old_seam, old_buckets) на [delta] дальше, остальное (новые блоки и новые наборы швов) — [fill].
+fn shift_per_bucket(a: &mut Vec<i32>, old_seam: usize, old_buckets: usize, delta: usize, new_buckets: usize, fill: i32) {
+    let mut r = vec![fill; new_buckets];
+    r[..old_seam].copy_from_slice(&a[..old_seam]);
+    r[old_seam + delta..old_buckets + delta].copy_from_slice(&a[old_seam..old_buckets]);
+    *a = r;
 }
 
 /// Номер области: мир (всё, кроме островов) и все наборы сразу (`TickScope.kt`).
@@ -596,6 +847,7 @@ impl ConstraintBlocks {
             particle_block[i] = block;
             size += 1;
         }
+        let (tail_size, tail_body, tail_single, body_labels) = (size, body, prev_single, max_body + 1);
         let block_count = (block + 1) as usize;
         let seam = block_count;
         let mut first_particle = vec![0i32; block_count + 1];
@@ -670,7 +922,148 @@ impl ConstraintBlocks {
             island_blocks: Vec::new(),
             island_seams: Vec::new(),
             color_mask: Vec::new(),
+            block_size,
+            tail_size,
+            tail_body,
+            tail_single,
+            body_labels,
+            seam_sets: seams,
+            appended_seam_from: 0,
         }
+    }
+
+    /// `appendParticles`: ДОПИСАТЬ ЧАСТИЦЫ [n0, n) (тело в конце мира; задача «без пересборок мира», 28.11.2026) —
+    /// тем же циклом разбиения, что в [new], с того места, где он остановился: блоки, их первые частицы, наборы швов
+    /// и прогоны тел. [body_of] — куски дописанных частиц (`bakedBodies`) по месту i − n0, номера с [body_labels];
+    /// [labels_end] — конец номеров. Старые блоки не меняются (последний может вырасти, если и он, и новые —
+    /// одиночки); наборы швов сдвигаются на число новых блоков во всех индексах. Возвращает прежнее число блоков.
+    pub fn append_particles(&mut self, n0: usize, n: usize, body_of: &[i32], labels_end: i32) -> usize {
+        let base = self.body_labels;
+        let labels = (labels_end - base) as usize;
+        let mut body_size = vec![0i32; labels];
+        for i in n0..n {
+            body_size[(body_of[i - n0] - base) as usize] += 1;
+        }
+        if self.particle_block.len() < n {
+            let cap = n.max(self.particle_block.len() * 2);
+            self.particle_block.resize(cap, 0);
+        }
+        let (old_blocks, old_seam, old_buckets) = (self.block_count, self.seam, self.buckets);
+        let mut block = old_blocks as i32 - 1;
+        let (mut size, mut body, mut prev_single) = (self.tail_size, self.tail_body, self.tail_single);
+        for i in n0..n {
+            let o = body_of[i - n0];
+            let single = body_size[(o - base) as usize] == 1;
+            if size == self.block_size || (o != body && !(single && prev_single)) {
+                block += 1;
+                size = 0;
+            }
+            body = o;
+            prev_single = single;
+            self.particle_block[i] = block;
+            size += 1;
+        }
+        self.tail_size = size;
+        self.tail_body = body;
+        self.tail_single = prev_single;
+        self.body_labels = labels_end;
+        let new_blocks = (block + 1) as usize;
+        let delta = new_blocks - old_blocks;
+        self.first_particle.resize(new_blocks + 1, 0);
+        for i in (n0..n).rev() {
+            let b = self.particle_block[i];
+            if b as usize >= old_blocks {
+                self.first_particle[b as usize] = i as i32;
+            }
+        }
+        self.first_particle[new_blocks] = n as i32;
+        // Наборы швов и прогоны новых блоков; номера наборов швов старых блоков — на delta дальше.
+        let new_seam = new_blocks;
+        self.seam_bucket.resize(new_blocks, 0);
+        self.body_run_of.resize(new_blocks, 0);
+        for b in 0..old_blocks {
+            self.seam_bucket[b] += delta as i32;
+        }
+        let mut org_blocks = vec![0i32; labels];
+        for b in old_blocks..new_blocks {
+            org_blocks[(body_of[self.first_particle[b] as usize - n0] - base) as usize] += 1;
+        }
+        let mut org_seam = vec![-1i32; labels];
+        let mut org_run = vec![-1i32; labels];
+        // Первое тело из нескольких блоков в мире получает общий набор seam (так нумерует и new): его сегмент до
+        // этого пуст, и раскладывать его можно как новый.
+        self.appended_seam_from = if self.seam_sets == 0 { new_seam } else { old_buckets + delta };
+        for b in old_blocks..new_blocks {
+            let o = (body_of[self.first_particle[b] as usize - n0] - base) as usize;
+            if org_run[o] < 0 {
+                org_run[o] = self.body_runs as i32;
+                self.body_runs += 1;
+                org_seam[o] = if org_blocks[o] > 1 {
+                    let s = (new_seam + self.seam_sets) as i32;
+                    self.seam_sets += 1;
+                    s
+                } else {
+                    new_seam as i32
+                };
+            }
+            self.seam_bucket[b] = org_seam[o];
+            self.body_run_of[b] = org_run[o];
+        }
+        self.serial_block.resize(new_blocks, false);
+        let new_buckets = new_seam + self.seam_sets.max(1);
+        self.block_count = new_blocks;
+        self.seam = new_seam;
+        self.buckets = new_buckets;
+        self.links.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.areas.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.limits.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.bones.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.bends.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.flaps.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        self.edges.shift_buckets(old_seam, old_buckets, delta, new_buckets);
+        // По наборам: сдвиг швов, новые — пустые.
+        shift_per_bucket(&mut self.bucket_scope, old_seam, old_buckets, delta, new_buckets, SCOPE_WORLD);
+        shift_per_bucket(&mut self.near_count, old_seam, old_buckets, delta, new_buckets, 0);
+        {
+            let mut items: Vec<Vec<i32>> = Vec::with_capacity(new_buckets);
+            let mut old = std::mem::take(&mut self.near_items);
+            for b in 0..new_buckets {
+                if b < old_seam {
+                    items.push(std::mem::take(&mut old[b]));
+                } else if b >= old_seam + delta && b < old_buckets + delta {
+                    items.push(std::mem::take(&mut old[b - delta]));
+                } else {
+                    items.push(Vec::new());
+                }
+            }
+            self.near_items = items;
+        }
+        self.awake.resize(new_blocks + 1, 0);
+        for b in old_blocks..=new_blocks {
+            self.awake[b] = 0;
+        }
+        old_blocks
+    }
+
+    /// `growColorMask`: порядок по цветам — маска частиц на мир из [n] частиц (дописывание; раскраска прежних наборов
+    /// остаётся).
+    pub fn grow_color_mask(&mut self, n: usize) {
+        if !self.color_mask.is_empty() && self.color_mask.len() < n {
+            self.color_mask.resize(n, 0);
+        }
+    }
+
+    /// `growTriangleSlots`: ёмкость triangle_slot по номерам треугольников описания (дописывание).
+    pub fn grow_triangle_slots(&mut self, capacity: usize) {
+        if self.triangle_slot.len() < capacity {
+            self.triangle_slot.resize(capacity, -1);
+        }
+    }
+
+    /// `clearNear`: список у порога набора [bucket] пуст, как после сборки (`near_count.fill(0)` в
+    /// initialize_constraint_blocks).
+    pub fn clear_near(&mut self, bucket: usize) {
+        self.near_count[bucket] = 0;
     }
 
     /// `active`: обходит ли текущая область набор [b] — блок бодрствующий и своей области, шов — своей области.
