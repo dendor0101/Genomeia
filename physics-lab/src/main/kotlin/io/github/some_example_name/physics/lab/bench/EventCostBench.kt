@@ -1,6 +1,7 @@
 package io.github.some_example_name.physics.lab.bench
 
 import io.github.some_example_name.physics.BodyDefinition
+import io.github.some_example_name.physics.DBG_APPEND_PARTS
 import io.github.some_example_name.physics.PhysicsConfig
 import io.github.some_example_name.physics.PhysicsWorkers
 import io.github.some_example_name.physics.PhysicsWorld
@@ -62,6 +63,12 @@ fun main(args: Array<String>) {
     val stages = st.dbgTimeNs.size
     val quietStage = LongArray(stages)
     val afterStage = Array(names.size) { LongArray(stages) }
+    // Части самих вызовов уплотнения и дописывания (BodyState.dbgCompactNs, dbgAppendNs) — сумма по кругам после прогрева.
+    // Разбора дописывания нет у сборок до 28.11: стенд гоняется и на них (сверка «до/после»), тогда части не печатаются.
+    val partsOn = try { st.dbgAppendNs.size; DBG_APPEND_PARTS.size; true } catch (_: LinkageError) { false }
+    val compactParts = LongArray(st.dbgCompactNs.size)
+    val appendParts = LongArray(if (partsOn) st.dbgAppendNs.size else 0)
+    var deep = CrowdScene.HASH_SEED
     var round = 0
     fun stepInto(acc: LongArray): Long {
         val before = st.dbgTimeNs.copyOf()
@@ -100,12 +107,24 @@ fun main(args: Array<String>) {
         val drop = lastFree; lastFree = id
         callNs[4][r] = time { if (drop >= 0) world.removeFree(drop) }; afterNs[4][r] = stepInto(afterStage[4])
 
+        // Новое тело — копия тела kr, пока в списках лежат записи погибших этого круга (упаковка по месту их ещё не
+        // выбросила): так в игре — рождение организма посреди разрывов, а не сразу после уплотнения. Потом прежний
+        // экземпляр удаляется, и мир уплотняется (если набралось).
         val kr = pick(r, 1, grow, bodies.size)
+        var fresh = -1
+        callNs[7][r] = time { fresh = world.addBody(bodies[kr]) }
+        if (r >= from && partsOn) for (k in appendParts.indices) appendParts[k] += st.dbgAppendNs[k]
+        // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
+        deep = deepHash(deep, st)
+        afterNs[7][r] = stepInto(afterStage[7])
         callNs[5][r] = time { world.removeBody(ids[kr]) }; afterNs[5][r] = stepInto(afterStage[5])
-        callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = stepInto(afterStage[6])
-        callNs[7][r] = time { ids[kr] = world.addBody(bodies[kr]) }; afterNs[7][r] = stepInto(afterStage[7])
+        ids[kr] = fresh
+        callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }
+        if (r >= from && partsOn) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
+        afterNs[6][r] = stepInto(afterStage[6])
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
+        deep = deepHash(deep, st)
     }
     st.dbgTimeOn = false
 
@@ -125,7 +144,41 @@ fun main(args: Array<String>) {
         println("EVENT_STAGES %-18s %s; вне таймеров %+.2f мс".format(names[k],
             top.joinToString("; ") { "%s %+.2f".format(st.dbgTimeNames[it], diff[it]) }, outside))
     }
+    // Куда уходит сам вызов (среднее за круг): уплотнение — части WorldCompaction, дописывание — DBG_APPEND_PARTS.
+    val compactNames = arrayOf("разрывы", "карты и описание", "массивы и списки", "топология", "контур и поверхность",
+        "сон и пределы", "контакты", "решатель")
+    println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
+    if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
     println("EVENT_HASH %016x".format(hash))
+    println("EVENT_DEEP %016x".format(deep))
+}
+
+/**
+ * Отпечаток живых записей рабочих списков вместе с тем, что положение частиц выдаёт не сразу: выдержка пластики,
+ * возраст и цель дорастания, пометка инверсии. Записи погибших рёбер и треугольников пропускаются: упаковка по месту
+ * держит их в списках дольше прежней, а живые идут в том же порядке. Поля — те, что есть и у сборок до 28.11.
+ */
+private fun deepHash(h0: Long, st: io.github.some_example_name.physics.BodyState): Long {
+    var h = h0
+    fun mix(v: Long) { h = (h xor v) * -7046029254386353131L }
+    val dead = st.baked.edgeDead; val unborn = st.baked.edgeUnborn
+    for (c in 0 until st.conCount) {
+        val e = st.conEdge[c]
+        if (dead[e] && !(e < unborn.size && unborn[e])) continue
+        mix(st.conA[c].toLong()); mix(st.conB[c].toLong()); mix(st.conRest[c].toRawBits().toLong())
+        mix(if (c < st.conHold.size) st.conHold[c].toLong() else -1L)
+        mix(if (c < st.conGrowAge.size) st.conGrowAge[c].toLong() else -1L)
+        mix(if (c < st.conGrowTarget.size) st.conGrowTarget[c].toRawBits().toLong() else -1L)
+    }
+    val alive = st.baked.triAlive; val triUnborn = st.baked.triUnborn
+    for (t in 0 until st.triCount) {
+        val id = st.triId[t]
+        if (!alive[id] && !(id < triUnborn.size && triUnborn[id])) continue
+        mix(id.toLong()); mix(st.triRestArea2[t].toRawBits().toLong())
+        mix(if (t < st.triHold.size) st.triHold[t].toLong() else -1L)
+        mix(if (t < st.triInverted.size && st.triInverted[t]) 1L else 0L)
+    }
+    return h
 }
 
 /** Тело в кругу [r]: номера 1…size−1 кроме растущего [skip]; [salt] разводит выбор для разных событий. */

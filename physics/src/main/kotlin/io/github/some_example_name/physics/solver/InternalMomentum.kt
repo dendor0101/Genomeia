@@ -47,12 +47,27 @@ package io.github.some_example_name.physics
  * частицы инерция — квадрат ошибки округления центра масс, и поворот по ней — шум, делённый на шум (22.11,
  * физика во float). Суммы по группам — в double: их мало, а частица от этого дороже не становится.
  */
-class InternalMomentum(val n: Int, minSpinArm: Float) {
+class InternalMomentum(n: Int, minSpinArm: Float) {
+    /** Частиц мира. Растёт дописыванием тела ([resize]); черновики подшага — с запасом ёмкости. */
+    var n = n; private set
     private val minArm2 = minSpinArm.toDouble() * minSpinArm
-    private val snapX = FloatArray(n)
-    private val snapY = FloatArray(n)
+    private var snapX = FloatArray(n)
+    private var snapY = FloatArray(n)
     /** Организм каждой клетки на начало подшага и первая клетка каждого такого организма. */
-    private val startOrg = IntArray(n)
+    private var startOrg = IntArray(n)
+
+    /**
+     * Мир дописал тело: частиц теперь [newN]. Всё здесь — черновики подшага (mark пишет их до чтения), поэтому прежнее
+     * содержимое не важно; заводить объект заново значило бы выделять массивы на весь мир при каждом рождении
+     * (задача «без пересборок мира», 28.11.2026).
+     */
+    fun resize(newN: Int) {
+        if (snapX.size < newN) {
+            val cap = grownCapacity(snapX.size, newN)
+            snapX = FloatArray(cap); snapY = FloatArray(cap); startOrg = IntArray(cap)
+        }
+        n = newN
+    }
     private var startFirst = IntArray(0)
     /** Пары клеток всех контактов этого подшага, из КАЖДОГО прохода. См. noteContacts. */
     private var pairI = IntArray(1024)

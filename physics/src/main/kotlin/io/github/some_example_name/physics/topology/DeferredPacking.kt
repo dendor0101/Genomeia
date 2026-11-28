@@ -12,6 +12,99 @@ package io.github.some_example_name.physics
  * записи снова (см. BodyState.blocksHoldDead), и снимать их потом будет сдвиг полной упаковки — по номерам. Стоит
  * O(мира), поэтому только тогда.
  */
+/**
+ * ХВОСТ СВЯЗЕЙ ПРЕЖНЕЙ РАСКЛАДКИ — на тике, где полная упаковка выбросила бы [gone] записей (28.11.2026).
+ *
+ * Прежний список — наши записи без отмеченных edgeSettled (погибших с прошлых упаковок), его длина c1. Полная упаковка
+ * сдвинула бы живых вниз, а места [c1 − gone, c1) остались бы со значениями тех, кто стоял там до сдвига, — последних
+ * gone записей того списка, на этот тик. Новое тело наследует эти места: conHold (выдержка пластики), conGrowAge,
+ * conFiberC2 — копией прежнего массива, без записи своих значений. Здесь они запоминаются, restoreTailCons кладёт их
+ * на место при сдвиге. Зовётся ДО того, как погибшие этого тика отмечены. Стоит O(gone) плюс пропуск отмеченных среди
+ * них; хвост из одних отмеченных пропускается один раз (tailConEnd).
+ *
+ * Пока массивы conHold, conGrowAge и conFiberC2 покрывают весь список (иначе упаковка полная, см. auxListsShort),
+ * значение записи в прежней раскладке едет с ней, поэтому его можно взять у той же записи здесь.
+ */
+internal fun BodyState.recordTailCons(gone: Int) {
+    if (gone == 0) return
+    if (deferredDeadCons == 0) { tailConTop = conCount; tailConN = 0; tailConEnd = conCount }
+    val es = edgeSettled
+    while (tailConEnd > 0 && conEdge[tailConEnd - 1] < es.size && es[conEdge[tailConEnd - 1]]) tailConEnd--
+    val need = tailConN + gone
+    if (tailConHold.size < need) {
+        val cap = grownCapacity(tailConHold.size, need)
+        tailConHold = tailConHold.copyOf(cap); tailConGrowAge = tailConGrowAge.copyOf(cap); tailConFiber = tailConFiber.copyOf(cap)
+    }
+    var c = tailConEnd - 1
+    var left = gone
+    while (left > 0) {
+        val e = conEdge[c]
+        if (e >= es.size || !es[e]) {
+            val q = tailConN++
+            tailConHold[q] = if (c < conHold.size) conHold[c] else 0
+            tailConGrowAge[q] = if (c < conGrowAge.size) conGrowAge[c] else 0
+            // Волокна ещё нет: место, заведённое потом, ensureFiberSize ставит в 1 («не посчитано»).
+            tailConFiber[q] = if (c < conFiberC2.size) conFiberC2[c] else 1f
+            left--
+        }
+        c--
+    }
+}
+
+/** Места хвоста связей [tailConTop − tailConN, tailConTop) — значениями прежней раскладки (после сдвига к её длине). */
+internal fun BodyState.restoreTailCons() {
+    for (q in 0 until tailConN) {
+        val p = tailConTop - 1 - q
+        if (p < conHold.size) conHold[p] = tailConHold[q]
+        if (p < conGrowAge.size) conGrowAge[p] = tailConGrowAge[q]
+        if (p < conFiberC2.size) conFiberC2[p] = tailConFiber[q]
+    }
+    tailConN = 0
+}
+
+/** То же у треугольников: наследуется triHold (triInverted прежняя упаковка гасит целиком — compactTriangles). */
+internal fun BodyState.recordTailTris(gone: Int) {
+    if (gone == 0) return
+    if (deferredDeadTris == 0) { tailTriTop = triCount; tailTriN = 0; tailTriEnd = triCount }
+    val ts = triSettled
+    while (tailTriEnd > 0 && triId[tailTriEnd - 1] < ts.size && ts[triId[tailTriEnd - 1]]) tailTriEnd--
+    val need = tailTriN + gone
+    if (tailTriHold.size < need) tailTriHold = tailTriHold.copyOf(grownCapacity(tailTriHold.size, need))
+    var t = tailTriEnd - 1
+    var left = gone
+    while (left > 0) {
+        val id = triId[t]
+        if (id >= ts.size || !ts[id]) { tailTriHold[tailTriN++] = if (t < triHold.size) triHold[t] else 0; left-- }
+        t--
+    }
+}
+
+internal fun BodyState.restoreTailTris() {
+    for (q in 0 until tailTriN) {
+        val p = tailTriTop - 1 - q
+        if (p < triHold.size) triHold[p] = tailTriHold[q]
+    }
+    tailTriN = 0
+}
+
+/**
+ * Массивы связей по номеру записи короче списка — так бывает после нового тела, пока не родится клетка (conGrowTarget,
+ * conGrowAge растут при рождении, conFiberC2 — при задании волокна). Прежняя упаковка переносит запись из-за их длины
+ * ниже её без копии, и запись берёт значение прежнего хозяина места; повторить это может только она сама. Отложенных
+ * записей в этом окне нет: новое тело снимает их перенумерацией.
+ */
+internal fun BodyState.auxListsShort(): Boolean =
+    (conGrowTarget.isNotEmpty() && conGrowTarget.size < conCount) ||
+        (conGrowAge.isNotEmpty() && conGrowAge.size < conCount) ||
+        (conFiberC2.isNotEmpty() && conFiberC2.size < conCount)
+
+/** Связей погибших рёбер очереди разрывов (цепочки conOfEdge ещё целы). */
+internal fun BodyState.queuedDeadCons(nd: Int): Int {
+    var gone = 0
+    for (k in 0 until nd) { var c = conOfEdge[tearQueue[k]]; while (c >= 0) { gone++; c = conNextForEdge[c] } }
+    return gone
+}
+
 internal fun BodyState.relabelPackDeferred() {
     if (deferredDeadCons == 0 && deferredDeadTris == 0) return
     val es = edgeSettled
@@ -42,7 +135,10 @@ internal fun BodyState.relabelPackDeferred() {
             }
             m++
         }
+        // Хвост — как у прежней раскладки: triInverted там погашен (compactTriangles), triHold — с тиков упаковок.
+        java.util.Arrays.fill(triInverted, m, triCount, false)
         triCount = m
+        restoreTailTris()
         constraintBlocks?.areas?.packDirty()
     }
     // 3. Связи решателя: номер c → newIndex[c]; пометки, граница и сухожилие едут значениями.
@@ -68,6 +164,7 @@ internal fun BodyState.relabelPackDeferred() {
         // Хвост — свободные места, как после полной упаковки: следующее тело займёт их со своей целью дорастания.
         if (conGrowTarget.size > m) java.util.Arrays.fill(conGrowTarget, m, minOf(conCount, conGrowTarget.size), 0.0f)
         conCount = m
+        restoreTailCons()
         constraintBlocks?.links?.packDirty()
         // Цепочки связей ребра — в порядке номеров, как строит их полная упаковка (тот же порядок, новые номера).
         conOfEdge.fill(-1)

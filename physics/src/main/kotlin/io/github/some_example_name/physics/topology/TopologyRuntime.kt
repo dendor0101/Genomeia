@@ -697,8 +697,11 @@ private const val DEFERRED_DEAD_SHARE = 8
 fun BodyState.rebuildAfterTear() {
     // Полная — если дописанное тело положило в блоки записи погибших (blocksHoldDead: снимет их только сдвиг по
     // номерам) или мёртвых записей набралось много.
-    if (blocksHoldDead ||
-        (tearQueueN > 0 && (deferredDeadCons * DEFERRED_DEAD_SHARE >= conCount || deferredDeadTris * DEFERRED_DEAD_SHARE >= triCount))) {
+    // И пока массивы связей по номеру записи короче списка (после нового тела): перенос записи за их длину повторяет
+    // только полная (auxListsShort, DeferredPacking.kt).
+    if (forceFullPacking || blocksHoldDead ||
+        (tearQueueN > 0 && (auxListsShort() ||
+            deferredDeadCons * DEFERRED_DEAD_SHARE >= conCount || deferredDeadTris * DEFERRED_DEAD_SHARE >= triCount))) {
         packWorkingLists()
         return
     }
@@ -727,6 +730,8 @@ private fun BodyState.settleTrianglesInPlace() {
     constraintBlocks?.areas?.packDirty()
     if (triInvertedAny) { triInverted.fill(false); triInvertedAny = false }
     val gone = baked.trianglesGone
+    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
+    recordTailTris(gone)
     if (gone > 0) {
         if (triSettled.size < body.triCount) triSettled = triSettled.copyOf(body.triCount)
         val ids = baked.goneTriangles
@@ -739,11 +744,11 @@ private fun BodyState.settleTrianglesInPlace() {
 /** Связи упаковки по месту для рёбер очереди разрывов [nd]: все их связи выбыли (погибшее или снятое нерождённое ребро). */
 private fun BodyState.settleConstraintsInPlace(nd: Int) {
     if (edgeSettled.size < baked.edgeCount) edgeSettled = edgeSettled.copyOf(baked.edgeCount)
-    var gone = 0
+    val gone = queuedDeadCons(nd)
+    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
+    recordTailCons(gone)
     for (k in 0 until nd) {
         val e = tearQueue[k]
-        var c = conOfEdge[e]
-        while (c >= 0) { gone++; c = conNextForEdge[c] }
         conOfEdge[e] = -1
         edgeSettled[e] = true
     }
@@ -781,7 +786,11 @@ internal fun BodyState.packWorkingLists() {
         // Самостоятельная смерть треугольника не меняет индексы связей и компоненты.
         // Контур уже обновлён через dirtyVertices; трогать все связи здесь незачем.
         if (triCount != baked.liveTriangleCount) {
+            // Отложенные записи упаковки по месту: хвост — как у прежней раскладки (DeferredPacking.kt).
+            val tail = deferredDeadTris > 0
+            if (tail) recordTailTris(baked.trianglesGone)
             compactTriangles()
+            if (tail) restoreTailTris()
             deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false; blocksHoldDead = false
         }
         lap(0)
@@ -816,8 +825,12 @@ internal fun BodyState.packWorkingLists() {
         lnkCount = m
     }
 
-    // 2. Умершие при разрыве ребра или долгой инверсии треугольники.
+    // 2. Умершие при разрыве ребра или долгой инверсии треугольники. С отложенными записями упаковки по месту хвост —
+    //    как у прежней раскладки (DeferredPacking.kt).
+    val tailTris = deferredDeadTris > 0
+    if (tailTris) recordTailTris(baked.trianglesGone)
     compactTriangles()
+    if (tailTris) restoreTailTris()
 
     // 3. Рабочие связи решателя — тем же правилом, что при загрузке.
     //
@@ -830,6 +843,8 @@ internal fun BodyState.packWorkingLists() {
     // Рабочие связи — это полный список без внутрикостных, в том же порядке. Новый
     // полный список — старый без мёртвых, значит новые рабочие связи — ровно старые
     // рабочие без мёртвых, в том же порядке. Их и оставляем, вместе с длиной покоя.
+    val tailCons = deferredDeadCons > 0
+    if (tailCons) recordTailCons(queuedDeadCons(nd))
     run {
         var m = 0
         while (m < conCount && kept(conEdge[m])) m++
@@ -852,6 +867,7 @@ internal fun BodyState.packWorkingLists() {
         // их своими связями, и чужая цель дорастания им не нужна.
         if (conGrowTarget.size > m) java.util.Arrays.fill(conGrowTarget, m, minOf(conCount, conGrowTarget.size), 0.0f)
         conCount = m
+        if (tailCons) restoreTailCons()
         constraintBlocks?.links?.packDirty()
     }
 

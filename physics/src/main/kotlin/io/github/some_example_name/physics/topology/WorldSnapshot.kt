@@ -97,22 +97,26 @@ internal fun DataInput.readDefinition(version: Int = SNAPSHOT_VERSION): BodyDefi
 internal fun BodyState.writeCore(out: DataOutput) {
     check(!tearsPending && tearQueueN == 0) { "снимок — между тиками, после уплотнения" }
     out.writeInt(n); out.writeInt(organismCount)
-    // Частицы.
-    for (a in listOf(px, py, prevX, prevY, vx, vy, invMass, restInvMass, matchWeight, radius,
-            sleepAnchorX, sleepAnchorY, tickJitterX, tickJitterY, contactPressure)) out.writeDoubles(a, a.size)
-    for (a in listOf(cellDead, cellUnborn, inContact, crushedCell)) out.writeBooleans(a, a.size)
-    out.writeFloats(cellScale, cellScale.size); out.writeBoolean(cellScalesOn)
-    out.writeFloats(cellScaleTarget, cellScaleTarget.size); out.writeBoolean(cellScalesMoving)
-    out.writeDoubles(dragScale, dragScale.size)
-    out.writeFloats(cellSoftness, cellSoftness.size); out.writeBoolean(softnessOn)
-    out.writeFloats(cellFiberX, cellFiberX.size); out.writeFloats(cellFiberY, cellFiberY.size); out.writeBoolean(fibersOn)
-    out.writeBooleans(cellNoContact, cellNoContact.size)
-    out.writeInts(cellGroup, cellGroup.size)
-    out.writeFloats(cellGrip, cellGrip.size)
-    for (a in listOf(cellHomeCompliance, cellHomeX, cellHomeY)) out.writeDoubles(a, a.size)
+    // Частицы. Постоянные массивы — с запасом ёмкости (Capacity.kt): в снимок идёт живая длина, как была у них прежде
+    // (точно n, или 0 у незаведённого); необязательные — точно по своему размеру, как прежде.
+    fun live(size: Int) = liveLength(size, n)
+    for (a in listOf(px, py, prevX, prevY, vx, vy, invMass, restInvMass, matchWeight, radius)) out.writeDoubles(a, live(a.size))
+    for (a in listOf(sleepAnchorX, sleepAnchorY, tickJitterX, tickJitterY, contactPressure)) out.writeDoubles(a, a.size)
+    for (a in listOf(cellDead, cellUnborn, inContact)) out.writeBooleans(a, live(a.size))
+    out.writeBooleans(crushedCell, crushedCell.size)
+    out.writeFloats(cellScale, live(cellScale.size)); out.writeBoolean(cellScalesOn)
+    out.writeFloats(cellScaleTarget, live(cellScaleTarget.size)); out.writeBoolean(cellScalesMoving)
+    out.writeDoubles(dragScale, live(dragScale.size))
+    out.writeFloats(cellSoftness, live(cellSoftness.size)); out.writeBoolean(softnessOn)
+    out.writeFloats(cellFiberX, live(cellFiberX.size)); out.writeFloats(cellFiberY, live(cellFiberY.size)); out.writeBoolean(fibersOn)
+    out.writeBooleans(cellNoContact, live(cellNoContact.size))
+    out.writeInts(cellGroup, live(cellGroup.size))
+    out.writeFloats(cellGrip, live(cellGrip.size))
+    for (a in listOf(cellHomeCompliance, cellHomeX, cellHomeY)) out.writeDoubles(a, live(a.size))
     out.writeBoolean(boundsOn)
     for (b in floatArrayOf(boundsMinX, boundsMinY, boundsMaxX, boundsMaxY)) out.writeLong(java.lang.Double.doubleToRawLongBits(b.toDouble()))
-    for (a in listOf(trapTicks, trapOrg, foldTicks, contactPressureN, boneOf, muscleOf, organismOf)) out.writeInts(a, a.size)
+    for (a in listOf(trapTicks, trapOrg, foldTicks, contactPressureN)) out.writeInts(a, a.size)
+    for (a in listOf(boneOf, muscleOf, organismOf)) out.writeInts(a, live(a.size))
     // Организмы.
     out.writeInts(organismSize, organismCount)
     for (a in listOf(organismMass, flowVX, flowVY)) out.writeDoubles(a, organismCount)
@@ -121,7 +125,7 @@ internal fun BodyState.writeCore(out: DataOutput) {
     // (у растущего тела — по рождённой части).
     out.writeInt(rigidBones.size)
     for (b in rigidBones.indices) out.writeInts(rigidBones[b], rigidBones[b].size)
-    out.writeInts(boneClusterOf, boneClusterOf.size)
+    out.writeInts(boneClusterOf, live(boneClusterOf.size))
     for (b in rigidBones.indices) { out.writeDoubles(boneRestQx[b], boneRestQx[b].size); out.writeDoubles(boneRestQy[b], boneRestQy[b].size) }
     out.writeBoolean(bonesSplit)
     // Мышцы.
