@@ -5,16 +5,15 @@ fonts/Rubik-Regular.ttf
 genomes/Antestor.genome
 genomes/Burdock leaf.genome
 genomes/Controlled Glist.genome
-genomes/Controlled Spider Agile.genome
-genomes/Controlled Spider Fast.genome
-genomes/Controlled Spider.genome
-genomes/Crayfish.genome
-genomes/Fish Snake.genome
+genomes/Controlled Spider Agile WASD12.genome
+genomes/Controlled Spider Fast WASD12.genome
+genomes/Controlled Spider WASD12.genome
+genomes/Fish Snake WASD.genome
 genomes/Hydrofin.genome
 genomes/Hypha.genome
 genomes/Inchworm.genome
-genomes/Jellyfish.genome
-genomes/Motor Worm.genome
+genomes/Jellyfish WASD.genome
+genomes/Motor Worm WASD.genome
 genomes/Octopod.genome
 genomes/PrimitiveAlgae.genome
 genomes/Tardigrade.genome
