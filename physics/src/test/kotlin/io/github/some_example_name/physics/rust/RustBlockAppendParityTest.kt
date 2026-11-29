@@ -92,6 +92,30 @@ class RustBlockAppendParityTest {
     }
 
     /**
+     * «В ОДИН ПОТОК» БЕЗ ПРОСМОТРА УЗКИХ ТЕЛ (Kotlin c149460a, сцена `SerialBlocksTest` основной сессии): тела в один
+     * блок, в два, в несколько (соседи рядом по номеру), широкая решётка 520×3 (сосед через два ряда — за два блока, её
+     * прогон обязан выйти «в один поток») и одиночки, делящие блок. Оракул Rust (blocksMatchFullBuild) сверяет флаги и
+     * раскладки по месту, и полной сборки с полным просмотром соседей в двух связях от каждой частицы.
+     */
+    @Test
+    fun serialFlagsMatchFullScan() {
+        RustScenes.Pair(RustScenes.withWorkers(4), contacts = true).use { p ->
+            fun add(def: BodyDefinition) { p.k.addBody(def); p.r.addBody(def) }
+            add(body(0f, 0f, 6, 5))
+            add(body(0.5f, 0f, 30, 20))
+            repeat(30) { val x = 2f + it * 0.05f; p.k.addFree(x, 2f, RustScenes.R); p.r.addFree(x, 2f, RustScenes.R) }
+            add(body(0f, 1.5f, 40, 30))
+            add(body(0f, 3f, 520, 3))
+            add(body(3f, 0f, 8, 6))
+            p.check("после дописываний")
+            assertTrue("широкая решётка обязана выйти «в один поток»", p.k.state.constraintBlocks!!.serialBlocks > 0)
+            assertTrue("флаги Rust ≠ полному просмотру или раскладка ≠ полной сборке (подробности — в stderr)",
+                p.r.blocksMatchFullBuild())
+            repeat(3) { p.step("с воркерами") }
+        }
+    }
+
+    /**
      * Первое тело мира без треугольников (верёвка — решётка в один ряд), потом тело с треугольниками (сцена
      * `BlockAppendOracleTest.trianglesAfterRopeFirstBody` основной сессии, 29.11.2026, коммит 6ea8be49). При сборке
      * наборы площадей пусты, а порядок по цветам включён: дописанному телу нужно место под раскраску площадей — без него

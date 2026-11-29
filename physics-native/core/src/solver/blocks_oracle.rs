@@ -17,7 +17,49 @@ impl BodyState {
         self.local_boundary.attached = true;
         self.parallel = crate::solver::parallel::ParallelState::default();
         let a = self.constraint_blocks.as_ref().unwrap();
+        if let Some(bad) = self.serial_mismatch(a, "по месту").or_else(|| self.serial_mismatch(&full, "полная")) {
+            return Some(bad);
+        }
         self.compare_layouts(&full, a)
+    }
+
+    /// Флаги «в один поток» раскладки [l] против полного просмотра соседей в двух связях от каждой частицы — того, что
+    /// считала проверка до сокращения узких прогонов (`SerialBlocksTest`, Kotlin c149460a).
+    fn serial_mismatch(&self, l: &ConstraintBlocks, which: &str) -> Option<String> {
+        let (start, other, block) = (&self.baked.vert_start, &self.baked.vert_other, &l.particle_block);
+        let mut unsafe_run = vec![false; l.body_runs];
+        for i in 0..self.n {
+            let bi = block[i];
+            let mut far = false;
+            for s in start[i]..start[i + 1] {
+                let j = other[s as usize] as usize;
+                if (block[j] - bi).abs() > 1 {
+                    far = true;
+                }
+                for t in start[j]..start[j + 1] {
+                    if (block[other[t as usize] as usize] - bi).abs() > 1 {
+                        far = true;
+                    }
+                }
+            }
+            if far {
+                unsafe_run[l.body_run_of[bi as usize] as usize] = true;
+            }
+        }
+        let mut serial = 0;
+        for b in 0..l.block_count {
+            let want = unsafe_run[l.body_run_of[b] as usize];
+            if l.serial_block[b] != want {
+                return Some(format!("{which}: блок {b} «в один поток» {} при полном просмотре {want}", l.serial_block[b]));
+            }
+            if want {
+                serial += 1;
+            }
+        }
+        if l.serial_blocks != serial {
+            return Some(format!("{which}: блоков в один поток {} при полном просмотре {serial}", l.serial_blocks));
+        }
+        None
     }
 
     fn compare_layouts(&self, f: &ConstraintBlocks, a: &ConstraintBlocks) -> Option<String> {
