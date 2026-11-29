@@ -52,9 +52,7 @@ impl BodyState {
         if self.wall_hits.capacity != self.rigid_bones.len() {
             self.wall_hits = BoneWallHits::new(self.rigid_bones.len());
         }
-        if let Some(ct) = self.contacts.as_mut() {
-            ct.invalidate_static();
-        }
+        // Широкой фазе кости не нужны: изменения контура пометит refresh_surface (до 29.11.2026 — сброс всей широкой фазы).
         self.refresh_surface();
         self.structure_version = self.structure_version.wrapping_add(1);
     }

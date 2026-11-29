@@ -43,6 +43,16 @@ impl BodyState {
 
     /// `initializeConstraintBlocks`: раскладка блоков (заводится один раз) и все списки ограничений по ней.
     pub fn initialize_constraint_blocks(&mut self) {
+        // Разбор времени по частям (dbg_block_build_ns, части DBG_BLOCK_BUILD_PARTS Kotlin) — только время, на логику не
+        // влияет.
+        let mut lap_t = crate::lap::now_ns();
+        macro_rules! lap {
+            ($k:expr) => {{
+                let now = crate::lap::now_ns();
+                self.dbg_block_build_ns[$k] = now.wrapping_sub(lap_t);
+                lap_t = now;
+            }};
+        }
         if self.wall_hits.capacity != self.rigid_bones.len() {
             self.wall_hits = BoneWallHits::new(self.rigid_bones.len());
         }
@@ -58,6 +68,7 @@ impl BodyState {
             ));
         }
         let mut layout = self.constraint_blocks.take().unwrap();
+        lap!(0);
         layout.links.clear();
         layout.limits.clear();
         layout.areas.clear();
@@ -66,6 +77,7 @@ impl BodyState {
         layout.flaps.clear();
         layout.edges.clear();
         layout.triangle_slot.fill(-1);
+        lap!(1);
         for c in 0..self.con_count {
             let block = layout.block_of(self.con_a[c], self.con_b[c]);
             layout.links.add(c as i32, block);
@@ -73,11 +85,13 @@ impl BodyState {
                 layout.add_limit(c as i32, self.con_a[c], self.con_b[c]);
             }
         }
+        lap!(2);
         for t in 0..self.tri_count {
             let block = layout.block_of3(self.tri_a[t], self.tri_b[t], self.tri_c[t]);
             layout.areas.add(t as i32, block);
             layout.triangle_slot[self.tri_id[t] as usize] = t as i32;
         }
+        lap!(3);
         layout.near_count.fill(0);
         layout.links.finish_build();
         layout.areas.finish_build();
@@ -86,9 +100,11 @@ impl BodyState {
         if self.cfg.color_order_on {
             layout.enable_colors(self.n);
         }
+        lap!(4);
         for b in 0..self.rigid_bones.len() {
             self.place_bone_in_blocks(b, &mut layout);
         }
+        lap!(5);
         let bend = &self.local_boundary.bend;
         for c in 0..bend.count {
             let block = layout.block_of(bend.a[c], bend.b[c]);
@@ -112,7 +128,10 @@ impl BodyState {
         }
         self.local_boundary.attached = true;
         self.constraint_blocks = Some(layout);
+        lap!(6);
         self.compute_serial_blocks();
+        lap!(7);
+        let _ = lap_t;
         // Черновики воркеров — по размерам этой топологии: собрать заново.
         self.parallel = crate::solver::parallel::ParallelState::default();
     }
@@ -125,8 +144,8 @@ impl BodyState {
     /// тика края контура, изгибы и кости дописываются в хвост, — такие наборы выравниваются (`sort_unsorted`).
     /// Раскраска прежних наборов остаётся: она зависит только от состава набора, а он тот же.
     ///
-    /// Только когда в списках нет погибших с прошлой упаковки: полная сборка положила бы их записи в блоки снова
-    /// (`blocks_hold_dead`) — тогда дописывание идёт полной сборкой.
+    /// С нового закона (29.11.2026, Kotlin 91491437) — всегда, и при погибших с прошлой упаковки: в блоках их нет
+    /// (вынимаются при гибели), а полная сборка, что прежде шла в этом случае, клала их записи снова ради прежней раскладки.
     #[allow(clippy::too_many_arguments)]
     pub fn append_constraint_blocks(&mut self, n0: usize, con0: usize, tri0: usize, bones0: usize, bend0: usize, flap0: usize, edge0: usize) {
         if self.wall_hits.capacity != self.rigid_bones.len() {

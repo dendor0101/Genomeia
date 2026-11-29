@@ -5,24 +5,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContactRegressionTest {
-    @Test(timeout = 5000)
-    fun longSweepGrowsGridDuringInsertionAndKeepsBucketOrder() {
-        val grid = SweptContactGrid()
-        grid.begin(2)
-        for (k in 0L until 20000L) grid.insert(k, k.toInt())
-        for (k in 0L until 20000L) grid.insert(k, k.toInt() + 20000)
-        for (k in 0L until 20000L) {
-            val first = grid.first(k)
-            assertEquals(k.toInt(), grid.ids[first])
-            assertEquals(k.toInt() + 20000, grid.ids[grid.next[first]])
-            assertEquals(-1, grid.next[grid.next[first]])
-        }
-        grid.begin(2)
-        assertEquals(-1, grid.first(100L))
-        grid.insert(100L, 7)
-        assertEquals(7, grid.ids[grid.first(100L)])
-    }
-
     @Test fun anchoredGridMatchesReferenceThroughGrowthAndCellDeletion() {
         // Случайные перекладки на тесной области ключей: ячейки то пустеют (deleteCell со
         // сдвигом цепочки), то заводятся снова, таблица растёт. Сверка с простой картой.

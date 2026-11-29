@@ -145,15 +145,16 @@ impl BodyState {
                     let b = cb.particle_block[i] as usize;
                     cb.awake[b] -= 1;
                 }
+                // Спящий — в неподвижную сетку, его пары со спящими соседями больше не нужны (касания: pending).
+                if let Some(ct) = self.contacts.as_mut() {
+                    ct.mark_pending(i);
+                }
             }
         }
         self.flow_vx[o] = 0.0;
         self.flow_vy[o] = 0.0;
         self.sleep.set_asleep(o, true);
         self.park_boundary_limits(o, true);
-        if let Some(ct) = self.contacts.as_mut() {
-            ct.invalidate_broadphase();
-        }
     }
 
     fn wake_organism(&mut self, o: usize) {
@@ -176,13 +177,14 @@ impl BodyState {
                     let b = cb.particle_block[i] as usize;
                     cb.awake[b] += 1;
                 }
+                // Пар проснувшегося со спящими соседями в списке кандидатов нет: он ищет их сам (касания: pending).
+                if let Some(ct) = self.contacts.as_mut() {
+                    ct.mark_pending(i);
+                }
             }
         }
         self.sleep.set_asleep(o, false);
         self.park_boundary_limits(o, false);
-        if let Some(ct) = self.contacts.as_mut() {
-            ct.invalidate_broadphase();
-        }
     }
 
     /// `parkBoundaryLimits`: граничные связи спящего — вон из общего прохода предела длины и обратно.

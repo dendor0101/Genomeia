@@ -357,7 +357,8 @@ internal fun BodyState.activateBone(i: Int): Boolean {
     // Треугольник с костной вершиной у мышцы клетки не сокращается — кольцо заново.
     refreshCellScaleRing(i)
     baked.touch(i)
-    contacts?.invalidateStatic()
+    // Широкой фазе кость не нужна (пары ищутся по контуру, радиусу и связям): что изменилось в контуре, пометит
+    // refreshSurface. До 29.11.2026 здесь сбрасывалась вся широкая фаза мира.
     sleep.requestWake(i)
     refreshSurface()
     structureVersion++

@@ -10,6 +10,7 @@ pub mod compaction;
 pub mod components;
 pub mod deferred;
 pub mod growth;
+pub mod kept_runs;
 pub mod linked;
 pub mod runtime;
 pub mod surface;

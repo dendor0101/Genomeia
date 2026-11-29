@@ -100,22 +100,24 @@ class PackingTailOracleTest {
         assertTrue("упаковка по месту ни разу не отложила записи ($deferredSeen)", deferredSeen >= 4)
     }
 
-    /** Цель дорастания живых связей по ребру (−1 — за длиной массива: связь «не дорастает»). */
+    /** Цель дорастания живых связей по ребру; за длиной массива — значение по умолчанию (0: связь «не дорастает»). */
     private fun growth(st: BodyState): Map<Int, Int> {
         val r = HashMap<Int, Int>()
         for (c in 0 until st.conCount) {
             val e = st.conEdge[c]
             if (st.baked.edgeDead[e]) continue
-            r[e] = if (c < st.conGrowTarget.size) st.conGrowTarget[c].toRawBits() else -1
+            r[e] = if (c < st.conGrowTarget.size) st.conGrowTarget[c].toRawBits() else 0
         }
         return r
     }
 
     /**
-     * ОКНО КОРОТКИХ МАССИВОВ: после нового тела conGrowTarget короче списка, пока не родится клетка. Полная упаковка в
-     * этом окне переносит записи нового тела из-за длины массива ниже неё без копии, и они берут цель дорастания прежних
-     * хозяев мест (связь «дорастает» — её не держит предел длины). Упаковка по месту обязана в этом окне быть полной
-     * (auxListsShort). Связи тела G перед новым телом «дорастают» — цель по ребру, одинаково в обоих мирах.
+     * ОКНО КОРОТКИХ МАССИВОВ: после нового тела conGrowTarget короче списка, пока не родится клетка. До нового закона
+     * (29.11.2026) полная упаковка в этом окне переносила записи нового тела из-за длины массива ниже неё без копии, и
+     * они брали цель дорастания прежних хозяев мест, — повторить это могла только полная, и упаковка в окне шла полной
+     * (проход по миру на первом разрыве после каждого нового тела). Теперь запись из-за длины при сдвиге получает
+     * значение по умолчанию, и упаковка по месту, которая записей не двигает, даёт то же самое — без полной. Связи
+     * тела G перед новым телом «дорастают» — цель по ребру, одинаково в обоих мирах.
      */
     @Test fun shortGrowthArraysAfterNewBodyMatchFullPacking() {
         val worlds = listOf(world(full = true), world(full = false))
@@ -164,5 +166,78 @@ class PackingTailOracleTest {
             }
         }
         assertTrue("окно коротких массивов ни разу не открылось ($shortSeen)", shortSeen >= 4)
+    }
+
+    /**
+     * ДОПИСАННОЕ РАСТУЩЕЕ ТЕЛО (зигота, почти все клетки не рождены) и упаковка по месту. markUnborn гасит рёбра
+     * нерождённых клеток нового тела, и их треугольники умирают как нерождённые — из рабочего списка они не выбывают
+     * (родятся клетки — оживут). До 29.11.2026 они попадали в выбывшие: упаковка по месту отмечала их выброшенными, а
+     * перенумерация перед следующим телом выбросила бы их из списка; повтор записи игры падал в хвосте упаковки
+     * (recordTailTris), как только упаковка после нового тела перестала быть полной. Здесь — разрывы в соседнем теле,
+     * рождения в растущем и новые тела, сверка с миром, где каждая упаковка полная.
+     */
+    @Test fun appendedGrowingBodyKeepsUnbornTriangles() {
+        val worlds = listOf(world(full = true), world(full = false))
+        var a = -1; var g = -1
+        val zygote = body(2.0f, 0f, 10, 8)
+        val born = BooleanArray(zygote.count).also { it[zygote.count / 2] = true }
+        for (w in worlds) {
+            a = w.addBody(body(0f, 0f, 14, 10))
+            repeat(2) { w.step() }
+            g = w.addBody(zygote, born)
+        }
+        var births = 0
+        for (round in 0 until 8) {
+            for (w in worlds) {
+                val st = w.state
+                // Разрывы в теле A — упаковка идёт на этом же тике.
+                val first = w.bodyFirst(a); val count = w.bodyCount(a)
+                val ec = st.baked.edgeCount
+                var e = (round * 7919) % ec
+                var killed = 0
+                for (guard in 0 until ec) {
+                    val u = st.baked.edgeU(e)
+                    if (!st.baked.edgeDead[e] && u >= first && u < first + count) { w.killEdge(e); if (++killed == 6) break }
+                    e = (e + 11) % ec
+                }
+                // Рождения в растущем теле: нерождённая клетка рядом с рождённой.
+                val gFirst = w.bodyFirst(g)
+                var made = 0
+                for (k in 0 until zygote.count) {
+                    val c = gFirst + k
+                    if (!w.isUnborn(c)) continue
+                    var near = false
+                    for (s in st.baked.vertStart[c] until st.baked.vertStart[c + 1]) {
+                        val u = st.baked.vertOther[s]
+                        if (!st.cellDead[u] && !st.cellUnborn[u]) { near = true; break }
+                    }
+                    if (near) { w.activate(c); if (++made == 3) break }
+                }
+                if (w === worlds[1]) births += made
+                w.step()
+                if (round % 2 == 1) w.addBody(body(4.0f + round * 0.8f, 0f, 6, 5))
+                w.step()
+            }
+            val x = worlds[0].state; val y = worlds[1].state
+            // Причина прежней ошибки напрямую: у упаковки по месту ни живой, ни нерождённый треугольник списка не помечен
+            // выброшенным, и нерождённых в списке столько же, сколько у полной.
+            var unbornInList = 0
+            for (t in 0 until y.triCount) {
+                val id = y.triId[t]
+                val keep = y.baked.triAlive[id] || y.baked.isTriUnborn(id)
+                if (keep) assertTrue("круг $round: треугольник $id в списке, но помечен выброшенным",
+                    id >= y.triSettled.size || !y.triSettled[id])
+                if (y.baked.isTriUnborn(id)) unbornInList++
+            }
+            var unbornFull = 0
+            for (t in 0 until x.triCount) if (x.baked.isTriUnborn(x.triId[t])) unbornFull++
+            assertEquals("круг $round: нерождённых треугольников в списке", unbornFull, unbornInList)
+            assertEquals("круг $round: живых треугольников", x.baked.liveTriangleCount, y.baked.liveTriangleCount)
+            for (i in 0 until x.n) {
+                assertEquals("круг $round: x частицы $i", x.px[i].toRawBits(), y.px[i].toRawBits())
+                assertEquals("круг $round: y частицы $i", x.py[i].toRawBits(), y.py[i].toRawBits())
+            }
+        }
+        assertTrue("клетки растущего тела не рождались ($births)", births >= 8)
     }
 }

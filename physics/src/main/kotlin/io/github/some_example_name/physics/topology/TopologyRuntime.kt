@@ -658,7 +658,7 @@ fun BodyState.restoreTopology() {
     tornTotal = 0
     // Списки заново из описания: мёртвых записей и пометок нет (упаковка по месту, rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0; tornMarkN = 0; triInvertedAny = false
-    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
     conHold.fill(0); triHold.fill(0)
     // Множители клеток — вход клиента, сброс их не трогает; связи и треугольники — заново.
     if (conCellScale.size < conA.size) conCellScale = FloatArray(conA.size) { 1f }
@@ -695,13 +695,13 @@ private const val DEFERRED_DEAD_SHARE = 8
  * до рождения, где его считает activateCell. conTendon от смерти не меняется.
  */
 fun BodyState.rebuildAfterTear() {
-    // Полная — если дописанное тело положило в блоки записи погибших (blocksHoldDead: снимет их только сдвиг по
-    // номерам) или мёртвых записей набралось много.
-    // И пока массивы связей по номеру записи короче списка (после нового тела): перенос записи за их длину повторяет
-    // только полная (auxListsShort, DeferredPacking.kt).
-    if (forceFullPacking || blocksHoldDead ||
-        (tearQueueN > 0 && (auxListsShort() ||
-            deferredDeadCons * DEFERRED_DEAD_SHARE >= conCount || deferredDeadTris * DEFERRED_DEAD_SHARE >= triCount))) {
+    // Полная — только если мёртвых записей набралось много (доля DEFERRED_DEAD_SHARE): тогда сдвиг окупается.
+    // До нового закона (29.11.2026) она шла ещё в двух случаях, чтобы повторить прежнюю раскладку: дописанное тело
+    // положило в блоки записи погибших (полная сборка блоков; теперь блоки только дописываются) и массивы связей по номеру
+    // записи короче списка после нового тела (перенос записи за их длину брал значение прежнего хозяина места). Обе —
+    // полный проход по миру на ближайшем разрыве после каждого нового тела.
+    if (forceFullPacking ||
+        (tearQueueN > 0 && (deferredDeadCons * DEFERRED_DEAD_SHARE >= conCount || deferredDeadTris * DEFERRED_DEAD_SHARE >= triCount))) {
         packWorkingLists()
         return
     }
@@ -791,7 +791,7 @@ internal fun BodyState.packWorkingLists() {
             if (tail) recordTailTris(baked.trianglesGone)
             compactTriangles()
             if (tail) restoreTailTris()
-            deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false; blocksHoldDead = false
+            deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false
         }
         lap(0)
         return
@@ -854,11 +854,14 @@ internal fun BodyState.packWorkingLists() {
                 constraintBlocks?.moveConstraint(c, m)
                 conA[m] = conA[c]; conB[m] = conB[c]; conRest[m] = conRest[c]
                 conDead[m] = conDead[c]
-                if (conHold.size > c) conHold[m] = conHold[c]
+                // Короткие массивы (окно после нового тела: conFiberC2, conGrowTarget, conGrowAge растут по связям
+                // описания): запись из-за их длины переезжает со значением по умолчанию, а не берёт чужое на месте
+                // назначения (новый закон 29.11.2026: тогда упаковка по месту, которая записи не двигает, даёт то же).
+                if (conHold.size > m) conHold[m] = if (conHold.size > c) conHold[c] else 0
                 conMuscle[m] = conMuscle[c]; conEdge[m] = conEdge[c]; conCellScale[m] = conCellScale[c]; conSoftness[m] = conSoftness[c]
-                if (conFiberC2.size > c) conFiberC2[m] = conFiberC2[c] // волокно мышцы (MuscleFiber.kt)
-                if (conGrowTarget.size > c) conGrowTarget[m] = conGrowTarget[c]
-                if (conGrowAge.size > c) conGrowAge[m] = conGrowAge[c]
+                if (conFiberC2.size > m) conFiberC2[m] = if (conFiberC2.size > c) conFiberC2[c] else 1f // волокно мышцы (MuscleFiber.kt)
+                if (conGrowTarget.size > m) conGrowTarget[m] = if (conGrowTarget.size > c) conGrowTarget[c] else 0.0f
+                if (conGrowAge.size > m) conGrowAge[m] = if (conGrowAge.size > c) conGrowAge[c] else 0
                 m++
             }
             c++
@@ -888,7 +891,7 @@ internal fun BodyState.packWorkingLists() {
     // Списки без мёртвых записей, пометки сняты со всех оставшихся (linkTorn, triInverted), записи погибших сдвиг
     // из блоков снял так же, как в прежней раскладке.
     deferredDeadCons = 0; deferredDeadTris = 0; baked.trianglesGone = 0
-    tornMarkN = 0; triInvertedAny = false; blocksHoldDead = false
+    tornMarkN = 0; triInvertedAny = false
     lap(0)
 }
 

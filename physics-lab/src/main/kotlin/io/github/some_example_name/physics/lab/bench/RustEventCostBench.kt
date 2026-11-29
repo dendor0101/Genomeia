@@ -65,6 +65,23 @@ fun main(args: Array<String>) {
     val from = rounds / 4
     // Куда уходит вызов дописывания (части DBG_APPEND_PARTS, у Rust — те же места): сумма по кругам после прогрева.
     val appendParts = LongArray(io.github.some_example_name.physics.DBG_APPEND_PARTS.size)
+    // Куда уходит вызов уплотнения (29.11): те же места, что у EventCostBench, — 8 частей, подчасти и полная сборка
+    // блоков, у Rust те же места (операции 157–159); сумма по уплотнениям после прогрева.
+    val compactParts = LongArray(8)
+    val compactSub = LongArray(io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS.size)
+    val blockParts = LongArray(io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS.size)
+    var compactMeasured = 0
+    fun compactTimed(r: Int): Long {
+        var done = false
+        val ns = timeOf { if (world.removedParticles > 0) { world.compact(); done = true } }
+        if (done && r >= from) {
+            compactMeasured++
+            for (k in compactParts.indices) compactParts[k] += world.compactPartNs(k)
+            for (k in compactSub.indices) compactSub[k] += world.compactSubPartNs(k)
+            for (k in blockParts.indices) blockParts[k] += world.blockBuildPartNs(k)
+        }
+        return ns
+    }
     var hash = CrowdScene.HASH_SEED
     repeat(5) { world.step() }
     for (r in 0 until rounds) {
@@ -104,10 +121,10 @@ fun main(args: Array<String>) {
             afterNs[7][r] = timeOf { world.step() }
             callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
             ids[kr] = fresh
-            callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
+            callNs[6][r] = compactTimed(r); afterNs[6][r] = timeOf { world.step() }
         } else {
             callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
-            callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
+            callNs[6][r] = compactTimed(r); afterNs[6][r] = timeOf { world.step() }
             callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }
             if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
             afterNs[7][r] = timeOf { world.step() }
@@ -127,6 +144,15 @@ fun main(args: Array<String>) {
     val parts = io.github.some_example_name.physics.DBG_APPEND_PARTS
     val measured = rounds - from
     println("EVENT_PARTS дописывание " + parts.indices.joinToString("; ") { "%s %.2f".format(parts[it], appendParts[it] / 1e6 / measured) })
+    // Имена частей уплотнения — как compactNames у EventCostBench (места lap в compactWorld).
+    val compactNames = arrayOf("разрывы", "карты и описание", "массивы и списки", "топология", "контур и поверхность",
+        "сон и пределы", "контакты", "решатель")
+    val sub = io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
+    val blk = io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS
+    val cm = maxOf(1, compactMeasured)
+    println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / cm) })
+    println("EVENT_SUBPARTS уплотнение " + sub.indices.joinToString("; ") { "%s %.2f".format(sub[it], compactSub[it] / 1e6 / cm) })
+    println("EVENT_BLOCKPARTS уплотнение " + blk.indices.joinToString("; ") { "%s %.2f".format(blk[it], blockParts[it] / 1e6 / cm) })
     println("EVENT_HASH %016x".format(hash))
 }
 

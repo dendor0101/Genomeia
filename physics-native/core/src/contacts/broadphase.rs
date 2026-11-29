@@ -190,8 +190,8 @@ impl BoundaryContacts {
                     }
                     e = if self.static_count > 0 { self.static_grid.first(cell) } else { -1 };
                     while e >= 0 {
-                        let j = self.static_grid.ids[e as usize];
-                        e = self.static_grid.next[e as usize];
+                        let j = self.static_grid.ids()[e as usize];
+                        e = self.static_grid.next()[e as usize];
                         let ju = j as usize;
                         if mark[ju] == stamp {
                             continue;
@@ -252,11 +252,14 @@ impl BoundaryContacts {
                 self.static_count += 1;
             }
         }
-        self.static_grid.begin(self.static_count);
+        self.static_grid.clear();
+        if self.static_count > 0 {
+            self.static_grid.grow_feet(self.n);
+        }
         // Без неподвижных вершин прошлой сборки чистить нечего: у копии острова их не бывает, а проход по всем
         // частицам мира шёл бы на каждый остров.
-        if self.in_static.len() != self.n {
-            self.in_static = vec![false; self.n];
+        if self.in_static.len() < self.n {
+            self.in_static = vec![false; self.n.max(self.contact_radius.len())];
         } else if self.in_static_any {
             self.in_static.fill(false);
         }
@@ -269,10 +272,181 @@ impl BoundaryContacts {
             self.in_static[v] = true;
             let c = Self::dda_into(self.cell_size, qx[v], qy[v], px[v], py[v], &mut self.dda_x, &mut self.dda_y);
             for k in 0..c {
-                self.static_grid.insert(Self::key(self.dda_x[k], self.dda_y[k]), v as i32);
+                self.static_grid.insert(v as i32, Self::key(self.dda_x[k], self.dda_y[k]));
             }
         }
         self.static_valid = true;
+    }
+
+    /// `applyPending`: помеченные событием вершины (pending) — вынуть из сеток и разложить по нынешнему состоянию:
+    /// подвижная (invMass > 0 на контуре своей области) — в [pend_movers] к перекладке, неподвижная — сразу в неподвижную
+    /// сетку и в [pend_static] к обратному поиску, ушедшая с контура — никуда. Пары всех неподвижных и ушедших
+    /// выбрасываются ([pend_out]). Список подвижных — прежний без вынутых плюс новые, по возрастанию номера, как у полной
+    /// пересборки.
+    fn apply_pending(&mut self, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32], inv_mass: &[f32], ctx: &ContactCtx) {
+        let m = self.pending_n;
+        if self.pend_movers.len() < m {
+            self.pend_movers = vec![0; m];
+            self.pend_added = vec![0; m];
+            self.pend_static = vec![0; m];
+            self.pend_out = vec![0; m];
+        }
+        self.pend_movers_n = 0;
+        self.pend_added_n = 0;
+        self.pend_static_n = 0;
+        self.pend_out_n = 0;
+        if self.in_static.len() < self.n {
+            let cap = self.n.max(self.contact_radius.len());
+            self.in_static.resize(cap, false);
+        }
+        let mut removed_mover = false;
+        for k in 0..m {
+            let v = self.pending[k] as usize;
+            self.pending_mark[v] = false;
+            let was_mover = self.is_mover[v];
+            if was_mover {
+                for g in self.shards.iter_mut() {
+                    g.remove(v as i32);
+                }
+                self.is_mover[v] = false;
+            }
+            if self.in_static[v] {
+                self.static_grid.remove(v as i32);
+                self.in_static[v] = false;
+                self.static_count -= 1;
+            }
+            let on = self.on_bound[v] && self.in_scope(v, ctx.vertex_scope);
+            if on && inv_mass[v] > 0.0 {
+                self.is_mover[v] = true;
+                self.pend_movers[self.pend_movers_n] = v as i32;
+                self.pend_movers_n += 1;
+                if !was_mover {
+                    self.pend_added[self.pend_added_n] = v as i32;
+                    self.pend_added_n += 1;
+                }
+                continue;
+            }
+            if was_mover {
+                removed_mover = true;
+            }
+            self.pend_out[self.pend_out_n] = v as i32;
+            self.pend_out_n += 1;
+            if !on {
+                continue;
+            }
+            self.in_static[v] = true;
+            self.in_static_any = true;
+            self.static_count += 1;
+            let c = Self::dda_into(self.cell_size, qx[v], qy[v], px[v], py[v], &mut self.dda_x, &mut self.dda_y);
+            for q in 0..c {
+                self.static_grid.insert(v as i32, Self::key(self.dda_x[q], self.dda_y[q]));
+            }
+            self.pend_static[self.pend_static_n] = v as i32;
+            self.pend_static_n += 1;
+        }
+        self.pending_n = 0;
+        if removed_mover || self.pend_added_n > 0 {
+            self.pend_added[..self.pend_added_n].sort_unstable();
+            let total = self.mover_count + self.pend_added_n;
+            if self.scratch_ids.len() < total {
+                self.scratch_ids = vec![0; total.max(self.vert_count)];
+            }
+            let (mut i, mut j, mut o) = (0usize, 0usize, 0usize);
+            while i < self.mover_count || j < self.pend_added_n {
+                let a = if i < self.mover_count { self.movers[i] } else { i32::MAX };
+                let b = if j < self.pend_added_n { self.pend_added[j] } else { i32::MAX };
+                if a < b {
+                    if self.is_mover[a as usize] {
+                        self.scratch_ids[o] = a;
+                        o += 1;
+                    }
+                    i += 1;
+                } else {
+                    self.scratch_ids[o] = b;
+                    o += 1;
+                    j += 1;
+                }
+            }
+            std::mem::swap(&mut self.scratch_ids, &mut self.movers);
+            self.mover_count = o;
+        }
+        self.pend_movers[..self.pend_movers_n].sort_unstable();
+    }
+
+    /// `mergePendingMovers`: подвижные задетые — в moved к уехавшим, по возрастанию номера, без повторов.
+    fn merge_pending_movers(&mut self) {
+        let pm = self.pend_movers_n;
+        if pm == 0 {
+            return;
+        }
+        let mc = self.moved_count;
+        if self.scratch_ids.len() < mc + pm {
+            self.scratch_ids = vec![0; (mc + pm).max(self.vert_count)];
+        }
+        let (mut i, mut j, mut o) = (0usize, 0usize, 0usize);
+        while i < mc || j < pm {
+            let a = if i < mc { self.moved[i] } else { i32::MAX };
+            let b = if j < pm { self.pend_movers[j] } else { i32::MAX };
+            if a < b {
+                self.scratch_ids[o] = a;
+                i += 1;
+            } else if b < a {
+                self.scratch_ids[o] = b;
+                j += 1;
+            } else {
+                self.scratch_ids[o] = a;
+                i += 1;
+                j += 1;
+            }
+            o += 1;
+        }
+        if self.moved.len() < o {
+            self.moved = vec![0; o.max(self.vert_count)];
+        }
+        self.moved[..o].copy_from_slice(&self.scratch_ids[..o]);
+        self.moved_count = o;
+    }
+
+    /// `queryStatic`: ОБРАТНЫЙ ПОИСК ПАР ЗАДЕТОЙ НЕПОДВИЖНОЙ [s] — подвижные с привязкой в соседних ячейках её следа.
+    /// Условие то же, что у прямого поиска подвижной по неподвижной сетке (reach по привязке подвижной и месту
+    /// неподвижной); соседство ячеек симметрично, поэтому находится ровно то, что нашёл бы прямой поиск от каждой.
+    /// Перекладываемые в этом обновлении пропускаются — их пары с [s] найдёт их прямой поиск. Ключи — в нижние.
+    #[allow(clippy::too_many_arguments)]
+    fn query_static(&self, s: usize, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32], mark: &mut [i32], stamp: i32,
+                    dda_x: &mut [i32], dda_y: &mut [i32], out: &mut PairKeyBuffer, group: &[i32]) {
+        mark[s] = stamp;
+        let c = Self::dda_into(self.cell_size, qx[s], qy[s], px[s], py[s], dda_x, dda_y);
+        let si = s as i32;
+        for k in 0..c {
+            let cx = dda_x[k];
+            let cy = dda_y[k];
+            for ox in -1..=1 {
+                for oy in -1..=1 {
+                    let cell = Self::key(cx.wrapping_add(ox), cy.wrapping_add(oy));
+                    let g = &self.shards[self.shard_of(cell)];
+                    let mut e = g.first(cell);
+                    while e >= 0 {
+                        let u = g.ids()[e as usize];
+                        e = g.next()[e as usize];
+                        let uu = u as usize;
+                        if mark[uu] == stamp {
+                            continue;
+                        }
+                        mark[uu] = stamp;
+                        if self.moved_mark[uu] == self.moved_stamp {
+                            continue;
+                        }
+                        if self.bonded(u, si, group) {
+                            continue;
+                        }
+                        if !self.reach(uu, s, px[s], py[s], 0.0) {
+                            continue;
+                        }
+                        out.add_low(if u < si { Self::pack_key(u, si, true) } else { Self::pack_key(si, u, true) });
+                    }
+                }
+            }
+        }
     }
 
     /// `mergePairs`: уцелевшие, новые и нижние ключи — одним слиянием в канонический порядок.
@@ -325,9 +499,18 @@ impl BoundaryContacts {
             self.moved = vec![0; self.vert_count];
         }
         self.moved_count = 0;
+        let mut local = false;
         if full {
             if !self.static_valid {
                 self.rebuild_static_grid(px, py, qx, qy, inv_mass, ctx);
+            }
+            // Список подвижных ведёт только мир: у копии острова пометок нет (см. pending).
+            let track = !self.island_bones_on;
+            if track {
+                for a in 0..self.mover_count {
+                    let v = self.movers[a] as usize;
+                    self.is_mover[v] = false;
+                }
             }
             if self.movers.len() < self.vert_count {
                 self.movers = vec![0; self.vert_count];
@@ -342,6 +525,13 @@ impl BoundaryContacts {
             }
             // По возрастанию номера: на этом держится канонический порядок новых пар.
             self.movers[..self.mover_count].sort_unstable();
+            if track {
+                for a in 0..self.mover_count {
+                    let v = self.movers[a] as usize;
+                    self.is_mover[v] = true;
+                }
+                self.clear_pending();
+            }
             for g in self.shards.iter_mut() {
                 g.clear();
             }
@@ -349,16 +539,30 @@ impl BoundaryContacts {
             self.moved_count = self.mover_count;
             self.bp_valid = true;
         } else {
+            local = self.pending_n > 0;
+            if local {
+                self.apply_pending(px, py, qx, qy, inv_mass, ctx);
+            }
             self.moved_count = match self.workers.clone() {
                 // Счёт по частям, потом запись со своего смещения (`ParallelMoved`).
                 Some(w) if w.count > 1 && self.mover_count >= PARALLEL_PAIRS_MIN => self.moved_parallel(&w, px, py),
                 _ => self.write_moved(0, self.mover_count, 0, px, py),
             };
-            if self.moved_count == 0 {
+            if local {
+                self.merge_pending_movers();
+            }
+            if self.moved_count == 0 && !local {
                 return;
             }
         }
         self.moved_stamp = self.moved_stamp.wrapping_add(1);
+        // Пары неподвижных и ушедших с контура задетых — выбрасываются вместе с парами перекладываемых (write_kept).
+        if local {
+            for k in 0..self.pend_out_n {
+                let v = self.pend_out[k] as usize;
+                self.moved_mark[v] = self.moved_stamp;
+            }
+        }
         match self.workers.clone() {
             // След по частям moved, перекладка — по частям сетки (`ParallelReinsert`, parallel_broadphase.rs).
             Some(w) if w.count > 1 && self.moved_count >= PARALLEL_QUERY_MIN => {
@@ -424,6 +628,26 @@ impl BoundaryContacts {
                 self.dda_y = dda_y;
                 self.keys = out;
             }
+        }
+        // Задетые неподвижные — обратным поиском по подвижной сетке; их ключи в нижних, нижние — одной сортировкой.
+        if local && self.pend_static_n > 0 {
+            let mut mark = std::mem::take(&mut self.mark);
+            let mut dda_x = std::mem::take(&mut self.dda_x);
+            let mut dda_y = std::mem::take(&mut self.dda_y);
+            let empty = PairKeyBuffer { new_keys: Vec::new(), new_n: 0, low_keys: Vec::new(), low_n: 0 };
+            let mut out = std::mem::replace(&mut self.keys, empty);
+            let mut stamp = self.stamp;
+            for k in 0..self.pend_static_n {
+                stamp = stamp.wrapping_add(1);
+                let s = self.pend_static[k] as usize;
+                self.query_static(s, px, py, qx, qy, &mut mark, stamp, &mut dda_x, &mut dda_y, &mut out, ctx.group);
+            }
+            self.stamp = stamp;
+            self.mark = mark;
+            self.dda_x = dda_x;
+            self.dda_y = dda_y;
+            self.keys = out;
+            low_runs = 0;
         }
         let total = kept + self.keys.new_n + self.keys.low_n;
         if self.near_rest_slot.len() < total {

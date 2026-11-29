@@ -59,7 +59,7 @@ pub struct ContactsOwn {
     keys: PairKeyBuffer,
     kept_keys: Vec<i64>,
     kept_slot: Vec<i32>,
-    static_grid: Option<SweptContactGrid>,
+    static_grid: Option<AnchoredContactGrid>,
     in_static: Vec<bool>,
     in_static_any: bool,
     ccd_bone_t: Vec<f32>,
@@ -112,7 +112,7 @@ impl ContactsOwn {
             self.shards = vec![AnchoredContactGrid::new(n)];
             self.kept_keys = vec![0; 256];
             self.kept_slot = vec![0; 256];
-            self.static_grid = Some(SweptContactGrid::default());
+            self.static_grid = Some(AnchoredContactGrid::with_capacity(0, 64));
             self.pass_cache = Some(ContactPassCache::default());
             self.fixed_list = vec![0; 256];
             self.bt_keys = vec![0; 256];
@@ -229,7 +229,6 @@ impl BoundaryContacts {
                 moved_mark: read(&self.moved_mark),
                 moved_stamp: self.moved_stamp,
                 inv_mass_seen: false,
-                inv_mass_len_seen: 0,
                 skip_candidates_now: self.skip_candidates_now,
                 ct_backwards: self.ct_backwards,
                 min_bone_arm2: self.min_bone_arm2,
@@ -285,6 +284,20 @@ impl BoundaryContacts {
                 static_count: 0,
                 in_static: take(&mut o.in_static),
                 in_static_any: o.in_static_any,
+                // Пометок задетых вершин у копии нет (mark_pending): массивы мира ей не отдаются — пустые, без выделения.
+                pending: Vec::new(),
+                pending_n: 0,
+                pending_mark: Vec::new(),
+                is_mover: Vec::new(),
+                pend_movers: Vec::new(),
+                pend_movers_n: 0,
+                pend_added: Vec::new(),
+                pend_added_n: 0,
+                pend_static: Vec::new(),
+                pend_static_n: 0,
+                pend_out: Vec::new(),
+                pend_out_n: 0,
+                scratch_ids: Vec::new(),
                 ccd_bone_t: take(&mut o.ccd_bone_t),
                 ccd_bone_rep: take(&mut o.ccd_bone_rep),
                 ccd_bone_stamp: take(&mut o.ccd_bone_stamp),

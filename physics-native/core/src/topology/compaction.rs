@@ -3,19 +3,22 @@
 //! по картам; производное (поверхность, контур, касания, блоки) собирается заново, как при загрузке.
 //!
 //! Чего в Rust нет: отладочные массивы стенда (`dbgOnly`, `dbgSnap*`, `watchCell`, ловушка `trapCrash*`),
-//! `InternalMomentum`, `DistanceSweepOrder`, замер времени по стадиям (`lap`).
+//! `InternalMomentum`, `DistanceSweepOrder`. Замер времени по частям (`lap`, `subLap`) — те же места, что у Kotlin.
+//!
+//! Массивы частиц, организмов и рабочие списки сдвигаются кусками на месте (KeptRuns, как у Kotlin с 29.11), а не
+//! переписываются поштучно в новые массивы: итог тот же, длины те же (у списков — по описанию, хвост — нули).
 
 use std::sync::Arc;
 
-use crate::capacity::{cap_collect, cap_vec};
+use crate::capacity::cap_vec;
 use crate::contacts::{ContactTopology, RestPairs};
 use crate::damage::fracture::FractureOrientation;
 use crate::definition::BodyDefinition;
 use crate::params::{CONTACT_SCALE, PROBE_ANGLE_EPS};
 use crate::state::BodyState;
-use crate::topology::baked::BakedTopology;
 use crate::topology::boundary::LocalBoundaryConstraints;
 use crate::topology::components::LocalComponents;
+use crate::topology::kept_runs::{settle_tail, KeptRuns};
 use crate::topology::linked::LinkedPairs;
 use crate::topology::surface::LocalSurface;
 
@@ -36,7 +39,7 @@ fn numbering(kept: &[bool]) -> Vec<i32> {
 
 /// `pick`: элементы [a] с номерами 0..min(count, a.len()) — на места `map[i]` массива длины [cap]. Массив — с запасом
 /// ёмкости (crate::capacity): следующее новое тело дописывается в него без нового выделения.
-fn pick<T: Copy + Default>(a: &[T], map: &[i32], count: usize, cap: usize) -> Vec<T> {
+fn pick<T: crate::capacity::Elem + Default>(a: &[T], map: &[i32], count: usize, cap: usize) -> Vec<T> {
     let mut r = cap_vec(T::default(), cap);
     for i in 0..count.min(a.len()) {
         let j = map[i];
@@ -47,58 +50,60 @@ fn pick<T: Copy + Default>(a: &[T], map: &[i32], count: usize, cap: usize) -> Ve
     r
 }
 
-/// `pick` для номеров: значение тоже перенумеровывается картой [values] (отрицательные — как есть).
-fn pick_ids(a: &[i32], map: &[i32], count: usize, cap: usize, values: Option<&[i32]>) -> Vec<i32> {
-    let mut r = cap_vec(0i32, cap);
-    for i in 0..count.min(a.len()) {
-        let j = map[i];
-        if j < 0 {
-            continue;
+/// `p(a)` уплотнения: массив на частицу — оставшиеся частицы кусками на место ([runs], KeptRuns), длина n_new, ёмкость
+/// прежняя (следующее тело дописывается без нового выделения); короче мира (ещё не заведён) — как есть. Итог тот же,
+/// что у поштучного `pick` с картой частиц. Новые массивы, заполненные кусками (как у Kotlin), проверены 29.11 на A21s:
+/// уплотнение 129.6 → 136.7 мс, шаг без событий после него 32.0 → 33.1 — хуже по обоим.
+fn per_particle<T: Copy>(a: &mut Vec<T>, runs: &KeptRuns, n_old: usize, n_new: usize) {
+    if a.len() < n_old {
+        return;
+    }
+    runs.move_in(a);
+    a.truncate(n_new);
+}
+
+/// То же для номеров: значение переводится картой [values] (отрицательные — как есть), как у поштучного `pick` номеров.
+fn per_particle_ids(a: &mut Vec<i32>, runs: &KeptRuns, n_old: usize, n_new: usize, values: Option<&[i32]>) {
+    if a.len() < n_old {
+        return;
+    }
+    runs.move_in(a);
+    a.truncate(n_new);
+    if let Some(vals) = values {
+        for v in a.iter_mut() {
+            if *v >= 0 {
+                *v = vals[*v as usize];
+            }
         }
-        let v = a[i];
-        r[j as usize] = match values {
-            Some(vals) if v >= 0 => vals[v as usize],
-            _ => v,
-        };
     }
-    r
 }
 
-/// `p(a)` уплотнения: массив на частицу; короче мира (ещё не заведён) — как есть.
-fn per_particle<T: Copy + Default>(a: &mut Vec<T>, p_new: &[i32], n_old: usize, n_new: usize) {
-    if a.len() < n_old {
+/// Массив на организм (длина — по числу частиц, как при загрузке): оставшиеся организмы кусками на место ([runs] по
+/// карте организмов), хвост до [n_new] — значение по умолчанию; итог тот же, что `pick(a, o_new, org_count, n_new)`.
+fn per_organism<T: crate::capacity::Elem + Default>(a: &mut Vec<T>, runs: &KeptRuns, o_new: &[i32], org_count: usize, n_new: usize) {
+    if a.len() < org_count {
+        *a = pick(a, o_new, org_count, n_new);
         return;
     }
-    *a = pick(a, p_new, n_old, n_new);
+    runs.move_in(a);
+    settle_tail(a, runs.kept, n_new);
 }
 
-fn per_particle_ids(a: &mut Vec<i32>, p_new: &[i32], n_old: usize, n_new: usize, values: Option<&[i32]>) {
-    if a.len() < n_old {
-        return;
-    }
-    *a = pick_ids(a, p_new, n_old, n_new, values);
-}
-
-/// `BodyDefinition.keep`: описание без удалённых частиц, связей, треугольников, костей и мышц.
+/// `BodyDefinition.keep`: описание без удалённых частиц, связей, треугольников, костей и мышц — на месте, в массивах
+/// прежнего описания [d] (оно больше не нужно): частицы — кусками [pruns], связи и треугольники — кусками по
+/// [link_kept] и [tri_kept] с новыми номерами частиц, ёмкость прежняя (новое тело дописывается без копии всего,
+/// append_def). Прежде — новое описание сбором по спискам оставшихся; итог тот же (длины, значения, порядок).
 fn keep_definition(
-    d: &BodyDefinition,
+    mut d: BodyDefinition,
     removed: &[bool],
+    pruns: &KeptRuns,
     p_new: &[i32],
     n_new: usize,
     link_kept: &[bool],
     tri_kept: &[bool],
     muscle_kept: &[bool],
 ) -> BodyDefinition {
-    let mut idx = vec![0usize; n_new];
-    let mut k = 0usize;
-    for i in 0..d.count() {
-        if !removed[i] {
-            idx[k] = i;
-            k += 1;
-        }
-    }
-    let links: Vec<usize> = (0..d.link_count()).filter(|&l| link_kept[l]).collect();
-    let tris: Vec<usize> = (0..d.tri_count()).filter(|&t| tri_kept[t]).collect();
+    let links: Vec<usize> = if d.has_temp_links() { (0..d.link_count()).filter(|&l| link_kept[l]).collect() } else { Vec::new() };
     let remap = |c: &Vec<i32>| -> Vec<i32> { c.iter().map(|&v| p_new[v as usize]).collect() };
     let bones: Vec<Vec<i32>> = d.bone_clusters.iter().filter(|c| !c.is_empty() && !removed[c[0] as usize]).map(remap).collect();
     let muscles: Vec<Vec<i32>> = (0..d.muscle_clusters.len()).filter(|&m| muscle_kept[m]).map(|m| remap(&d.muscle_clusters[m])).collect();
@@ -125,25 +130,33 @@ fn keep_definition(
             retire_start = Vec::new();
         }
     }
-    // С запасом ёмкости (crate::capacity): описание нового тела дописывается на месте (append_def) без копии всего.
-    let (lc, tc) = (links.len(), tris.len());
+    // Частицы, связи, треугольники — кусками на месте (KeptRuns).
+    for a in [&mut d.x, &mut d.y, &mut d.radius] {
+        pruns.move_in(a);
+        a.truncate(n_new);
+    }
+    for a in [&mut d.is_bone, &mut d.is_muscle] {
+        pruns.move_in(a);
+        a.truncate(n_new);
+    }
+    let lr = KeptRuns::of_pred(link_kept.len(), |l| link_kept[l]);
+    for a in [&mut d.link_a, &mut d.link_b] {
+        lr.move_mapped(a, p_new);
+        a.truncate(lr.kept);
+    }
+    let tr = KeptRuns::of_pred(tri_kept.len(), |t| tri_kept[t]);
+    for a in [&mut d.tri_a, &mut d.tri_b, &mut d.tri_c] {
+        tr.move_mapped(a, p_new);
+        a.truncate(tr.kept);
+    }
+    tr.move_in(&mut d.tri_rest_area2);
+    d.tri_rest_area2.truncate(tr.kept);
     BodyDefinition {
-        x: cap_collect((0..n_new).map(|it| d.x[idx[it]]), n_new),
-        y: cap_collect((0..n_new).map(|it| d.y[idx[it]]), n_new),
-        radius: cap_collect((0..n_new).map(|it| d.radius[idx[it]]), n_new),
-        is_bone: cap_collect((0..n_new).map(|it| d.is_bone[idx[it]]), n_new),
-        is_muscle: cap_collect((0..n_new).map(|it| d.is_muscle[idx[it]]), n_new),
-        link_a: cap_collect(links.iter().map(|&l| p_new[d.link_a[l] as usize]), lc),
-        link_b: cap_collect(links.iter().map(|&l| p_new[d.link_b[l] as usize]), lc),
-        tri_a: cap_collect(tris.iter().map(|&t| p_new[d.tri_a[t] as usize]), tc),
-        tri_b: cap_collect(tris.iter().map(|&t| p_new[d.tri_b[t] as usize]), tc),
-        tri_c: cap_collect(tris.iter().map(|&t| p_new[d.tri_c[t] as usize]), tc),
-        tri_rest_area2: cap_collect(tris.iter().map(|&t| d.tri_rest_area2[t]), tc),
         bone_clusters: bones,
         muscle_clusters: muscles,
-        scale: d.scale,
         link_retire_start: retire_start,
         link_retire_cells: retire_cells,
+        ..d
     }
 }
 
@@ -192,10 +205,14 @@ fn keep_rest_pairs(rp: &RestPairs, p_new: &[i32], n_new: usize) -> RestPairs {
 impl BodyState {
     /// `compactWorld`: выбросить частицы [removed] (по частице мира) и всё, что на них держится.
     pub fn compact_world(&mut self, removed: &[bool]) {
+        // Разбор времени по частям (dbg_compact_ns, dbg_compact_sub_ns; те же места, что lap и subLap у Kotlin) — только
+        // время, на логику не влияет.
+        self.dbg_lap_t = crate::lap::now_ns();
         if self.tears_pending {
             self.rebuild_timed();
         }
         self.split_dirty_bones();
+        self.compact_lap(0);
         let n_old = self.n;
         assert!(removed.len() >= n_old, "removed — по частице мира");
         let old = std::mem::take(&mut self.body);
@@ -231,10 +248,15 @@ impl BodyState {
         }
         let o_new = numbering(&org_kept);
         let org_new_count = o_new.iter().filter(|&&v| v >= 0).count();
-        let def = keep_definition(&old, removed, &p_new, n_new, &link_kept, &tri_kept, &muscle_kept);
+        // Куски оставшихся частиц — одни на описание и массивы на частицу.
+        let pruns = KeptRuns::of_map(&p_new, n_old);
+        let (old_tri_count, old_muscles) = (old.tri_count(), old.muscle_clusters.len());
+        let def = keep_definition(old, removed, &pruns, &p_new, n_new, &link_kept, &tri_kept, &muscle_kept);
+        self.compact_lap(1);
+        self.sub_lap(None);
 
-        // --- массивы на частицу ---
-        let (pn, no, nn) = (&p_new[..], n_old, n_new);
+        // --- массивы на частицу: кусками на месте (KeptRuns) ---
+        let (pn, no, nn) = (&pruns, n_old, n_new);
         per_particle(&mut self.cell_dead, pn, no, nn);
         per_particle(&mut self.cell_unborn, pn, no, nn);
         per_particle(&mut self.cell_scale, pn, no, nn);
@@ -285,12 +307,13 @@ impl BodyState {
         self.remap_joints(&p_new);
 
         // --- организмы ---
-        self.organism_size = pick(&self.organism_size, &o_new, org_count, n_new);
-        self.organism_mass = pick(&self.organism_mass, &o_new, org_count, n_new);
-        self.flow_vx = pick(&self.flow_vx, &o_new, org_count, n_new);
-        self.flow_vy = pick(&self.flow_vy, &o_new, org_count, n_new);
+        let oruns = KeptRuns::of_map(&o_new, org_count);
+        per_organism(&mut self.organism_size, &oruns, &o_new, org_count, n_new);
+        per_organism(&mut self.organism_mass, &oruns, &o_new, org_count, n_new);
+        per_organism(&mut self.flow_vx, &oruns, &o_new, org_count, n_new);
+        per_organism(&mut self.flow_vy, &oruns, &o_new, org_count, n_new);
         if self.org_sleep_drift2.len() >= org_count {
-            self.org_sleep_drift2 = pick(&self.org_sleep_drift2, &o_new, org_count, n_new);
+            per_organism(&mut self.org_sleep_drift2, &oruns, &o_new, org_count, n_new);
         }
         self.com_acc_x = cap_vec(0.0, n_new);
         self.com_acc_y = cap_vec(0.0, n_new);
@@ -319,7 +342,7 @@ impl BodyState {
         self.bone_rest_qx = qx;
         self.bone_rest_qy = qy;
         self.degenerate_bones = def.bone_clusters.iter().filter(|c| c.len() < 3).count() as i32;
-        let mc = old.muscle_clusters.len();
+        let mc = old_muscles;
         let mc_new = def.muscle_clusters.len();
         self.muscle_activation = pick(&self.muscle_activation, &m_new, mc, mc_new);
         self.muscle_target = pick(&self.muscle_target, &m_new, mc, mc_new);
@@ -333,6 +356,7 @@ impl BodyState {
         }
 
         // --- связи, рабочие связи, треугольники ---
+        self.sub_lap(Some(0));
         self.compact_links(&p_new, &e_new, def.link_count());
         self.compact_constraints(&p_new, &e_new, &m_new, def.link_count());
         self.compact_triangle_list(&p_new, &t_new, &m_new, def.tri_count());
@@ -341,7 +365,7 @@ impl BodyState {
         self.clear_deferred_packing();
         self.collect_torn_marks();
         if !self.tri_grow_target.is_empty() {
-            let count = old.tri_count().min(self.tri_grow_target.len());
+            let count = old_tri_count.min(self.tri_grow_target.len());
             self.tri_grow_target = pick(&self.tri_grow_target, &t_new, count, def.tri_count());
         }
         let mut m = 0usize;
@@ -368,25 +392,30 @@ impl BodyState {
         self.tear_queue_n = 0;
         self.tear_queue_quiet = 0;
         self.tear_queue.fill(0);
+        self.sub_lap(Some(1));
+        self.compact_lap(2);
 
         // --- топология, пары покоя, сон ---
         self.n = n_new;
-        let mut baked = BakedTopology::empty_for(&def);
-        baked.compact_from(&self.baked, &old, &def, &p_new, &e_new, &t_new, &link_kept);
-        let old_baked = std::mem::replace(&mut self.baked, baked);
+        // Топология — на месте, кусками (BakedTopology::compact_in_place); прежние начала строк вершин — для поверхности.
+        let old_vert_start = self.baked.compact_in_place(n_old, old_tri_count, &def, &p_new, &e_new, &t_new, &link_kept);
         self.body = def;
+        self.compact_lap(3);
         if let Some(rp) = self.rest_pairs.as_ref() {
             let kept = keep_rest_pairs(rp, &p_new, n_new);
             self.rest_pairs = Some(Arc::new(kept));
         }
         self.sleep.compact(&o_new, org_count, &p_new, self.n);
         let old_surface = std::mem::take(&mut self.local_surface);
-        self.rebuild_derived(Some((&old_surface, &old_baked.vert_start, &p_new)));
+        self.rebuild_derived(Some((&old_surface, &old_vert_start, &p_new)));
     }
 
     /// `rebuildDerived`: производное заново — по картам уплотнения ([from]: прежняя поверхность, vertStart прежней
     /// топологии, карта частиц) или с нуля (снимок).
     pub fn rebuild_derived(&mut self, from: Option<(&LocalSurface, &[i32], &[i32])>) {
+        // Части уплотнения 4–7 — только из уплотнения (у Kotlin lap передаёт compactWorld), подчасти — всегда.
+        let laps = from.is_some();
+        self.sub_lap(None);
         self.fracture = FractureOrientation::new(self.body.tri_count());
         self.con_of_edge = cap_vec(-1, self.baked.edge_count);
         self.con_next_for_edge = cap_vec(0, self.con_a.len());
@@ -404,6 +433,7 @@ impl BodyState {
                 self.dead_count += 1;
             }
         }
+        self.sub_lap(Some(2));
         let n = self.n;
         self.local_surface =
             LocalSurface::new(n, &self.baked, CONTACT_SCALE, self.cfg.contacts.contact_seal, PROBE_ANGLE_EPS, self.probe_on);
@@ -417,6 +447,7 @@ impl BodyState {
                 }
             }
         }
+        self.sub_lap(Some(3));
         self.local_boundary = LocalBoundaryConstraints::new(n, &self.baked);
         for v in 0..n {
             let mut surface = false;
@@ -432,6 +463,10 @@ impl BodyState {
             }
         }
         self.baked.clear_dirty();
+        self.sub_lap(Some(4));
+        if laps {
+            self.compact_lap(4);
+        }
         self.local_components = LocalComponents::new(n, self.organism_count as i32);
         for c in 0..self.con_count {
             let e = self.con_edge[c] as usize;
@@ -440,6 +475,9 @@ impl BodyState {
                 (self.muscle_of[self.con_a[c] as usize] >= 0) != (self.muscle_of[self.con_b[c] as usize] >= 0);
         }
         self.rebuild_boundary_link_limits();
+        if laps {
+            self.compact_lap(5);
+        }
         if self.contacts.is_some() {
             let rest = self.rest_pairs.clone().expect("пары покоя мира");
             let topo = ContactTopology {
@@ -462,15 +500,43 @@ impl BodyState {
             ct.attach_surface(&self.local_surface, &self.baked.vert_start);
         }
         self.apply_no_contact();
+        if laps {
+            self.compact_lap(6);
+        }
+        self.sub_lap(None);
         self.con_cell_scale = cap_vec(1.0, self.con_a.len());
         self.tri_cell_scale = cap_vec(1.0, self.tri_a.len());
         self.con_softness = cap_vec(1.0, self.con_a.len());
         self.tri_softness = cap_vec(1.0, self.tri_a.len());
         self.recompute_cell_scales();
+        self.sub_lap(Some(5));
         self.constraint_blocks = None;
         self.initialize_constraint_blocks();
+        self.sub_lap(Some(6));
         self.rebuild_temp_retire();
         self.structure_version = self.structure_version.wrapping_add(1);
+        self.sub_lap(Some(7));
+        if laps {
+            self.compact_lap(7);
+        }
+    }
+
+    /// Отметка части [k] уплотнения (`lap` у compactWorld Kotlin): только разбор времени.
+    #[inline]
+    fn compact_lap(&mut self, k: usize) {
+        let now = crate::lap::now_ns();
+        self.dbg_compact_ns[k] = now.wrapping_sub(self.dbg_lap_t);
+        self.dbg_lap_t = now;
+    }
+
+    /// Отметка подчасти [k] уплотнения (`subLap` Kotlin); `None` — начать отсчёт. Только разбор времени.
+    #[inline]
+    fn sub_lap(&mut self, k: Option<usize>) {
+        let now = crate::lap::now_ns();
+        if let Some(k) = k {
+            self.dbg_compact_sub_ns[k] = now.wrapping_sub(self.dbg_sub_t);
+        }
+        self.dbg_sub_t = now;
     }
 
     /// `everLinkedOf`: пары, связанные в описании, — кроме внутрикостных и временных связей роста.
@@ -496,113 +562,97 @@ impl BodyState {
         LinkedPairs::from(&a, &b, m)
     }
 
+    /// Связи рабочего списка оставшихся тел в прежнем порядке, с новыми номерами частиц и рёбер — кусками на месте
+    /// (KeptRuns, как compactLinks Kotlin); длина — [cap] (связи описания), хвост — нули, как у нового массива.
     fn compact_links(&mut self, p_new: &[i32], e_new: &[i32], cap: usize) {
-        let mut a = cap_vec(0i32, cap);
-        let mut b = cap_vec(0i32, cap);
-        let mut e = cap_vec(0i32, cap);
-        let mut m = 0usize;
-        for k in 0..self.lnk_count {
-            let i = p_new[self.lnk_a[k] as usize];
-            // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuild_after_tear).
-            if i < 0 || !self.kept_edge(self.lnk_edge[k] as usize) {
-                continue;
-            }
-            a[m] = i;
-            b[m] = p_new[self.lnk_b[k] as usize];
-            e[m] = e_new[self.lnk_edge[k] as usize];
-            m += 1;
-        }
-        self.lnk_a = a;
-        self.lnk_b = b;
-        self.lnk_edge = e;
+        // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuild_after_tear).
+        let runs = {
+            let (la, le) = (&self.lnk_a, &self.lnk_edge);
+            KeptRuns::of_pred(self.lnk_count, |k| p_new[la[k] as usize] >= 0 && self.kept_edge(le[k] as usize))
+        };
+        runs.move_mapped(&mut self.lnk_a, p_new);
+        runs.move_mapped(&mut self.lnk_b, p_new);
+        runs.move_mapped(&mut self.lnk_edge, e_new);
+        let m = runs.kept;
+        settle_tail(&mut self.lnk_a, m, cap);
+        settle_tail(&mut self.lnk_b, m, cap);
+        settle_tail(&mut self.lnk_edge, m, cap);
         self.lnk_count = m;
     }
 
+    /// Связи решателя оставшихся тел: длина покоя, смерть, разрыв, мышца и ребро едут с ними кусками на месте
+    /// (compactConstraints Kotlin). Выдержка пластики и дорастание — новые массивы длины [cap] (их длина — поведение:
+    /// окно коротких массивов), значения за прежней длиной — нули, как прежде.
     fn compact_constraints(&mut self, p_new: &[i32], e_new: &[i32], m_new: &[i32], cap: usize) {
-        let mut a = cap_vec(0i32, cap);
-        let mut b = cap_vec(0i32, cap);
-        let mut rest = cap_vec(0.0f32, cap);
-        let mut mus = cap_vec(0i32, cap);
-        let mut edge = cap_vec(0i32, cap);
-        let mut dead = cap_vec(false, cap);
-        let mut torn = cap_vec(false, cap);
-        let mut hold = if !self.con_hold.is_empty() { cap_vec(0i8, cap) } else { std::mem::take(&mut self.con_hold) };
-        let mut grow = if !self.con_grow_target.is_empty() { cap_vec(0.0f32, cap) } else { std::mem::take(&mut self.con_grow_target) };
-        let mut grow_age = if !self.con_grow_age.is_empty() { cap_vec(0i8, cap) } else { std::mem::take(&mut self.con_grow_age) };
-        let mut m = 0usize;
-        for c in 0..self.con_count {
-            let i = p_new[self.con_a[c] as usize];
-            if i < 0 || !self.kept_edge(self.con_edge[c] as usize) {
-                continue;
-            }
-            a[m] = i;
-            b[m] = p_new[self.con_b[c] as usize];
-            rest[m] = self.con_rest[c];
-            mus[m] = if self.con_muscle[c] < 0 { self.con_muscle[c] } else { m_new[self.con_muscle[c] as usize] };
-            edge[m] = e_new[self.con_edge[c] as usize];
-            dead[m] = self.con_dead[c];
-            torn[m] = self.link_torn[c];
-            if !hold.is_empty() && c < self.con_hold.len() {
-                hold[m] = self.con_hold[c];
-            }
-            if !grow.is_empty() && c < self.con_grow_target.len() {
-                grow[m] = self.con_grow_target[c];
-            }
-            if !grow_age.is_empty() && c < self.con_grow_age.len() {
-                grow_age[m] = self.con_grow_age[c];
-            }
-            m += 1;
+        let runs = {
+            let (ca, ce) = (&self.con_a, &self.con_edge);
+            KeptRuns::of_pred(self.con_count, |c| p_new[ca[c] as usize] >= 0 && self.kept_edge(ce[c] as usize))
+        };
+        if !self.con_hold.is_empty() {
+            let mut h = cap_vec(0i8, cap);
+            runs.copy_into(&self.con_hold, &mut h);
+            self.con_hold = h;
         }
-        self.con_a = a;
-        self.con_b = b;
-        self.con_rest = rest;
-        self.con_muscle = mus;
-        self.con_edge = edge;
-        self.con_dead = dead;
-        self.link_torn = torn;
-        self.con_hold = hold;
-        self.con_grow_target = grow;
-        self.con_grow_age = grow_age;
-        self.con_boundary = cap_vec(false, cap);
-        self.con_tendon = cap_vec(false, cap);
+        if !self.con_grow_target.is_empty() {
+            let mut g = cap_vec(0.0f32, cap);
+            runs.copy_into(&self.con_grow_target, &mut g);
+            self.con_grow_target = g;
+        }
+        if !self.con_grow_age.is_empty() {
+            let mut g = cap_vec(0i8, cap);
+            runs.copy_into(&self.con_grow_age, &mut g);
+            self.con_grow_age = g;
+        }
+        runs.move_in(&mut self.con_rest);
+        runs.move_in(&mut self.con_dead);
+        runs.move_in(&mut self.link_torn);
+        runs.move_mapped(&mut self.con_a, p_new);
+        runs.move_mapped(&mut self.con_b, p_new);
+        runs.move_mapped_keep_negative(&mut self.con_muscle, m_new);
+        runs.move_mapped(&mut self.con_edge, e_new);
+        let m = runs.kept;
+        settle_tail(&mut self.con_a, m, cap);
+        settle_tail(&mut self.con_b, m, cap);
+        settle_tail(&mut self.con_rest, m, cap);
+        settle_tail(&mut self.con_muscle, m, cap);
+        settle_tail(&mut self.con_edge, m, cap);
+        settle_tail(&mut self.con_dead, m, cap);
+        settle_tail(&mut self.link_torn, m, cap);
+        // Граница и сухожилие — заново по оставшимся (rebuild_derived): нули на всю длину, как новые массивы.
+        self.con_boundary.clear();
+        self.con_boundary.resize(cap, false);
+        self.con_tendon.clear();
+        self.con_tendon.resize(cap, false);
         self.con_count = m;
     }
 
+    /// Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и мышца едут с ними кусками на месте
+    /// (compactTriangleList Kotlin); выдержка пластики — новый массив длины [cap], как прежде.
     fn compact_triangle_list(&mut self, p_new: &[i32], t_new: &[i32], m_new: &[i32], cap: usize) {
-        let mut a = cap_vec(0i32, cap);
-        let mut b = cap_vec(0i32, cap);
-        let mut c = cap_vec(0i32, cap);
-        let mut area = cap_vec(0.0f32, cap);
-        let mut id = cap_vec(0i32, cap);
-        let mut mus = cap_vec(0i32, cap);
-        let mut inv = cap_vec(false, cap);
-        let mut hold = if !self.tri_hold.is_empty() { cap_vec(0i8, cap) } else { std::mem::take(&mut self.tri_hold) };
-        let mut m = 0usize;
-        for t in 0..self.tri_count {
-            let i = p_new[self.tri_a[t] as usize];
-            if i < 0 || !self.kept_triangle(self.tri_id[t] as usize) {
-                continue;
-            }
-            a[m] = i;
-            b[m] = p_new[self.tri_b[t] as usize];
-            c[m] = p_new[self.tri_c[t] as usize];
-            area[m] = self.tri_rest_area2[t];
-            id[m] = t_new[self.tri_id[t] as usize];
-            mus[m] = if self.tri_muscle[t] < 0 { self.tri_muscle[t] } else { m_new[self.tri_muscle[t] as usize] };
-            inv[m] = self.tri_inverted[t];
-            if !hold.is_empty() && t < self.tri_hold.len() {
-                hold[m] = self.tri_hold[t];
-            }
-            m += 1;
+        let runs = {
+            let (ta, ids) = (&self.tri_a, &self.tri_id);
+            KeptRuns::of_pred(self.tri_count, |t| p_new[ta[t] as usize] >= 0 && self.kept_triangle(ids[t] as usize))
+        };
+        if !self.tri_hold.is_empty() {
+            let mut h = cap_vec(0i8, cap);
+            runs.copy_into(&self.tri_hold, &mut h);
+            self.tri_hold = h;
         }
-        self.tri_a = a;
-        self.tri_b = b;
-        self.tri_c = c;
-        self.tri_rest_area2 = area;
-        self.tri_id = id;
-        self.tri_muscle = mus;
-        self.tri_inverted = inv;
-        self.tri_hold = hold;
+        runs.move_in(&mut self.tri_rest_area2);
+        runs.move_in(&mut self.tri_inverted);
+        runs.move_mapped(&mut self.tri_a, p_new);
+        runs.move_mapped(&mut self.tri_b, p_new);
+        runs.move_mapped(&mut self.tri_c, p_new);
+        runs.move_mapped(&mut self.tri_id, t_new);
+        runs.move_mapped_keep_negative(&mut self.tri_muscle, m_new);
+        let m = runs.kept;
+        settle_tail(&mut self.tri_a, m, cap);
+        settle_tail(&mut self.tri_b, m, cap);
+        settle_tail(&mut self.tri_c, m, cap);
+        settle_tail(&mut self.tri_rest_area2, m, cap);
+        settle_tail(&mut self.tri_id, m, cap);
+        settle_tail(&mut self.tri_muscle, m, cap);
+        settle_tail(&mut self.tri_inverted, m, cap);
         self.tri_count = m;
     }
 }

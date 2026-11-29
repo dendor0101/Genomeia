@@ -3,8 +3,9 @@
 //!
 //! Чего в Rust нет: `InternalMomentum` и `DistanceSweepOrder` (в тике игры не участвуют), `dbgSealMinR` (отладка).
 //! `syncBoundaryArrays` — пустое место: в Rust читатели берут контур прямо из `local_boundary`. Ссылки касаний на
-//! массивы хозяина (`noContact`, `group`, `organismOf`, `pressure`) в Rust — параметры (`ContactCtx`); устаревшая
-//! ссылка `lastInvMass` (длина массива до дописывания) повторена длиной `inv_mass_len_seen`.
+//! массивы хозяина (`noContact`, `group`, `organismOf`, `pressure`) в Rust — параметры (`ContactCtx`). Устаревшая
+//! ссылка `lastInvMass` (длина массива до дописывания) с 29.11.2026 не нужна: её читала только `touchesStatic`, а
+//! широкая фаза теперь перекладывает задетые вершины поштучно (касания: pending).
 
 use crate::contact_ctx;
 use crate::contacts::{bake_rest_pairs, max_contact_radius};
@@ -370,32 +371,30 @@ impl BodyState {
             let ctx = contact_ctx!(self);
             ct.update_surface(&self.local_surface, &fresh, add_n, &ctx);
         }
+        lap!(10);
         if self.contact_pressure.len() != n {
             self.contact_pressure = vec![0.0; n];
         }
         if self.contact_pressure_n.len() != n {
             self.contact_pressure_n = vec![0; n];
         }
-        lap!(10);
+        lap!(11);
 
-        // --- блоки решателя: по новому телу (append_constraint_blocks); полной сборкой — только если в списках есть
-        // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. blocks_hold_dead) ---
-        if self.constraint_blocks.is_some() && self.tear_queue_n == 0 && self.baked.triangles_gone == 0 {
+        // --- блоки решателя: по новому телу (append_constraint_blocks), всегда ---
+        // До нового закона (29.11.2026, «всё локально», Kotlin 91491437) при погибших с прошлой упаковки блоки собирались
+        // заново на весь мир (полная сборка клала их записи в блоки снова, как у прежней раскладки), а ближайшая упаковка
+        // шла полной, чтобы их снять. Погибших в блоках нет и так: их вынимают в момент гибели.
+        if self.constraint_blocks.is_some() {
             self.append_constraint_blocks(n0, con0, tri0, b0, bend0, flap0, edge0);
             // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
             self.parallel = crate::solver::parallel::ParallelState::default();
         } else {
-            self.constraint_blocks = None;
             self.initialize_constraint_blocks();
         }
+        lap!(12);
         self.rebuild_temp_retire();
-        // Погибшие с прошлой упаковки снова в блоках (сборка блоков берёт все записи списков): снимет их только сдвиг
-        // полной упаковки — ближайшая будет полной (rebuild_after_tear).
-        if self.tear_queue_n > 0 || self.baked.triangles_gone > 0 {
-            self.blocks_hold_dead = true;
-        }
         self.structure_version = self.structure_version.wrapping_add(1);
-        lap!(11);
+        lap!(13);
         let _ = lap_t;
     }
 

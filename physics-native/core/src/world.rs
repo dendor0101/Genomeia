@@ -457,8 +457,9 @@ impl PhysicsWorld {
             return;
         }
         st.cell_group[cell] = group;
+        // Пары одной этой частицы — при ближайшем подшаге (касания: pending; до 29.11.2026 — вся широкая фаза).
         if let Some(ct) = st.contacts.as_mut() {
-            ct.invalidate_broadphase();
+            ct.mark_pending(cell);
         }
     }
 

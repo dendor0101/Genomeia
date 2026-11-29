@@ -229,17 +229,35 @@ pub struct BoundaryContacts {
     pub(crate) keys: PairKeyBuffer,
     pub(crate) kept_keys: Vec<i64>,
     pub(crate) kept_slot: Vec<i32>,
-    pub(crate) static_grid: SweptContactGrid,
+    /// Неподвижная сетка: с 29.11.2026 — с поштучным удалением, как подвижная (AnchoredContactGrid): сон, пробуждение,
+    /// гибель и смена контура перекладывают только задетые вершины (pending); целиком — при полной пересборке.
+    pub(crate) static_grid: AnchoredContactGrid,
     pub(crate) static_valid: bool,
     pub(crate) static_count: usize,
     pub(crate) in_static: Vec<bool>,
     pub(crate) in_static_any: bool,
     /// `lastInvMass != null`: prepare уже был.
     pub inv_mass_seen: bool,
-    /// Длина `lastInvMass` — массива обратных масс, который видел последний prepare. Мир, дописав тело, пересоздаёт
-    /// массив, а касания до следующего prepare смотрят в старый: новые частицы для них «вне массива» (touchesStatic).
-    /// Значения старых частиц в старом и новом массиве до prepare одни (copyOf), поэтому хватает длины.
-    pub inv_mass_len_seen: usize,
+    /// ЗАДЕТЫЕ СОБЫТИЕМ ВЕРШИНЫ (`pending`, новый закон 29.11.2026, решение автора «всё локально»): разрыв, гибель,
+    /// рождение клетки, новое тело, сон и пробуждение, смена группы касаний только помечают вершину ([mark_pending]), а
+    /// ближайшее обновление кандидатов перекладывает её одну ([apply_pending](Self::apply_pending)) — вместо полной
+    /// пересборки широкой фазы мира. У копии касаний острова пометок нет (её [is_mover] пуст).
+    pub(crate) pending: Vec<i32>,
+    pub(crate) pending_n: usize,
+    pub(crate) pending_mark: Vec<bool>,
+    /// Вершина в списке подвижных (movers) и в подвижной сетке. У копии острова не ведётся.
+    pub(crate) is_mover: Vec<bool>,
+    /// Разбор помеченных за обновление: подвижные после события (по возрастанию — к перекладке), новые в списке
+    /// подвижных, неподвижные (обратный поиск пар) и все, чьи пары выбрасываются без поиска своими силами.
+    pub(crate) pend_movers: Vec<i32>,
+    pub(crate) pend_movers_n: usize,
+    pub(crate) pend_added: Vec<i32>,
+    pub(crate) pend_added_n: usize,
+    pub(crate) pend_static: Vec<i32>,
+    pub(crate) pend_static_n: usize,
+    pub(crate) pend_out: Vec<i32>,
+    pub(crate) pend_out_n: usize,
+    pub(crate) scratch_ids: Vec<i32>,
 
     pub skip_candidates_now: bool,
     pub(crate) ct_backwards: bool,
@@ -435,13 +453,25 @@ impl BoundaryContacts {
             keys: PairKeyBuffer::default(),
             kept_keys: vec![0; 256],
             kept_slot: vec![0; 256],
-            static_grid: SweptContactGrid::default(),
+            static_grid: AnchoredContactGrid::new(n),
             static_valid: false,
             static_count: 0,
             in_static: Vec::new(),
             in_static_any: false,
             inv_mass_seen: false,
-            inv_mass_len_seen: 0,
+            pending: vec![0; 64],
+            pending_n: 0,
+            pending_mark: vec![false; n],
+            is_mover: vec![false; n],
+            pend_movers: vec![0; 64],
+            pend_movers_n: 0,
+            pend_added: vec![0; 64],
+            pend_added_n: 0,
+            pend_static: vec![0; 64],
+            pend_static_n: 0,
+            pend_out: vec![0; 64],
+            pend_out_n: 0,
+            scratch_ids: vec![0; 64],
             skip_candidates_now: false,
             ct_backwards: false,
             ccd_bone_t: Vec::new(),
@@ -536,22 +566,41 @@ impl BoundaryContacts {
         self.pierce_n = 0;
     }
 
-    /// Клетка умерла посреди тика: из столкновений — без перестройки топологии (`dropFromContacts`).
+    /// Клетка умерла посреди тика: из столкновений — без перестройки топологии (`dropFromContacts`); её место в широкой
+    /// фазе — при ближайшем обновлении кандидатов ([mark_pending]).
     pub fn drop_from_contacts(&mut self, i: usize) {
         self.contact_radius[i] = 0.0;
         self.radius_minimum.update(i, 0.0);
-        self.static_valid = false;
+        self.mark_pending(i);
     }
 
-    /// `invalidateBroadphase`: кто-то уснул или проснулся.
-    pub fn invalidate_broadphase(&mut self) {
-        self.bp_valid = false;
-        self.static_valid = false;
+    /// `markPending`: вершина [v] задета событием — её место в широкой фазе при ближайшем обновлении кандидатов. Копия
+    /// касаний острова (её признак — свои кости, [island_bones_on]) пометок не ведёт: у неё неподвижная сетка с нуля, как
+    /// прежде. При пересборке, которая уже назначена (`!bp_valid` или `!static_valid`), помечать нечего — она возьмёт и
+    /// эту вершину. Запасов широкой фазы островов между тиками у Rust нет (острова собирают её с нуля), поэтому
+    /// `noteVerticesChanged` (bpEpoch Kotlin) здесь не нужен.
+    pub fn mark_pending(&mut self, v: usize) {
+        if self.island_bones_on {
+            self.static_valid = false;
+            return;
+        }
+        if !self.bp_valid || !self.static_valid || self.pending_mark[v] {
+            return;
+        }
+        self.pending_mark[v] = true;
+        if self.pending_n == self.pending.len() {
+            self.pending.resize((self.pending_n * 2).max(64), 0);
+        }
+        self.pending[self.pending_n] = v as i32;
+        self.pending_n += 1;
     }
 
-    /// `invalidateStatic`: частица стала неподвижной (гибель).
-    pub fn invalidate_static(&mut self) {
-        self.static_valid = false;
+    /// `clearPending`: пометки снимаются — их возьмёт полная пересборка.
+    pub(crate) fn clear_pending(&mut self) {
+        for k in 0..self.pending_n {
+            self.pending_mark[self.pending[k] as usize] = false;
+        }
+        self.pending_n = 0;
     }
 
     #[inline]
@@ -1021,6 +1070,7 @@ impl BoundaryContacts {
         self.cell_size = crate::jmath::maxf(2.0f32 * max_r + self.bp_margin, 1e-6f32);
         self.bp_valid = false;
         self.static_valid = false;
+        self.clear_pending();
 
         self.c_n = 0;
         self.pair_n = 0;
@@ -1071,12 +1121,18 @@ impl BoundaryContacts {
         self.prev_deg.resize(new_n, 0);
         self.cfg_deg = vec![0; new_n + 1];
         self.moved_mark.resize(new_n, 0);
+        // Широкая фаза не сбрасывается (новый закон 29.11.2026, `grow` Kotlin): новые вершины пометит updateSurface
+        // (mark_pending), прежние остаются у своих привязок.
+        self.pending_mark.resize(new_n, false);
+        self.is_mover.resize(new_n, false);
+        if !self.in_static.is_empty() && self.in_static.len() < new_n {
+            self.in_static.resize(new_n, false);
+        }
+        self.static_grid.grow_feet(new_n);
         self.radius_minimum.grow(new_n, &self.contact_radius);
         for g in self.shards.iter_mut() {
             g.grow_feet(new_n);
         }
-        self.bp_valid = false;
-        self.static_valid = false;
         let _ = old;
     }
 
@@ -1113,6 +1169,15 @@ impl BoundaryContacts {
         self.prev_deg = cap_vec(0, new_n);
         self.cfg_deg = vec![0; new_n + 1];
         self.moved_mark = cap_vec(0, new_n);
+        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — новые (полная пересборка).
+        self.pending_mark = cap_vec(false, new_n);
+        self.pending_n = 0;
+        self.is_mover = cap_vec(false, new_n);
+        self.mover_count = 0;
+        self.in_static = Vec::new();
+        self.in_static_any = false;
+        self.static_count = 0;
+        self.static_grid = AnchoredContactGrid::new(new_n);
         self.radius_minimum = ContactRadiusMinimum::new(new_n);
         self.shards = (0..self.shards.len()).map(|_| AnchoredContactGrid::new(new_n)).collect();
         self.lam.clear();
@@ -1240,9 +1305,18 @@ impl BoundaryContacts {
         self.bp_margin = self.opt_bp_margin.abs() * self.max_radius;
         let old_cell = self.cell_size;
         self.cell_size = crate::jmath::maxf(2.0f32 * self.max_radius + self.bp_margin, 1e-6f32);
-        self.bp_valid = false;
-        if self.cell_size != old_cell || self.touches_static(changed, count, ctx) {
+        // ТОЛЬКО ЗАДЕТЫЕ ВЕРШИНЫ (новый закон 29.11.2026, см. pending): прежде любое обновление контура сбрасывало список
+        // кандидатов мира целиком, а неподвижную сетку — если задета она. Теперь вершины изменённого контура
+        // перекладываются одни — и в подвижной сетке, и в неподвижной. Другой шаг ячейки — другие сетки: полная
+        // пересборка.
+        if self.cell_size != old_cell {
+            self.bp_valid = false;
             self.static_valid = false;
+            self.clear_pending();
+        } else {
+            for k in 0..count {
+                self.mark_pending(changed[k] as usize);
+            }
         }
         let rp = self.rest.clone();
         for k in 0..count {
@@ -1298,24 +1372,6 @@ impl BoundaryContacts {
                 }
             }
         }
-    }
-
-    /// `touchesStatic`: задето ли обновление поверхности неподвижной сеткой.
-    fn touches_static(&self, changed: &[i32], count: usize, ctx: &ContactCtx) -> bool {
-        let m = match self.last_inv(ctx) {
-            Some(m) => m,
-            None => return true,
-        };
-        for k in 0..count {
-            let v = changed[k] as usize;
-            if v < self.in_static.len() && self.in_static[v] {
-                return true;
-            }
-            if self.on_bound[v] && (v >= m.len().min(self.inv_mass_len_seen) || m[v] <= 0.0) {
-                return true;
-            }
-        }
-        false
     }
 }
 

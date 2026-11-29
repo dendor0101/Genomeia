@@ -439,9 +439,8 @@ impl BodyState {
         self.rest_pose_of_current_bone(b as usize);
         self.refresh_cell_scale_ring(i);
         self.baked.touch(i as i32);
-        if let Some(ct) = self.contacts.as_mut() {
-            ct.invalidate_static();
-        }
+        // Широкой фазе кость не нужна (пары ищутся по контуру, радиусу и связям): что изменилось в контуре, пометит
+        // refresh_surface. До 29.11.2026 здесь сбрасывалась вся широкая фаза мира.
         self.sleep.request_wake(i as i32);
         self.refresh_surface();
         self.structure_version = self.structure_version.wrapping_add(1);

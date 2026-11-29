@@ -909,13 +909,13 @@ class PhysicsWorld(
     /**
      * Группа касаний частицы [cell] ([group], 0 — без группы): частицы одной ненулевой группы не
      * сталкиваются (BodyState.cellGroup; террейн — плитки одной группы, их держат швы). Цена смены —
-     * пересборка широкой фазы при ближайшем подшаге.
+     * пары одной этой частицы при ближайшем подшаге (BoundaryContacts.markPending; до 29.11.2026 — вся широкая фаза).
      */
     fun setContactGroup(cell: Int, group: Int) = mirrored({ it.setContactGroup(cell, group) }, PULL_NONE) {
         val st = state
         if (st.cellGroup[cell] == group) return@mirrored
         st.cellGroup[cell] = group
-        st.contacts?.invalidateBroadphase()
+        st.contacts?.run { markPending(cell); noteVerticesChanged() }
     }
 
     // --- временные связи между телами (липучка, Joints.kt) ---
@@ -1135,6 +1135,15 @@ class PhysicsWorld(
 
     /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS): стенд цены событий, оба движка. */
     fun appendPartNs(k: Int): Long = engine?.appendPartNs(k) ?: state.dbgAppendNs[k]
+
+    /** Наносекунды части [k] последнего уплотнения (8 частей BodyState.dbgCompactNs): стенд цены событий, оба движка. */
+    fun compactPartNs(k: Int): Long = engine?.compactPartNs(k) ?: state.dbgCompactNs[k]
+
+    /** То же по подчастям уплотнения (DBG_COMPACT_SUBPARTS). */
+    fun compactSubPartNs(k: Int): Long = engine?.compactSubPartNs(k) ?: state.dbgCompactSubNs[k]
+
+    /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS). */
+    fun blockBuildPartNs(k: Int): Long = engine?.blockBuildPartNs(k) ?: state.dbgBlockBuildNs[k]
 
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId

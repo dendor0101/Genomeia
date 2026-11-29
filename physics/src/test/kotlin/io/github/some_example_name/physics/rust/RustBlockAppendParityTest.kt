@@ -31,6 +31,7 @@ class RustBlockAppendParityTest {
         p.k.addBody(boned); p.r.addBody(boned)
         p.check("начало")
         var incremental = 0
+        var deadRounds = 0
         for (round in 0 until 14) {
             repeat(2) { p.step("круг $round") }
             // Гибель клетки и разрыв — правят наборы по ходу тика (края контура, изгибы, пределы — в хвост).
@@ -54,12 +55,23 @@ class RustBlockAppendParityTest {
                 if (near) { p.k.activate(c); p.r.activate(c); break }
             }
             p.step("круг $round, рождение")
-            val byPlace = st.tearQueueN == 0 && st.baked.trianglesGone == 0
+            // Через круг — разрыв прямо перед новым телом (сцена BlockAppendOracleTest с нового закона, Kotlin 91491437):
+            // в списках погибшие этого тика. Контур — до нового тела, как у killCell: иначе его обновит рождение
+            // свободной частицы уже после дописывания, и края допишутся в хвост наборов (с полной сборкой не сверить).
+            if (round % 2 == 1) {
+                val ec2 = st.baked.edgeCount
+                var e2 = (round * 104729) % ec2
+                for (guard in 0 until ec2) { if (!st.baked.edgeDead[e2]) break; e2 = (e2 + 1) % ec2 }
+                if (!st.baked.edgeDead[e2]) { p.k.killEdge(e2); p.r.killEdgeNow(e2) }
+                st.refreshSurface(); p.r.refreshSurface()
+            }
+            // С погибшими в списках до нового закона дописывание шло полной сборкой; теперь дописывается всегда.
+            val withDead = st.tearQueueN > 0 || st.baked.trianglesGone > 0
             val cols = if (round % 3 == 0) 30 else 6 + round
             val rows = if (round % 3 == 0) 20 else 5
             val def = body(2.5f + round * 0.9f, 1.5f, cols, rows, bone = round % 2 == 1)
             p.k.addBody(def); p.r.addBody(def)
-            if (byPlace) incremental++
+            if (withDead) deadRounds++ else incremental++
             p.check("круг $round, тело")
             assertTrue("круг $round: раскладка Rust по месту ≠ полной сборке (подробности — в stderr)", p.r.blocksMatchFullBuild())
             // Свободные частицы: пул растёт телом-пулом из одиночек — они продолжают последний блок одиночек.
@@ -67,7 +79,8 @@ class RustBlockAppendParityTest {
             p.check("круг $round, свободные")
             assertTrue("круг $round, свободные: раскладка Rust по месту ≠ полной сборке", p.r.blocksMatchFullBuild())
         }
-        assertTrue("путь по месту не пройден ни разу ($incremental)", incremental >= 5)
+        assertTrue("дописывание без погибших в списках не пройдено ни разу ($incremental)", incremental >= 1)
+        assertTrue("дописывание при погибших в списках не пройдено ни разу ($deadRounds)", deadRounds >= 1)
         // После дописываний мир живёт дальше: разрывы, гибель и упаковка на раскладке по месту.
         for (t in 0 until 30) {
             if (t % 5 == 0) {
