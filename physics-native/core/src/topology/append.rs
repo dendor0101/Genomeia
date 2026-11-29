@@ -7,6 +7,7 @@
 //! ссылка `lastInvMass` (длина массива до дописывания) с 29.11.2026 не нужна: её читала только `touchesStatic`, а
 //! широкая фаза теперь перекладывает задетые вершины поштучно (касания: pending).
 
+use crate::capacity::grow_particles;
 use crate::contact_ctx;
 use crate::contacts::{bake_rest_pairs, max_contact_radius};
 use crate::damage::fracture::FractureOrientation;
@@ -401,71 +402,71 @@ impl BodyState {
     /// `growParticleArrays`: массивы на частицу — с копированием прежних (copyOf(n)).
     fn grow_particle_arrays(&mut self, n0: usize) {
         let n = self.n;
-        self.cell_dead.resize(n, false);
-        self.cell_unborn.resize(n, false);
-        self.cell_scale.resize(n, 0.0);
+        grow_particles(&mut self.cell_dead, n, false);
+        grow_particles(&mut self.cell_unborn, n, false);
+        grow_particles(&mut self.cell_scale, n, 0.0);
         self.cell_scale[n0..n].fill(1.0);
-        self.cell_scale_target.resize(n, 0.0);
+        grow_particles(&mut self.cell_scale_target, n, 0.0);
         self.cell_scale_target[n0..n].fill(1.0);
-        self.cell_softness.resize(n, 0.0);
+        grow_particles(&mut self.cell_softness, n, 0.0);
         self.cell_softness[n0..n].fill(1.0);
-        self.cell_fiber_x.resize(n, 0.0);
-        self.cell_fiber_y.resize(n, 0.0);
-        self.cell_no_contact.resize(n, false);
-        self.cell_group.resize(n, 0);
-        self.cell_grip.resize(n, 0.0);
-        self.cell_home_compliance.resize(n, 0.0);
-        self.cell_home_x.resize(n, 0.0);
-        self.cell_home_y.resize(n, 0.0);
-        self.drag_scale.resize(n, 0.0);
+        grow_particles(&mut self.cell_fiber_x, n, 0.0);
+        grow_particles(&mut self.cell_fiber_y, n, 0.0);
+        grow_particles(&mut self.cell_no_contact, n, false);
+        grow_particles(&mut self.cell_group, n, 0);
+        grow_particles(&mut self.cell_grip, n, 0.0);
+        grow_particles(&mut self.cell_home_compliance, n, 0.0);
+        grow_particles(&mut self.cell_home_x, n, 0.0);
+        grow_particles(&mut self.cell_home_y, n, 0.0);
+        grow_particles(&mut self.drag_scale, n, 0.0);
         self.drag_scale[n0..n].fill(1.0);
-        self.px.resize(n, 0.0);
-        self.py.resize(n, 0.0);
-        self.prev_x.resize(n, 0.0);
-        self.prev_y.resize(n, 0.0);
-        self.vx.resize(n, 0.0);
-        self.vy.resize(n, 0.0);
-        self.inv_mass.resize(n, 0.0);
-        self.rest_inv_mass.resize(n, 0.0);
-        self.match_weight.resize(n, 0.0);
-        self.in_contact.resize(n, false);
-        self.bone_of.resize(n, 0);
-        self.bone_cluster_of.resize(n, 0);
-        self.muscle_of.resize(n, 0);
-        self.radius.resize(n, 0.0);
-        self.is_free.resize(n, false);
-        self.probe.resize(n, false);
-        self.probe_angle.resize(n, 0.0);
-        self.crushed_cell.resize(n, false);
+        grow_particles(&mut self.px, n, 0.0);
+        grow_particles(&mut self.py, n, 0.0);
+        grow_particles(&mut self.prev_x, n, 0.0);
+        grow_particles(&mut self.prev_y, n, 0.0);
+        grow_particles(&mut self.vx, n, 0.0);
+        grow_particles(&mut self.vy, n, 0.0);
+        grow_particles(&mut self.inv_mass, n, 0.0);
+        grow_particles(&mut self.rest_inv_mass, n, 0.0);
+        grow_particles(&mut self.match_weight, n, 0.0);
+        grow_particles(&mut self.in_contact, n, false);
+        grow_particles(&mut self.bone_of, n, 0);
+        grow_particles(&mut self.bone_cluster_of, n, 0);
+        grow_particles(&mut self.muscle_of, n, 0);
+        grow_particles(&mut self.radius, n, 0.0);
+        grow_particles(&mut self.is_free, n, false);
+        grow_particles(&mut self.probe, n, false);
+        grow_particles(&mut self.probe_angle, n, 0.0);
+        grow_particles(&mut self.crushed_cell, n, false);
         if self.trap_ticks.len() == n0 {
-            self.trap_ticks.resize(n, 0);
+            grow_particles(&mut self.trap_ticks, n, 0);
         }
         if self.trap_org.len() == n0 {
-            self.trap_org.resize(n, -1);
+            grow_particles(&mut self.trap_org, n, -1);
         }
         if self.fold_ticks.len() == n0 {
-            self.fold_ticks.resize(n, 0);
+            grow_particles(&mut self.fold_ticks, n, 0);
         }
         if self.sleep_anchor_x.len() >= n0 {
-            self.sleep_anchor_x.resize(n, 0.0);
-            self.sleep_anchor_y.resize(n, 0.0);
-            self.org_sleep_drift2.resize(n, 0.0);
+            grow_particles(&mut self.sleep_anchor_x, n, 0.0);
+            grow_particles(&mut self.sleep_anchor_y, n, 0.0);
+            grow_particles(&mut self.org_sleep_drift2, n, 0.0);
         }
-        self.organism_of.resize(n, 0);
+        grow_particles(&mut self.organism_of, n, 0);
         self.org_queue = vec![0; n];
         if self.org_prev.len() >= n0 {
-            self.org_prev.resize(n, 0);
-            self.org_seed.resize(n, 0);
+            grow_particles(&mut self.org_prev, n, 0);
+            grow_particles(&mut self.org_seed, n, 0);
         }
-        self.organism_size.resize(n, 0);
-        self.organism_mass.resize(n, 0.0);
-        self.flow_vx.resize(n, 0.0);
-        self.flow_vy.resize(n, 0.0);
-        self.com_acc_x.resize(n, 0.0);
-        self.com_acc_y.resize(n, 0.0);
+        grow_particles(&mut self.organism_size, n, 0);
+        grow_particles(&mut self.organism_mass, n, 0.0);
+        grow_particles(&mut self.flow_vx, n, 0.0);
+        grow_particles(&mut self.flow_vy, n, 0.0);
+        grow_particles(&mut self.com_acc_x, n, 0.0);
+        grow_particles(&mut self.com_acc_y, n, 0.0);
         if self.org_flow_x.len() >= n0 {
-            self.org_flow_x.resize(n, 0.0);
-            self.org_flow_y.resize(n, 0.0);
+            grow_particles(&mut self.org_flow_x, n, 0.0);
+            grow_particles(&mut self.org_flow_y, n, 0.0);
         }
     }
 
