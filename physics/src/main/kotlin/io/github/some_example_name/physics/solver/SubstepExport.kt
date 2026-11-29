@@ -251,16 +251,17 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
     val hs = h * SLOW_CONSTRAINT_PERIOD
     val lv = layout.layoutVersion; val co = colorOrderOn
     val ca = conA; val cb = conB
-    val links = stepsOver(layout) { b -> linkOrder(layout, b) }
+    val sc = cache?.scratch
+    val links = stepsOver(layout, sc) { b -> linkOrder(layout, b) }
         .build(ca, cb, null, cache?.links?.also { it.prepare(layout.links, lv, co, buckets) }, layout.links.bucketVersion)
     val ta = triA; val tb = triB; val tc = triC
-    val areas = stepsOver(layout) { b -> areaOrder(layout, b) }
+    val areas = stepsOver(layout, sc) { b -> areaOrder(layout, b) }
         .build(ta, tb, tc, cache?.areas?.also { it.prepare(layout.areas, lv, co, buckets) }, layout.areas.bucketVersion)
     val ba = bendA; val bb = bendB
-    val bends = stepsOver(layout) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }
+    val bends = stepsOver(layout, sc) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }
         .build(ba, bb, null, cache?.bends?.also { it.prepare(layout.bends, lv, co, buckets) }, layout.bends.bucketVersion)
     val fa = flapA; val fb = flapB; val fv = flapV
-    val flaps = stepsOver(layout) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
+    val flaps = stepsOver(layout, sc) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
         .build(fa, fb, fv, cache?.flaps?.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
     // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
     val boneStart = IntArray(buckets + 1)
@@ -335,8 +336,8 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
         tear = linkTearStrain, tendonTear = linkTearStrain * tendonTear, membraneTear = membraneTearStrain,
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
-        vel = exportVelocity(h, layout, cache?.viscosity),
-        drag = exportDrag(h, layout),
+        vel = exportVelocity(h, layout, cache?.viscosity, sc),
+        drag = exportDrag(h, layout, sc),
         momentum = exportChunks().let { (from, to) ->
             MomentumExport(
                 outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.groupRoots(),
@@ -345,13 +346,13 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
             )
         },
         tick = exportTickInput(),
-        orient = exportOrient(layout),
+        orient = exportOrient(layout, sc),
     )
 }
 
-private fun BodyState.exportOrient(layout: ConstraintBlocks): OrientExport {
+private fun BodyState.exportOrient(layout: ConstraintBlocks, sc: StepsScratch?): OrientExport {
     val ba = boundA; val bb = boundB; val bo = boundOpp
-    val steps = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb, bo)
+    val steps = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb, bo)
     val ori = localBoundary.orientation
     return OrientExport(steps, boundOpp.copyOf(boundCount), ByteArray(boundCount) { if (it < ori.size) ori[it] else 0 },
         bonesOn = bonesRigid, on = contacts != null && contactsOn)
@@ -433,7 +434,7 @@ fun BodyState.exportTickInput(): TickInputExport {
     )
 }
 
-private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport {
+private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks, sc: StepsScratch?): DragExport {
     // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
     val pc = passChunks()
     // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
@@ -469,7 +470,7 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport
     val limit = 0.9f / (1.0f + FLOW_MASS)
     if (kf > limit) kf = limit
     val ba = boundA; val bb = boundB
-    val edges = stepsOver(layout) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb)
+    val edges = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb)
     fun perParticle(a: FloatArray) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else 0.0f }
     val calm = sleep.calmTicks
     return DragExport(
@@ -487,7 +488,7 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport
     )
 }
 
-private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks, cache: StepsCache? = null): VelocityExport {
+private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks, cache: StepsCache? = null, sc: StepsScratch? = null): VelocityExport {
     prepareAwakeSpans()
     val awake = ByteArray(n)
     val s = sleep
@@ -509,7 +510,7 @@ private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks, cache: 
         beforeX = tm.beforeX.copyOf(n), beforeY = tm.beforeY.copyOf(n),
         targetX = tm.targetX.copyOf(n), targetY = tm.targetY.copyOf(n), targetL = tm.targetL.copyOf(n),
         // Вязкость идёт по тому же списку связей набора (в порядке списка, без цветов) — та же версия набора.
-        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build(ca, cb, null,
+        viscosity = stepsOver(layout, sc) { b -> viscOrder(layout, b) }.build(ca, cb, null,
             cache?.also { it.prepare(layout.links, layout.layoutVersion, false, layout.buckets) }, layout.links.bucketVersion),
         gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
         invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
@@ -585,12 +586,35 @@ class StepsCache {
 /** Кэши планов шагов выгрузки по стадиям (кусок 28): держит устройство тика между выгрузками. */
 class SubstepExportCache {
     val links = StepsCache(); val areas = StepsCache(); val bends = StepsCache(); val flaps = StepsCache(); val viscosity = StepsCache()
+    /** Рабочие массивы построителя шагов — одни на все стадии и выгрузки (StepsScratch). */
+    internal val scratch = StepsScratch()
     /** Наборов из кэша и посчитанных заново — по всем стадиям. */
     val reused: Long get() = links.reused + areas.reused + bends.reused + flaps.reused + viscosity.reused
     val built: Long get() = links.built + areas.built + bends.built + flaps.built + viscosity.built
 }
 
-private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> IntArray) {
+/**
+ * Рабочие массивы построителя шагов по частице: уровень, на котором частица встретилась последней, и метка набора, в котором
+ * это было. Метка у каждого посчитанного набора своя (растущий счётчик), поэтому массивы не чистятся между наборами, стадиями
+ * и выгрузками. Прежде каждая стадия каждой выгрузки заводила два массива на всё число частиц (семь стадий — 14 массивов
+ * по n на событие), даже когда все наборы брались из кэша.
+ */
+internal class StepsScratch {
+    var lastLevel = IntArray(0); private set
+    var stamp = IntArray(0); private set
+    private var tag = 0
+
+    /** Массивы не меньше [n] частиц и новая метка набора. */
+    fun next(n: Int): Int {
+        if (stamp.size < n || tag == Int.MAX_VALUE) {
+            val cap = maxOf(n, stamp.size)
+            lastLevel = IntArray(cap); stamp = IntArray(cap) { -1 }; tag = 0
+        }
+        return tag++
+    }
+}
+
+private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> IntArray, val scratch: StepsScratch? = null) {
     /**
      * Частицы ограничения id — [pa][id], [pb][id] и третья [pc][id], если [pc] есть и pc[id] >= 0. Одна небольшая функция
      * на все стадии (не встраиваемая, без лямбды на элемент): так её быстро компилирует JIT — встроенная в огромную
@@ -598,8 +622,8 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
      * С [cache] (и версиями наборов [versions]) набор с прежней версией берёт шаги из кэша (кусок 28).
      */
     fun build(pa: IntArray, pb: IntArray, pc: IntArray? = null, cache: StepsCache? = null, versions: IntArray? = null): StageSteps {
-        val lastLevel = IntArray(n)
-        val stamp = IntArray(n) { -1 }
+        // Без общих рабочих массивов (сверки без устройства) — свои на этот вызов, заводятся при первом наборе не из кэша.
+        val sc = scratch ?: StepsScratch()
         val parts = IntArray(4)
         val bucketGroup = IntArray(buckets + 1)
         // Растущие массивы без упаковки чисел и раскладка набора по уровням подсчётом, а не перебор набора на каждый
@@ -628,14 +652,16 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
             val ids = order(b)
             if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
             var levels = 0
+            val tag = sc.next(n)
+            val stamp = sc.stamp; val lastLevel = sc.lastLevel
             for (k in ids.indices) {
                 val id = ids[k]
                 parts[0] = pa[id]; parts[1] = pb[id]
                 var p = 2
                 if (pc != null) { val v = pc[id]; if (v >= 0) { parts[2] = v; p = 3 } }
                 var level = 0
-                for (q in 0 until p) { val v = parts[q]; if (stamp[v] == b) level = maxOf(level, lastLevel[v] + 1) }
-                for (q in 0 until p) { val v = parts[q]; stamp[v] = b; lastLevel[v] = level }
+                for (q in 0 until p) { val v = parts[q]; if (stamp[v] == tag) level = maxOf(level, lastLevel[v] + 1) }
+                for (q in 0 until p) { val v = parts[q]; stamp[v] = tag; lastLevel[v] = level }
                 levelOf[k] = level
                 if (level + 1 > levels) levels = level + 1
             }
@@ -663,7 +689,8 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
     }
 }
 
-private fun BodyState.stepsOver(layout: ConstraintBlocks, order: (Int) -> IntArray) = StepsBuilder(n, layout.buckets, order)
+private fun BodyState.stepsOver(layout: ConstraintBlocks, scratch: StepsScratch? = null, order: (Int) -> IntArray) =
+    StepsBuilder(n, layout.buckets, order, scratch)
 
 // --- Эталоны: те же функции решателя, что в подшаге ---
 
