@@ -194,6 +194,9 @@ private val sleepScratch = setOf("sleep.spanStart", "sleep.spanEnd", "sleep.allS
 
 private fun scratch(key: String): Boolean {
     if (key in sleepScratch) return true
+    // Черновик соседей вершины контура: updateVertex пишет его до чтения (30.11.2026: контур переезжает при уплотнении, и
+    // в черновике остаются соседи из прежней истории).
+    if (key == "localBoundary.neighbors") return true
     if (!key.startsWith("contacts.")) return false
     val rest = key.removePrefix("contacts.")
     // Накопители кластеров костей (rigidBatch.begin обнуляет в начале прохода) — как у SnapshotCheck.

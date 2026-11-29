@@ -113,6 +113,10 @@ internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = 
         java.util.Arrays.fill(a, nNew, nOld, 0); return a
     }
     cellDead = q(cellDead); cellUnborn = q(cellUnborn); cellScale = q(cellScale); cellScaleTarget = q(cellScaleTarget); dragScale = q(dragScale)
+    // Действующие множители клеток (производное шага мышц) — с клетками, точно по n, как их держит recomputeCellScales;
+    // источник — сосед того же тела, номер переводится. Закон «всё локально» (30.11.2026): уплотнение множители не
+    // пересчитывает; запись снимка (canonical) пересчитывает, как прежде.
+    if (!canonical) { cellScaleEff = p(cellScaleEff); cellScaleSrc = p(cellScaleSrc, pNew) }
     cellSoftness = q(cellSoftness); cellNoContact = q(cellNoContact); cellGroup = q(cellGroup)
     cellFiberX = q(cellFiberX); cellFiberY = q(cellFiberY) // волокно мышцы (MuscleFiber.kt)
     cellGrip = q(cellGrip); gripsDirty = true
@@ -172,7 +176,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = 
     val triRuns = compactTriangleList(pNew, tNew, mNew)
     val maps = oldBlocks?.let {
         CompactMaps(it, pNew, nOld, IntArray(conOld).also { m -> conRuns.mapInto(m, conOld) },
-            IntArray(triOld).also { m -> triRuns.mapInto(m, triOld) }, bNew)
+            IntArray(triOld).also { m -> triRuns.mapInto(m, triOld) }, bNew, eNew)
     }
     // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
     // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
@@ -180,6 +184,13 @@ internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = 
     edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
     collectTornMarks()
     if (triGrowTarget.isNotEmpty()) triGrowTarget = pick(triGrowTarget, tNew, minOf(old.triCount, triGrowTarget.size), def.triCount)
+    // Волокно треугольников — по постоянному номеру: номера переводятся сдвигом вниз на месте (номера только уменьшаются),
+    // хвост — «без волокна», как у ещё не посчитанных (закон «всё локально», 30.11.2026; канонический путь пересчитает).
+    if (!canonical && triFiberById.isNotEmpty()) {
+        val a = triFiberById; val m0 = minOf(a.size, old.triCount)
+        for (id in 0 until m0) { val t2 = tNew[id]; if (t2 >= 0) a[t2] = a[id] }
+        java.util.Arrays.fill(a, minOf(def.triCount, a.size), m0, false)
+    }
     var m = 0
     for (k in 0 until growEdgeN) { val e = eNew[growEdges[k]]; if (e >= 0) growEdges[m++] = e }
     growEdgeN = m
@@ -244,15 +255,21 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
         config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
     if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
     subLap(3)
-    localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
-    // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
-    // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
-    // состава, ни порядка. Внутренних клеток — почти все.
-    val vs = baked.vertStart; val ve = baked.vertEdge; val use = baked.triUse; val edgeDead = baked.edgeDead
-    for (v in 0 until n) {
-        var surface = false
-        for (s in vs[v] until vs[v + 1]) { val e = ve[s]; if (!edgeDead[e] && use[e] <= 1) { surface = true; break } }
-        if (surface) localBoundary.updateVertex(v)
+    val use = baked.triUse
+    if (transfer != null) {
+        // Уплотнение по закону «всё локально» — контур переезжает в порядке сборки с нуля (LocalBoundaryConstraints.compactFrom).
+        localBoundary.compactFrom(baked, body, boneOf, transfer.pNew, transfer.nOld, transfer.eNew)
+    } else {
+        localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
+        // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
+        // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
+        // состава, ни порядка. Внутренних клеток — почти все.
+        val vs = baked.vertStart; val ve = baked.vertEdge; val edgeDead = baked.edgeDead
+        for (v in 0 until n) {
+            var surface = false
+            for (s in vs[v] until vs[v + 1]) { val e = ve[s]; if (!edgeDead[e] && use[e] <= 1) { surface = true; break } }
+            if (surface) localBoundary.updateVertex(v)
+        }
     }
     syncBoundaryArrays()
     baked.clearDirty()
@@ -281,13 +298,18 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     applyNoContact()
     lap(6)
     subLap(-1)
-    // Множители связей и треугольников — по нынешним множителям клеток (списки новые).
-    // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само.
-    fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
-        if (a.size >= need) a.also { java.util.Arrays.fill(it, 0, live, 1f) } else FloatArray(need) { 1f }
-    conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
-    conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
-    recomputeCellScales()
+    // Множители связей и треугольников — по нынешним множителям клеток (загрузка снимка и запись — «известная точка»).
+    // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само. При
+    // переносе (закон «всё локально», 30.11.2026) они уже переехали со своими записями (compactConstraints,
+    // compactTriangleList), действующие множители клеток — с клетками: пересчёта нет (между тиками это те же значения —
+    // кольца ведут их по месту, плавность к концу тика пуста; BlockTransferOracleTest сверяет).
+    if (transfer == null) {
+        fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
+            if (a.size >= need) a.also { java.util.Arrays.fill(it, 0, live, 1f) } else FloatArray(need) { 1f }
+        conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
+        conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
+        recomputeCellScales()
+    }
     // Черновики подшага (mark пишет их до чтения): тот же объект под новое n, если плечо то же (29.11.2026).
     val arm = SPIN_MIN_ARM * linkScale
     val im = internalMom
@@ -383,6 +405,11 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
         runs.add(f, c - f)
     }
     runs.move(conRest); runs.move(conDead); runs.move(linkTorn)
+    // Множитель мышцы, мягкость и волокно связи — с ней (закон «всё локально», 30.11.2026; в каноническом пути — записи
+    // снимка — их потом пересчитывает rebuildDerived). Волокно — по числу связей описания (ensureFiberSize).
+    if (conCellScale.size >= count) runs.move(conCellScale)
+    if (conSoftness.size >= count) runs.move(conSoftness)
+    if (fibersOn) { ensureFiberSize(); runs.move(conFiberC2) }
     // Выдержка: место за длиной массива — ноль, как поштучное «если запись в массиве».
     if (holdOn) runs.moveWithin(conHold, conHold.size)
     if (grow.isNotEmpty()) runs.copyWithin(conGrowTarget, conGrowTarget.size, grow)
@@ -412,6 +439,9 @@ private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: 
         runs.add(f, t - f)
     }
     runs.move(triRestArea2); runs.move(triInverted)
+    // Множитель мышцы и мягкость треугольника — с ним (как у связей в compactConstraints).
+    if (triCellScale.size >= count) runs.move(triCellScale)
+    if (triSoftness.size >= count) runs.move(triSoftness)
     if (holdOn) runs.moveWithin(triHold, triHold.size)
     runs.moveMapped(triA, pNew); runs.moveMapped(triB, pNew); runs.moveMapped(triC, pNew)
     runs.moveMapped(triId, tNew); runs.moveMappedKeepNegative(triMuscle, mNew)

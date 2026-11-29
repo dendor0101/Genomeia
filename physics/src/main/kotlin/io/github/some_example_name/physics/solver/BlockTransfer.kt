@@ -26,7 +26,8 @@ package io.github.some_example_name.physics
  * номеров: перенумерация, сохраняющая порядок, даёт ту же раскраску с новыми номерами. Перенос раскраски — если набор
  * был раскрашен (не правился с раскраски), получил записи ровно одного прежнего набора и ни одной не потерял.
  *
- * Изгибы, створки и места контура — по контуру, а его rebuildDerived пока строит заново: их наборы — как у сборки.
+ * Изгибы, створки и места контура — по контуру, который переезжает в порядке сборки с нуля
+ * (LocalBoundaryConstraints.compactFrom): их наборы — правилом сборки по новым номерам мест (раскраска — заново).
  */
 internal class CompactMaps(
     /** Блоки решателя до уплотнения (в прежних номерах). */
@@ -37,6 +38,8 @@ internal class CompactMaps(
     val conNew: IntArray, val triNew: IntArray,
     /** Новый номер кости или −1. */
     val bNew: IntArray,
+    /** Новый номер ребра топологии или −1 (контур, LocalBoundaryConstraints.compactFrom). */
+    val eNew: IntArray,
 )
 
 internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: CompactMaps) {
@@ -105,7 +108,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
         }
     }
     layout.bones.sortUnsorted()
-    // Контур собран заново (rebuildDerived) — его наборы как у сборки.
+    // Контур перенесён в порядке сборки с нуля (rebuildDerived) — его наборы как у сборки.
     for (c in 0 until bendCount) layout.bends.add(c, layout.blockOf(bendA[c], bendB[c]))
     for (i in 0 until n) if (!sleep.isAsleep(organismOf[i])) layout.awake[layout.particleBlock[i]]++
     for (c in 0 until flapCount) layout.flaps.add(c, layout.blockOf(flapA[c], flapB[c], flapV[c]))

@@ -13,6 +13,9 @@ import org.junit.Test
  * (его набор швов — общий), тело между двумя пулами одиночек (полная сборка склеивает пулы в общие блоки), последнее.
  */
 class BlockTransferOracleTest {
+    /** Уплотнений, на которых сверка множителей мышц была содержательной. */
+    private var scaled = 0
+
     private fun body(x0: Float, y0: Float, cols: Int, rows: Int, bone: Boolean = false): BodyDefinition =
         RustScenes.lattice(cols, rows, x0, y0, bones = if (bone) listOf(IntArray(cols) { it + cols }) else emptyList())
 
@@ -65,7 +68,65 @@ class BlockTransferOracleTest {
         return true
     }
 
+    /** Контур с нуля по нынешнему миру — как rebuildDerived при загрузке снимка. */
+    private fun freshContour(st: BodyState): LocalBoundaryConstraints {
+        val lb = LocalBoundaryConstraints(st.body, st.baked, st.boneOf)
+        val vs = st.baked.vertStart; val ve = st.baked.vertEdge; val use = st.baked.triUse; val dead = st.baked.edgeDead
+        for (v in 0 until st.n) {
+            var surface = false
+            for (s in vs[v] until vs[v + 1]) { val e = ve[s]; if (!dead[e] && use[e] <= 1) { surface = true; break } }
+            if (surface) lb.updateVertex(v)
+        }
+        return lb
+    }
+
+    private fun pairs(p: VertexPairs): List<String> = (0 until p.count).map { "${p.owner[it]}:${p.a[it]}-${p.b[it]}/${p.rest[it]}" }
+
+    /** Перенесённый контур = контур с нуля: места, изгибы и створки — поэлементно и в том же порядке. */
+    private fun assertSameContour(st: BodyState, where: String) {
+        val t = st.localBoundary; val f = freshContour(st)
+        assertEquals("$where: мест контура", f.count, t.count)
+        for (k in 0 until f.count) {
+            assertEquals("$where: место контура $k", "${f.a[k]}-${f.b[k]}/${f.opposite[k]}/${f.orientation[k]}",
+                "${t.a[k]}-${t.b[k]}/${t.opposite[k]}/${t.orientation[k]}")
+        }
+        assertEquals("$where: изгибы", pairs(f.bend), pairs(t.bend))
+        assertEquals("$where: створки", pairs(f.flap), pairs(t.flap))
+        assertEquals("$where: массивы контура мира", f.count, st.boundCount)
+        assertEquals("$where: изгибов мира", f.bend.count, st.bendCount)
+    }
+
+    /**
+     * Множители мышц, мягкость и волокно, переехавшие со связями и треугольниками (без пересчёта), = пересчёт с нуля
+     * (recomputeCellScales). Только если мир не ждёт полного пересчёта сам (cellScalesDirty — после нового тела до шага):
+     * тогда его сделает шаг. Возвращает, было ли что сверять (хоть один множитель не 1).
+     */
+    private fun assertSameScales(st: BodyState, where: String): Boolean {
+        assertEquals("$where: плавность множителей между тиками пуста", 0, st.lerpEdgeN + st.lerpTriN)
+        if (st.cellScalesDirty) return false
+        val con = st.conCellScale.copyOf(st.conCount); val tri = st.triCellScale.copyOf(st.triCount)
+        val cs = st.conSoftness.copyOf(st.conCount); val ts = st.triSoftness.copyOf(st.triCount)
+        val fib = if (st.fibersOn) st.conFiberC2.copyOf(st.conCount) else FloatArray(0)
+        val eff = st.cellScaleEff.copyOf(); val src = st.cellScaleSrc.copyOf()
+        st.recomputeCellScales()
+        assertEquals("$where: действующие множители клеток", st.cellScaleEff.toList(), eff.toList())
+        assertEquals("$where: источники множителей", st.cellScaleSrc.toList(), src.toList())
+        // Сверяются живые записи: у погибшей связи значение пересчёт пишет, а решатель её не читает.
+        for (c in 0 until st.conCount) if (!st.conDead[c]) {
+            assertEquals("$where: множитель связи $c", st.conCellScale[c], con[c])
+            assertEquals("$where: мягкость связи $c", st.conSoftness[c], cs[c])
+            if (st.fibersOn) assertEquals("$where: волокно связи $c", st.conFiberC2[c], fib[c])
+        }
+        for (t in 0 until st.triCount) if (st.baked.triAlive[st.triId[t]]) {
+            assertEquals("$where: множитель треугольника $t", st.triCellScale[t], tri[t])
+            assertEquals("$where: мягкость треугольника $t", st.triSoftness[t], ts[t])
+        }
+        return con.any { it != 1f } || tri.any { it != 1f }
+    }
+
     private fun assertSame(st: BodyState, where: String): Int {
+        assertSameContour(st, where)
+        if (assertSameScales(st, where)) scaled++
         val a = st.constraintBlocks!!
         val f = fullLayout(st)
         assertEquals("$where: блоков", f.blockCount, a.blockCount)
@@ -140,6 +201,12 @@ class BlockTransferOracleTest {
         add(body(10.5f, 0f, 9, 7, bone = true))
         // Ещё одно тело из нескольких блоков: после удаления первого у него свой набор швов, не общий.
         add(body(12.5f, 0f, 26, 21))
+        // Мышцы клеток, мягкость и волокно: множителям связей и треугольников есть что переносить при уплотнении.
+        for (k in intArrayOf(1, 5, 8)) {
+            val f = world.bodyFirst(ids[k])
+            for (j in 0 until counts[k] step 3) { world.setCellScale(f + j, 0.75f); world.setSoftness(f + j, 1.6f) }
+            for (j in 0 until counts[k] step 2) world.setCellFiber(f + j, 1f, 0f)
+        }
         repeat(4) { world.step() }
         var colored = 0
         var transfers = 0
@@ -179,6 +246,7 @@ class BlockTransferOracleTest {
         }
         assertTrue("уплотнений с переносом не было", transfers == removeOrder.size)
         assertTrue("пулы одиночек вокруг удалённого тела не склеились", merged)
+        assertTrue("множители мышц при уплотнении не сверены ни разу ($scaled)", scaled > 0)
         if (st.colorOrderOn) assertTrue("раскраска не перенесена ни у одного набора ($colored)", colored > 0)
     }
 }

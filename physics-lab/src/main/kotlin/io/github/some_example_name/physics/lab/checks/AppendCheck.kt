@@ -93,6 +93,12 @@ internal val liveOf: Map<String, String> = buildMap {
     put("growEdges", "growEdgeN"); put("growTris", "growTriN"); put("tearQueue", "tearQueueN")
 }
 
+/** Вложенные массивы по месту с живой частью до поля count своего объекта (контур и пары вершин, LocalBoundaryConstraints). */
+private val nestedLiveOf: Set<String> = buildSet {
+    for (f in "a b opposite orientation edgeAt".split(' ')) add("localBoundary.$f")
+    for (p in listOf("bend", "flap")) for (f in "a b rest owner next prev".split(' ')) add("localBoundary.$p.$f")
+}
+
 /** Первые [count] элементов массива [v] (короче — весь). */
 internal fun liveCopy(v: Any, count: Int): Any = when (v) {
     is IntArray -> v.copyOf(minOf(count, v.size))
@@ -141,6 +147,11 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
             // ним остатки прошлых подшагов (30.11.2026; счётчик сверяется отдельно).
             val live = (v as? IntArray)?.let { arr -> liveCounter(value, f.name)?.let { arr.copyOf(minOf(it, arr.size)) } }
             if (live != null) { result[key] = digestLive(live, state); continue }
+            // Места контура и пары вершин — до числа мест (count того же объекта): место за ним пусто, а остаток в нём —
+            // от прежних мест, ушедших по «последний на место удалённого» (30.11.2026, контур переносом при уплотнении).
+            if (v.javaClass.isArray && key in nestedLiveOf) {
+                result[key] = digestLive(liveCopy(v, field(value, "count") as Int), state); continue
+            }
             if (v is Number || v is Boolean || v.javaClass.isArray) {
                 if (v is Array<*> && v.isNotEmpty() && v[0] !is DoubleArray && v[0] !is FloatArray && v[0] !is IntArray) continue
                 result[key] = digestLive(v, state)
