@@ -115,8 +115,13 @@ internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = 
     cellDead = q(cellDead); cellUnborn = q(cellUnborn); cellScale = q(cellScale); cellScaleTarget = q(cellScaleTarget); dragScale = q(dragScale)
     // Действующие множители клеток (производное шага мышц) — с клетками, точно по n, как их держит recomputeCellScales;
     // источник — сосед того же тела, номер переводится. Закон «всё локально» (30.11.2026): уплотнение множители не
-    // пересчитывает; запись снимка (canonical) пересчитывает, как прежде.
-    if (!canonical) { cellScaleEff = p(cellScaleEff); cellScaleSrc = p(cellScaleSrc, pNew) }
+    // пересчитывает; запись снимка (canonical) пересчитывает, как прежде. Массивы не по числу частиц — мир ждёт полного
+    // пересчёта (новое тело до шага, advanceCellScales): ждёт и дальше — пустые, а не прежние, длина которых могла бы
+    // случайно совпасть с новым n.
+    if (!canonical) {
+        if (cellScaleEff.size == nOld && cellScaleSrc.size == nOld) { cellScaleEff = p(cellScaleEff); cellScaleSrc = p(cellScaleSrc, pNew) }
+        else { cellScaleEff = FloatArray(0); cellScaleSrc = IntArray(0) }
+    }
     cellSoftness = q(cellSoftness); cellNoContact = q(cellNoContact); cellGroup = q(cellGroup)
     cellFiberX = q(cellFiberX); cellFiberY = q(cellFiberY) // волокно мышцы (MuscleFiber.kt)
     cellGrip = q(cellGrip); gripsDirty = true
@@ -275,13 +280,23 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     baked.clearDirty()
     subLap(4)
     lap(4)
-    localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
-        restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
-    for (c in 0 until conCount) {
-        conBoundary[c] = !baked.edgeDead[conEdge[c]] && use[conEdge[c]] <= 1
-        conTendon[c] = (muscleOf[conA[c]] >= 0) != (muscleOf[conB[c]] >= 0)
+    if (transfer == null) {
+        localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
+            restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
+        for (c in 0 until conCount) {
+            conBoundary[c] = !baked.edgeDead[conEdge[c]] && use[conEdge[c]] <= 1
+            conTendon[c] = (muscleOf[conA[c]] >= 0) != (muscleOf[conB[c]] >= 0)
+        }
+        rebuildBoundaryLinkLimits()
+    } else {
+        // Перенос (закон «всё локально», 30.11.2026): массивы организмов сдвинуты на месте — компоненты те же, с новой
+        // топологией; граница и сухожилие переехали со связями (compactConstraints); общий список пределов контура —
+        // перенумерацией и отбором с сортировкой (BoundaryLinkLimits.normalize): ровно то, что дала бы пересборка, без
+        // прохода по всем связям мира.
+        localComponents.compactTo(baked, organismCount, organismOf)
+        boundaryLinkLimits.remap(transfer.conNew)
+        boundaryLinkLimits.normalize { c -> !conDead[c] && conBoundary[c] && !sleep.isAsleep(organismOf[conA[c]]) }
     }
-    rebuildBoundaryLinkLimits()
     lap(5)
     val ct = contacts
     if (ct != null) {
@@ -419,8 +434,11 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
     val m = runs.kept
     if (holdOn) java.util.Arrays.fill(conHold, m, conHold.size, 0)
     conGrowTarget = grow; conGrowAge = growAge
-    // Граница и сухожилие — заново по оставшимся (rebuildDerived); прежде — новые массивы, хвост — false.
-    java.util.Arrays.fill(conBoundary, false); java.util.Arrays.fill(conTendon, false)
+    // Граница и сухожилие связи — с ней (закон «всё локально», 30.11.2026): границу ведёт по месту
+    // updateBoundaryLinkLimit, сухожилие — свойство её концов. В каноническом пути (запись снимка) их потом считает заново
+    // rebuildDerived; места за длиной новое тело пишет само.
+    if (conBoundary.size >= count) runs.move(conBoundary)
+    if (conTendon.size >= count) runs.move(conTendon)
     conCount = m
     return runs
 }

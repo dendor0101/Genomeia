@@ -103,7 +103,8 @@ class BlockTransferOracleTest {
      */
     private fun assertSameScales(st: BodyState, where: String): Boolean {
         assertEquals("$where: плавность множителей между тиками пуста", 0, st.lerpEdgeN + st.lerpTriN)
-        if (st.cellScalesDirty) return false
+        // Мир ждёт полного пересчёта (новое тело до шага): признак или действующие множители не по числу частиц.
+        if (st.cellScalesDirty || st.cellScaleEff.size != st.n) return false
         val con = st.conCellScale.copyOf(st.conCount); val tri = st.triCellScale.copyOf(st.triCount)
         val cs = st.conSoftness.copyOf(st.conCount); val ts = st.triSoftness.copyOf(st.triCount)
         val fib = if (st.fibersOn) st.conFiberC2.copyOf(st.conCount) else FloatArray(0)
@@ -124,8 +125,25 @@ class BlockTransferOracleTest {
         return con.any { it != 1f } || tri.any { it != 1f }
     }
 
+    /**
+     * Граница и сухожилие, переехавшие со связями, = расчёт по топологии и мышцам; общий список пределов контура после
+     * перенумерации и отбора = пересборка (rebuildBoundaryLinkLimits) — состав и порядок.
+     */
+    private fun assertSameLimits(st: BodyState, where: String) {
+        val use = st.baked.triUse
+        for (c in 0 until st.conCount) {
+            assertEquals("$where: граница связи $c", !st.baked.edgeDead[st.conEdge[c]] && use[st.conEdge[c]] <= 1, st.conBoundary[c])
+            assertEquals("$where: сухожилие связи $c", (st.muscleOf[st.conA[c]] >= 0) != (st.muscleOf[st.conB[c]] >= 0), st.conTendon[c])
+        }
+        val l = st.boundaryLinkLimits
+        val moved = l.ids.copyOf(l.count).toList()
+        st.rebuildBoundaryLinkLimits()
+        assertEquals("$where: общий список пределов контура", l.ids.copyOf(l.count).toList(), moved)
+    }
+
     private fun assertSame(st: BodyState, where: String): Int {
         assertSameContour(st, where)
+        assertSameLimits(st, where)
         if (assertSameScales(st, where)) scaled++
         val a = st.constraintBlocks!!
         val f = fullLayout(st)
@@ -211,8 +229,9 @@ class BlockTransferOracleTest {
         var colored = 0
         var transfers = 0
         var merged = false
-        // Удаляются по очереди: первое из нескольких блоков, тело между пулами, затем последнее и второе.
-        val removeOrder = intArrayOf(0, 3, 7, 1)
+        // Удаляются по очереди: первое из нескольких блоков, тело между пулами, затем последнее, второе и пул одиночек.
+        val removeOrder = intArrayOf(0, 3, 7, 1, 4)
+        var sprouted = 0
         for ((round, victim) in removeOrder.withIndex()) {
             for (k in ids.indices) if (k != victim && world.isBodyAlive(ids[k])) events(world, ids[k], counts[k], round * 5 + k)
             // Растущему — рождение клетки рядом с рождённой.
@@ -231,6 +250,17 @@ class BlockTransferOracleTest {
                 }
             }
             repeat(2) { world.step() }
+            if (counts[victim] == 30) {
+                // Пул одиночек: связей нет, разрывов при удалении нет, и упаковка тика список пределов перед переносом не
+                // выравнивает. Растущее тело прямо перед ним кладёт в общий список все граничные связи, и нерождённые
+                // (лишние), — перенос обязан отобрать их, как пересборка. В нём ровно столько клеток, сколько в пуле: после
+                // уплотнения частиц столько же, сколько до нового тела, и действующие множители клеток, не пересчитанные
+                // после него, совпали бы с миром по длине — перенос обязан оставить их ждать пересчёта (ошибка 069c2f46).
+                val sprout = body(14f + round * 1.5f, 3f, 6, 5)
+                assertEquals("растущее тело — с пул одиночек", counts[victim], sprout.count)
+                add(sprout, BooleanArray(sprout.count) { it < sprout.count / 2 })
+                sprouted++
+            }
             world.removeBody(ids[victim])
             if (world.removedParticles > 0) world.compact()
             transfers++
@@ -247,6 +277,7 @@ class BlockTransferOracleTest {
         assertTrue("уплотнений с переносом не было", transfers == removeOrder.size)
         assertTrue("пулы одиночек вокруг удалённого тела не склеились", merged)
         assertTrue("множители мышц при уплотнении не сверены ни разу ($scaled)", scaled > 0)
+        assertEquals("уплотнение после нового тела без разрывов (пул одиночек)", 1, sprouted)
         if (st.colorOrderOn) assertTrue("раскраска не перенесена ни у одного набора ($colored)", colored > 0)
     }
 }
