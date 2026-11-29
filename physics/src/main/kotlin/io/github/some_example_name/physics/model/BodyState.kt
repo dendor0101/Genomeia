@@ -1101,6 +1101,10 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     val dbgCompactNs = LongArray(8)
 
+    /** Мельче, внутри частей 2, 4 и 7 уплотнения — по [DBG_COMPACT_SUBPARTS] (29.11.2026, EventCostBench). */
+    val dbgCompactSubNs = LongArray(DBG_COMPACT_SUBPARTS.size)
+    internal var dbgCompactSubT = 0L
+
     /**
      * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без
      * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).
@@ -1272,12 +1276,18 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var internalMom: InternalMomentum? = null
     internal var tickMomentumState: TickMomentum? = null
-    /** Учёт импульса за тик; под нынешнее число частиц — после дописывания тела заводится заново. */
+    /**
+     * Учёт импульса за тик; под нынешнее число частиц. Сменилось число (новое тело, уплотнение) — прежний учёт берёт
+     * новое, пока хватает запаса ёмкости; иначе заводится заново с запасом в полтора раза (TickMomentum, 29.11.2026).
+     */
     val tickMomentum: TickMomentum
         get() {
             val t = tickMomentumState
             if (t != null && t.n == n) return t
-            return TickMomentum(n, SPIN_MIN_ARM * linkScale).also { tickMomentumState = it }
+            val arm = SPIN_MIN_ARM * linkScale
+            if (t != null && t.minSpinArm == arm && t.capacity >= n) { t.n = n; return t }
+            val cap = if (t == null) n else grownCapacity(t.capacity, n)
+            return TickMomentum(n, arm, cap).also { tickMomentumState = it }
         }
 
     /** Включено ли снятие. Переменной, а не константой, — ради A/B на журнале игрока. */

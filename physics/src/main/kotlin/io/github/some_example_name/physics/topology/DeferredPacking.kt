@@ -105,68 +105,109 @@ internal fun BodyState.queuedDeadCons(nd: Int): Int {
     return gone
 }
 
+/**
+ * Сдвиг идёт кусками (29.11.2026): живые записи между двумя мёртвыми едут одним System.arraycopy на массив, поштучно —
+ * только то, что зависит от номера (новый номер, цепочка ребра, место в блоках). Прежде каждая запись переписывала
+ * по одной три десятка массивов: на Galaxy A21s (30k частиц) перенумерация стоила ~52 мс на новое тело, а цикл по
+ * десятку массивов на телефоне выбивает их заголовки друг другом (ArrayHeaders.kt). Итог тот же по построению:
+ * записи едут вниз в том же порядке, переносы в блоках — в том же порядке номеров.
+ */
 internal fun BodyState.relabelPackDeferred() {
     if (deferredDeadCons == 0 && deferredDeadTris == 0) return
     val es = edgeSettled
+    val esN = es.size
+    val cb = constraintBlocks
     // 1. Полный список связей (по ходу тика его не читают; нужен сборкам мира и снимку).
     run {
-        var m = 0
-        for (k in 0 until lnkCount) {
-            val e = lnkEdge[k]
-            if (e < es.size && es[e]) continue
-            if (m != k) { lnkA[m] = lnkA[k]; lnkB[m] = lnkB[k]; lnkEdge[m] = e }
-            m++
+        val lA = lnkA; val lB = lnkB; val lE = lnkEdge
+        val count = lnkCount
+        lengthsBeforeLoop(lA.size or lB.size or lE.size or es.size)
+        var m = 0; var k = 0
+        while (k < count) {
+            while (k < count) { val e = lE[k]; if (e < esN && es[e]) k++ else break }
+            val from = k
+            while (k < count) { val e = lE[k]; if (e < esN && es[e]) break else k++ }
+            val len = k - from
+            if (len > 0 && m != from) {
+                System.arraycopy(lA, from, lA, m, len); System.arraycopy(lB, from, lB, m, len)
+                System.arraycopy(lE, from, lE, m, len)
+            }
+            m += len
         }
         lnkCount = m
     }
     // 2. Треугольники. triInverted едет с записью (полная упаковка его гасит — здесь поведение не трогаем).
     if (deferredDeadTris > 0) {
-        val ts = triSettled
-        var m = 0
-        for (k in 0 until triCount) {
-            val id = triId[k]
-            if (id < ts.size && ts[id]) continue
-            if (m != k) {
-                constraintBlocks?.moveTriangle(k, m, id)
-                triA[m] = triA[k]; triB[m] = triB[k]; triC[m] = triC[k]
-                if (triHold.size > k) triHold[m] = triHold[k]
-                triRestArea2[m] = triRestArea2[k]; triMuscle[m] = triMuscle[k]; triId[m] = id
-                triCellScale[m] = triCellScale[k]; triSoftness[m] = triSoftness[k]; triInverted[m] = triInverted[k]
+        val ts = triSettled; val tsN = ts.size
+        val ids = triId
+        val count = triCount
+        val holdN = triHold.size
+        lengthsBeforeLoop(ids.size or ts.size)
+        var m = 0; var k = 0
+        while (k < count) {
+            while (k < count) { val id = ids[k]; if (id < tsN && ts[id]) k++ else break }
+            val from = k
+            while (k < count) { val id = ids[k]; if (id < tsN && ts[id]) break else k++ }
+            val len = k - from
+            if (len > 0 && m != from) {
+                System.arraycopy(triA, from, triA, m, len); System.arraycopy(triB, from, triB, m, len)
+                System.arraycopy(triC, from, triC, m, len)
+                val h = minOf(len, holdN - from)
+                if (h > 0) System.arraycopy(triHold, from, triHold, m, h)
+                System.arraycopy(triRestArea2, from, triRestArea2, m, len); System.arraycopy(triMuscle, from, triMuscle, m, len)
+                System.arraycopy(ids, from, ids, m, len)
+                System.arraycopy(triCellScale, from, triCellScale, m, len); System.arraycopy(triSoftness, from, triSoftness, m, len)
+                System.arraycopy(triInverted, from, triInverted, m, len)
+                cb?.moveTriangleRun(from, m, len, ids)
             }
-            m++
+            m += len
         }
         // Хвост — как у прежней раскладки: triInverted там погашен (compactTriangles), triHold — с тиков упаковок.
         java.util.Arrays.fill(triInverted, m, triCount, false)
         triCount = m
         restoreTailTris()
-        constraintBlocks?.areas?.packDirty()
+        cb?.areas?.packDirty()
     }
     // 3. Связи решателя: номер c → newIndex[c]; пометки, граница и сухожилие едут значениями.
     if (deferredDeadCons > 0) {
-        if (relabelIndex.size < conCount) relabelIndex = IntArray(grownCapacity(relabelIndex.size, conCount))
+        val count = conCount
+        if (relabelIndex.size < count) relabelIndex = IntArray(grownCapacity(relabelIndex.size, count))
         val newIndex = relabelIndex
-        var m = 0
-        for (c in 0 until conCount) {
-            val e = conEdge[c]
-            if (e < es.size && es[e]) { newIndex[c] = -1; continue }
-            if (m != c) {
-                constraintBlocks?.moveConstraint(c, m)
-                conA[m] = conA[c]; conB[m] = conB[c]; conRest[m] = conRest[c]; conDead[m] = conDead[c]
-                if (conHold.size > c) conHold[m] = conHold[c]
-                conMuscle[m] = conMuscle[c]; conEdge[m] = e; conCellScale[m] = conCellScale[c]; conSoftness[m] = conSoftness[c]
-                if (conFiberC2.size > c) conFiberC2[m] = conFiberC2[c]
-                if (conGrowTarget.size > c) conGrowTarget[m] = conGrowTarget[c]
-                if (conGrowAge.size > c) conGrowAge[m] = conGrowAge[c]
-                linkTorn[m] = linkTorn[c]; conBoundary[m] = conBoundary[c]; conTendon[m] = conTendon[c]
+        val cE = conEdge; val next = conNextForEdge; val ofEdge = conOfEdge
+        val holdN = conHold.size; val fiberN = conFiberC2.size; val growN = conGrowTarget.size; val ageN = conGrowAge.size
+        lengthsBeforeLoop(cE.size or next.size or ofEdge.size or newIndex.size or es.size)
+        var m = 0; var c = 0
+        while (c < count) {
+            while (c < count) { val e = cE[c]; if (e < esN && es[e]) { newIndex[c] = -1; c++ } else break }
+            val from = c
+            while (c < count) { val e = cE[c]; if (e < esN && es[e]) break else c++ }
+            val len = c - from
+            if (len > 0 && m != from) {
+                cb?.moveConstraintRun(from, m, len)
+                System.arraycopy(conA, from, conA, m, len); System.arraycopy(conB, from, conB, m, len)
+                System.arraycopy(conRest, from, conRest, m, len); System.arraycopy(conDead, from, conDead, m, len)
+                System.arraycopy(conMuscle, from, conMuscle, m, len); System.arraycopy(cE, from, cE, m, len)
+                System.arraycopy(conCellScale, from, conCellScale, m, len); System.arraycopy(conSoftness, from, conSoftness, m, len)
+                System.arraycopy(linkTorn, from, linkTorn, m, len); System.arraycopy(conBoundary, from, conBoundary, m, len)
+                System.arraycopy(conTendon, from, conTendon, m, len); System.arraycopy(next, from, next, m, len)
+                // Необязательные и короткие массивы — в пределах своей длины, как поштучное «если запись в массиве».
+                val h = minOf(len, holdN - from); if (h > 0) System.arraycopy(conHold, from, conHold, m, h)
+                val f = minOf(len, fiberN - from); if (f > 0) System.arraycopy(conFiberC2, from, conFiberC2, m, f)
+                val g = minOf(len, growN - from); if (g > 0) System.arraycopy(conGrowTarget, from, conGrowTarget, m, g)
+                val a = minOf(len, ageN - from); if (a > 0) System.arraycopy(conGrowAge, from, conGrowAge, m, a)
                 // Цепочка ребра — те же связи в том же порядке, с новыми номерами (29.11.2026): голова — старшая связь
                 // ребра, ссылка — на предыдущую. Ребро гибнет целиком, поэтому у живой связи вся цепочка живая, а
                 // предыдущая уже перенумерована (номер меньше). Прежде — полная сборка цепочек по всем связям мира.
-                val nx = conNextForEdge[c]
-                conNextForEdge[m] = if (nx < 0) -1 else newIndex[nx]
-                if (conOfEdge[e] == c) conOfEdge[e] = m
-            }
-            newIndex[c] = m
-            m++
+                for (j in 0 until len) {
+                    val p = m + j; val old = from + j
+                    newIndex[old] = p
+                    val nx = next[p]
+                    next[p] = if (nx < 0) -1 else newIndex[nx]
+                    val e = cE[p]
+                    if (ofEdge[e] == old) ofEdge[e] = p
+                }
+            } else for (j in 0 until len) newIndex[from + j] = from + j
+            m += len
         }
         // Хвост — свободные места, как после полной упаковки: следующее тело займёт их со своей целью дорастания.
         if (conGrowTarget.size > m) java.util.Arrays.fill(conGrowTarget, m, minOf(conCount, conGrowTarget.size), 0.0f)

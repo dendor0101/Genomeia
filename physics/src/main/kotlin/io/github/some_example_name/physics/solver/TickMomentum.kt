@@ -34,7 +34,20 @@ internal inline fun momentumExternalAt(i: Int, x: FloatArray, y: FloatArray, vx:
     if (onFloor) blocked[i] = true
 }
 
-class TickMomentum(internal val n: Int, minSpinArm: Float) : Cloneable {
+/**
+ * [capacity] — ёмкость массивов по частицам и организмам, [n] — живое число частиц (29.11.2026, задача «без пересборок
+ * мира»). Число частиц меняют новое тело и уплотнение; прежде учёт заводился заново (~100 байт на частицу мира: на
+ * Galaxy A21s 30k +6.4 мс к шагу после нового тела и после уплотнения), теперь берёт новое n, пока хватает запаса
+ * (BodyState.tickMomentum). Это законно: массивы по частицам — черновики тика. begin пишет каждую бодрствующую частицу
+ * до чтения, проснувшуюся посреди тика пишет admitFrozen, суммы групп чистит cancel, снимок скоростей пишет каждый
+ * подшаг; спящих и частиц вне области учёт не читает (касание неподвижной блокирует, а не сливает группы). Поэтому
+ * прежнее содержимое мест на счёт не влияет — как и в обычном тике, где те же массивы переходят с прошлого.
+ */
+class TickMomentum(n: Int, internal val minSpinArm: Float, internal val capacity: Int = n) : Cloneable {
+    /** Частиц мира; массивы — с запасом [capacity]. */
+    internal var n = n
+
+    init { require(capacity >= n) { "ёмкость учёта меньше числа частиц" } }
     /**
      * Копия учёта для воркера островов (IslandRun.kt): массивы частиц и организмов общие — остров пишет только свои
      * частицы и организмы, корень группы — наименьшая частица группы, то есть тоже его. Свой — список слияний
@@ -59,31 +72,31 @@ class TickMomentum(internal val n: Int, minSpinArm: Float) : Cloneable {
     override fun clone(): Any = super.clone()
 
     private val minArm2 = minSpinArm.toDouble() * minSpinArm
-    private val parent = IntArray(n)
-    private val first = IntArray(n)
+    private val parent = IntArray(capacity)
+    private val first = IntArray(capacity)
     /**
      * Контакт объединяет целые организмы, поэтому слияние идёт по номерам организмов: маленький
      * массив в кэше вместо поиска корня через частицы (noteContacts был 2.5% главного потока, 10.11).
      * Корень группы тот же — наименьший номер частицы.
      */
-    private val orgParent = IntArray(n)
+    private val orgParent = IntArray(capacity)
     private var orgOf = IntArray(0)
     // Цели, снимок и признак опоры открыты модулю: склеенные проходы по скоростям (FusedPasses) берут их в
     // локальные переменные до цикла — вызов beforeAt/externalAt на каждую частицу читал бы заголовки этих
     // массивов заново (см. lengthsBeforeLoop).
-    internal val targetX = DoubleArray(n)
-    internal val targetY = DoubleArray(n)
-    internal val targetL = DoubleArray(n)
-    internal val beforeX = FloatArray(n)
-    internal val beforeY = FloatArray(n)
-    private val mass = DoubleArray(n)
-    private val cx = DoubleArray(n)
-    private val cy = DoubleArray(n)
-    private val dx = DoubleArray(n)
-    private val dy = DoubleArray(n)
-    private val dl = DoubleArray(n)
-    private val inertia = DoubleArray(n)
-    internal val blocked = BooleanArray(n)
+    internal val targetX = DoubleArray(capacity)
+    internal val targetY = DoubleArray(capacity)
+    internal val targetL = DoubleArray(capacity)
+    internal val beforeX = FloatArray(capacity)
+    internal val beforeY = FloatArray(capacity)
+    private val mass = DoubleArray(capacity)
+    private val cx = DoubleArray(capacity)
+    private val cy = DoubleArray(capacity)
+    private val dx = DoubleArray(capacity)
+    private val dy = DoubleArray(capacity)
+    private val dl = DoubleArray(capacity)
+    private val inertia = DoubleArray(capacity)
+    internal val blocked = BooleanArray(capacity)
     private fun find(i: Int): Int {
         var r = i
         while (parent[r] != r) r = parent[r]
@@ -147,9 +160,10 @@ class TickMomentum(internal val n: Int, minSpinArm: Float) : Cloneable {
 
     /** Группы по организмам: общие first и union, в одном потоке. */
     internal fun beginGroups(org: IntArray, sleep: BodySleep?, outside: BooleanArray?) {
-        first.fill(-1)
+        // Организмов не больше частиц: живая часть — [0, n), за ней запас ёмкости, который никто не читает.
+        java.util.Arrays.fill(first, 0, n, -1)
         orgOf = org
-        for (o in orgParent.indices) orgParent[o] = o
+        for (o in 0 until n) orgParent[o] = o
         orgLinkedN = 0
         spans(sleep) { from, to -> for (i in from until to) parent[i] = i }
         spans(sleep) { from, to ->
