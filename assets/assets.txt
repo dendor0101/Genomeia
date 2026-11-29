@@ -2,21 +2,49 @@ body-export.txt
 button.png
 fonts/Roboto-Regular.ttf
 fonts/Rubik-Regular.ttf
+genomes/Antestor.genome
 genomes/Burdock leaf.genome
 genomes/Controlled Glist.genome
-genomes/Controlled Spider.genome
-genomes/Crayfish.genome
-genomes/Fish Snake.genome
+genomes/Controlled Spider Agile WASD12.genome
+genomes/Controlled Spider Fast WASD12.genome
+genomes/Controlled Spider WASD12.genome
+genomes/Fish Snake WASD.genome
 genomes/Hydrofin.genome
 genomes/Hypha.genome
 genomes/Inchworm.genome
-genomes/Jellyfish.genome
-genomes/Motor Worm.genome
+genomes/Jellyfish WASD.genome
+genomes/Motor Worm WASD.genome
 genomes/Octopod.genome
+genomes/PrimitiveAlgae.genome
 genomes/Tardigrade.genome
 genomes/TorrentLarva.genome
 genomes/WaterBoatman.genome
 genomes/Whirligig.genome
+levels-builtin/Bone.json
+levels-builtin/Chameleon.json
+levels-builtin/Controller.json
+levels-builtin/Excreta.json
+levels-builtin/Eyes.json
+levels-builtin/Fat.json
+levels-builtin/Formulas Memory.json
+levels-builtin/Formulas Power.json
+levels-builtin/Formulas Random.json
+levels-builtin/Formulas Smooth.json
+levels-builtin/Formulas Thresholds.json
+levels-builtin/Formulas TimePulse.json
+levels-builtin/Leaf.json
+levels-builtin/Muscles.json
+levels-builtin/Neuron.json
+levels-builtin/Pheromones.json
+levels-builtin/Producer.json
+levels-builtin/Pumper.json
+levels-builtin/Punisher.json
+levels-builtin/Sucker.json
+levels-builtin/SuctionCup.json
+levels-builtin/Synapse.json
+levels-builtin/Tail.json
+levels-builtin/TouchTrigger.json
+levels-builtin/Zygote.json
 microscope/runtime/inclusions.rgba.gz
 microscope/runtime/noise.rgba.gz
 microscope/runtime/pipeline.json
@@ -26,6 +54,7 @@ ost/track2.ogg
 ost/track3.ogg
 ost/track4.ogg
 ost/track5.ogg
+ost/track6.ogg
 shaders/common/fullscreen.vert
 shaders/debug_view/area.frag
 shaders/debug_view/area.vert
@@ -69,28 +98,6 @@ sounds/pik2.mp3
 sounds/pik3.mp3
 sounds/pik4.mp3
 sounds/pik5.mp3
-ui/cell-icons/Chameleon.png
-ui/cell-icons/Compass.png
-ui/cell-icons/PheromoneEmitter.png
-ui/cell-icons/PheromoneSensor.png
-ui/cell-icons/Producer.png
-ui/cell-icons/Pumper.png
-ui/cell-icons/SuctionCup.png
-ui/cell-icons/TouchTrigger.png
-ui/cell-icons/bone.png
-ui/cell-icons/excreta.png
-ui/cell-icons/eye.png
-ui/cell-icons/fat.png
-ui/cell-icons/leaf.png
-ui/cell-icons/muscle.png
-ui/cell-icons/neuron.png
-ui/cell-icons/not_cell.png
-ui/cell-icons/punisher.png
-ui/cell-icons/sensor.png
-ui/cell-icons/sticky.png
-ui/cell-icons/sucker.png
-ui/cell-icons/tail.png
-ui/cell-icons/zygote.png
 ui/i18n/MyBundle.properties
 ui/i18n/MyBundle_es.properties
 ui/i18n/MyBundle_id.properties

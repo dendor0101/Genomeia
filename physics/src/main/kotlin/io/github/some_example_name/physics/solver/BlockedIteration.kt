@@ -50,8 +50,11 @@ private fun BodyState.bakedBodies(): IntArray {
 
 internal fun BodyState.initializeConstraintBlocks() {
     if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
+    // Ёмкость наборов — по числу связей и треугольников описания (до 29.11 это и были длины conA и triA; теперь списки —
+    // с запасом, Capacity.kt, и сборка по ёмкости выделяла бы лишнее на весь мир). Номера связей меньше числа связей
+    // описания, места треугольников — по номеру треугольника описания; дописывание растит наборы само (growItems).
     val layout = constraintBlocks ?: ConstraintBlocks(n, bakedBodies(), CONSTRAINT_BLOCK_SIZE,
-        conA.size, triA.size, rigidBones.size).also { constraintBlocks = it }
+        maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size).also { constraintBlocks = it }
     layout.links.clear(); layout.limits.clear(); layout.areas.clear(); layout.bones.clear()
     layout.bends.clear(); layout.flaps.clear(); layout.edges.clear(); layout.triangleSlot.fill(-1)
     for (c in 0 until conCount) {
@@ -86,6 +89,75 @@ internal fun BodyState.initializeConstraintBlocks() {
     computeSerialBlocks(layout)
     // Черновики воркеров по размерам этой топологии: после сброса собрать заново.
     parallelPhysicsState = null
+}
+
+/**
+ * ДОПИСАТЬ ТЕЛО В БЛОКИ (задача «без пересборок мира», 28.11.2026): то же, что initializeConstraintBlocks на мире с
+ * дописанным телом, но по самому телу. Тело — частицы [n0, n), связи [con0, conCount), треугольники [tri0, triCount),
+ * кости [bones0, …), изгибы [bend0, …), створки [flap0, …), места контура [edge0, …): все его записи — в новых блоках и
+ * наборах швов, прежние наборы не меняются. Отличие полной сборки, которое приходится повторить: она кладёт списки
+ * всех наборов по возрастанию номеров, а по ходу тика края контура, изгибы и кости дописываются в хвост, — такие
+ * наборы выравниваются (BlockIndex.sortUnsorted). Раскраска прежних наборов остаётся: она зависит только от состава
+ * набора, а он тот же (полная сборка красила их заново — «связи +17 мс» на S24 на шаге после нового тела).
+ *
+ * Только когда в списках нет погибших с прошлой упаковки: полная сборка положила бы их записи в блоки снова
+ * (BodyState.blocksHoldDead) — тогда дописывание идёт полной сборкой.
+ */
+internal fun BodyState.appendConstraintBlocks(n0: Int, con0: Int, tri0: Int, bones0: Int, bend0: Int, flap0: Int, edge0: Int) {
+    val layout = constraintBlocks!!
+    if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
+    // Куски (bakedBodies) дописанных частиц: обход запечённого графа внутри тела, номера после прежних.
+    val count = n - n0
+    val label = IntArray(count) { -1 }
+    val queue = IntArray(count)
+    val start = baked.vertStart; val other = baked.vertOther
+    var next = layout.bodyLabels
+    for (s in n0 until n) {
+        if (label[s - n0] >= 0) continue
+        var head = 0; var tail = 0
+        label[s - n0] = next; queue[tail++] = s
+        while (head < tail) {
+            val v = queue[head++]
+            for (k in start[v] until start[v + 1]) {
+                val u = other[k]
+                if (label[u - n0] < 0) { label[u - n0] = next; queue[tail++] = u }
+            }
+        }
+        next++
+    }
+    val oldBlocks = layout.appendParticles(n0, n, label, next)
+    val seamFrom = layout.appendedSeamFrom
+    val firstNewRunBlock = oldBlocks
+    layout.links.growItems(conA.size); layout.areas.growItems(triA.size)
+    layout.growTriangleSlots(triA.size)
+    for (c in con0 until conCount) {
+        layout.links.add(c, layout.blockOf(conA[c], conB[c]))
+        if (conBoundary[c] && !conDead[c]) layout.addLimit(c, conA[c], conB[c])
+    }
+    for (t in tri0 until triCount) {
+        layout.areas.add(t, layout.blockOf(triA[t], triB[t], triC[t]))
+        layout.triangleSlot[triId[t]] = t
+    }
+    layout.links.appendSegments(con0, conCount, oldBlocks, layout.blockCount, seamFrom, layout.buckets)
+    layout.areas.appendSegments(tri0, triCount, oldBlocks, layout.blockCount, seamFrom, layout.buckets)
+    // Списки у порога новых наборов пусты, как после сборки (addLimit складывает туда новые края).
+    for (b in oldBlocks until layout.blockCount) layout.clearNear(b)
+    for (b in seamFrom until layout.buckets) layout.clearNear(b)
+    for (b in bones0 until rigidBones.size) placeBoneInBlocks(b, layout)
+    for (c in bend0 until bendCount) layout.bends.add(c, layout.blockOf(bendA[c], bendB[c]))
+    for (c in flap0 until flapCount) layout.flaps.add(c, layout.blockOf(flapA[c], flapB[c], flapV[c]))
+    for (k in edge0 until localBoundary.count) layout.edges.add(k, localBoundary.blockOfSlot(k, layout))
+    localBoundary.bend.blockLayout = layout; localBoundary.bend.blockIndex = layout.bends
+    localBoundary.flap.blockLayout = layout; localBoundary.flap.blockIndex = layout.flaps
+    localBoundary.blockLayout = layout; localBoundary.blockIndex = layout.edges
+    // Списки прежних наборов, куда по ходу дописывали не по порядку, — по возрастанию, как кладёт их полная сборка.
+    layout.limits.sortUnsorted(); layout.bones.sortUnsorted(); layout.bends.sortUnsorted()
+    layout.flaps.sortUnsorted(); layout.edges.sortUnsorted()
+    for (i in n0 until n) if (!sleep.isAsleep(organismOf[i])) layout.awake[layout.particleBlock[i]]++
+    computeSerialBlocksFrom(layout, firstNewRunBlock, n0)
+    layout.buildDispatchOrder()
+    // Порядок по цветам включили после сборки — место под раскраску заводится, как при сборке (красится лениво).
+    if (colorOrderOn) { if (layout.colorMask.isEmpty() || !layout.links.colorsOn || !layout.areas.colorsOn) layout.enableColors(n) else layout.growColorMask(n) }
 }
 
 /** Внутренние ограничения блока подряд; швы исполняются один раз после обеих

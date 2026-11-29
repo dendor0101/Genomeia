@@ -56,6 +56,9 @@ internal fun BodyState.initialize(definition: BodyDefinition) {
     conRest = FloatArray(lnkCount); conMuscle = IntArray(lnkCount)
     conEdge = IntArray(lnkCount)
     conCount = fillConstraints()
+    // Списки новые: мёртвых записей и пометок упаковки по месту нет (rebuildAfterTear).
+    deferredDeadCons = 0; deferredDeadTris = 0; tornMarkN = 0; triInvertedAny = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
 
     triMuscle = IntArray(triCount) { t -> muscleOfTri(triA[t], triB[t], triC[t]) }
     triInverted = BooleanArray(triCount)
@@ -76,7 +79,7 @@ internal fun BodyState.initialize(definition: BodyDefinition) {
     buildMasses()
     buildOrganisms()
     buildContacts()
-    distanceSweepOrder = DistanceSweepOrder.create(this)
+    planSweepLazily()
     initializeConstraintBlocks()
     // Временные связи роста (они бывают в описании только из снимка): какая клетка какие снимает (TempLinks.kt).
     rebuildTempRetire()

@@ -65,16 +65,17 @@ class SaveGenomeDialog(
         }
         row()
 
-        visTable ( {growX().expandX()}) {
+        // Все действия — одной колонкой во всю ширину окна. Раньше каждая кнопка жила в своей
+        // таблице и была шириной в свою подпись: столбик кнопок трёх разных ширин
+        // (проверка вёрстки 28.11).
+        visTable({ growX().expandX() }) {
+            defaults().growX().padTop(4.dp())
             saveToFileAndTestButton = visTextButton(bundle.get("button.saveAndTest"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 onSaveAndTest.invoke(name)
                 fadeOut()
             }).hint(bundle.get("editor.hint.saveAndTest"))
-        }
-        row()
-
-        visTable {
+            row()
             saveToFileButton = visTextButton(bundle.get("button.saveToFile"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 onSave.invoke(name)
@@ -83,17 +84,14 @@ class SaveGenomeDialog(
                 row()
                 visTextButton(goMenuLabel, onClick = {
                     onGoMenu.invoke()
-                }) { center() }.hint(bundle.get("editor.hint.menuWithoutSaving"))
+                }).hint(bundle.get("editor.hint.menuWithoutSaving"))
             }
-        }
-        row()
-
-        visTable {
             if (Gdx.app.type == Application.ApplicationType.Android) {
+                row()
                 exportButton = visTextButton(bundle.get("button.saveAndExport"), onClick = {
                     val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                     onSaveAndExport.invoke(name)
-                }) { center() }.hint(bundle.get("editor.hint.saveAndExport"))
+                }).hint(bundle.get("editor.hint.saveAndExport"))
             }
 
             row()
@@ -120,7 +118,7 @@ class SaveGenomeDialog(
 //                        }
 //                    }
 //                }
-            }) { center() }
+            })
         }
         row()
 

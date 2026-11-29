@@ -891,7 +891,7 @@ fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport
         restOn = BoundaryContacts.CONTACT_REST_SPACING && !ct.abLegacy && ct.restSpacingN > 0,
         orgOn = ct.organismOf != null, rampOn = ct.contactRamp != null,
         pierceOn = pierceOn,
-        bndStart = if (pierceOn) ct.bndStart.copyOf() else IntArray(0),
+        bndStart = if (pierceOn) ct.bndStart.copyOf(n + 1) else IntArray(0),
         bndEnd = if (pierceOn) IntArray(n) { if (it < ct.bndEnd.size) ct.bndEnd[it] else ct.bndStart[it] } else IntArray(0),
         bndOther = if (pierceOn) ct.bndOther.copyOf() else IntArray(0), bndOpp = if (pierceOn) ct.bndOpp.copyOf() else IntArray(0),
         movers = ct.movers.copyOf(ct.moverCount), pierceReach = take(ct.pierceReach), pierceMove = take(ct.pierceMove),

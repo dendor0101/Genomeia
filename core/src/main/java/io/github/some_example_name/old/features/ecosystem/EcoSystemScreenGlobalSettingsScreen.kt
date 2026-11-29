@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.ecosystem
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Screen
 import com.badlogic.gdx.files.FileHandle
@@ -61,7 +62,7 @@ class EcoSystemScreenGlobalSettingsScreen: Screen {
         errorLabel = VisLabel("")
         errorLabel.color = Color.RED
 //        game.applyCustomFontMedium(errorLabel)
-        table.add(errorLabel).height(16f * Gdx.graphics.density).pad(10f)
+        table.add(errorLabel).height(16f * uiDensity).pad(10f)
         table.row()
 
         val settings = loadJson()
@@ -98,7 +99,7 @@ class EcoSystemScreenGlobalSettingsScreen: Screen {
                 saveJson()
             }
         })
-        buttonsTable.add(saveButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(saveButton).height(60f * uiDensity)
 
         val resetButton = VisTextButton(bundle.get("button.reset"), roundStyle)
         game.applyCustomFont(resetButton)
@@ -107,7 +108,7 @@ class EcoSystemScreenGlobalSettingsScreen: Screen {
                 resetToDefault()
             }
         })
-        buttonsTable.add(resetButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(resetButton).height(60f * uiDensity)
 
         val menuButton = VisTextButton(bundle.get("button.back"), roundStyle)
         game.applyCustomFont(menuButton)
@@ -116,7 +117,7 @@ class EcoSystemScreenGlobalSettingsScreen: Screen {
                 navigationCommandsManager.performCommand(GoBack)
             }
         })
-        buttonsTable.add(menuButton).height(60f * Gdx.graphics.density)
+        buttonsTable.add(menuButton).height(60f * uiDensity)
 
         table.add(buttonsTable).center()
         table.row()

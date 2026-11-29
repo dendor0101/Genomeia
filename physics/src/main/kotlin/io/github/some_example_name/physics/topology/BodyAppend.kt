@@ -19,8 +19,18 @@ import kotlin.math.sqrt
  * Массивы растут копированием — на 100k это десятки мегабайт за рождение; ёмкость с
  * удвоением — следующий шаг, если замер покажет, что это заметно.
  */
+/** Части дописывания тела для разбора времени (BodyState.dbgAppendNs, EventCostBench). */
+val DBG_APPEND_PARTS = arrayOf("перенумерация", "описание мира", "массивы частиц", "кости и мышцы", "рёбра",
+    "списки связей", "организмы и сон", "пары покоя", "контур", "компоненты", "контакты", "блоки")
+
 internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null) {
     check(n > 0) { "первое тело загружается load, дописывается — следующее" }
+    var lapT = System.nanoTime()
+    fun lap(k: Int) { val now = System.nanoTime(); dbgAppendNs[k] = now - lapT; lapT = now }
+    // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
+    // полная упаковка выбросила их на своём тике (DeferredPacking.kt).
+    relabelPackDeferred()
+    lap(0)
     val n0 = n; val l0 = body.linkCount; val t0 = body.triCount
     val bones0 = body.boneClusters.size; val muscles0 = body.muscleClusters.size
     val lnk0 = lnkCount; val tri0 = triCount; val con0 = conCount
@@ -28,7 +38,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     body = combined
     n = combined.count
     val lc = combined.linkCount; val tc = combined.triCount
-    growParticleArrays(n0)
+    lap(1)
+    val particlesMoved = growParticleArrays(n0)
 
     // --- частицы: поза покоя, массы по постоянной мира ---
     val meanArea = worldScale!!.meanCellArea
@@ -52,6 +63,7 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
             prevX[v] = px[v]; prevY[v] = py[v]
         }
     }
+    lap(2)
 
     // --- кости: кластеры от трёх клеток, как при загрузке ---
     val newBones = ArrayList<IntArray>()
@@ -86,46 +98,54 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     muscleScaleOf = muscleScaleOf.copyOf(mc).also { java.util.Arrays.fill(it, m0, mc, 1.0f) }
     muscleTarget = muscleTarget.copyOf(mc)
     if (muscleActivationPrev.size == m0) muscleActivationPrev = muscleActivationPrev.copyOf(mc)
+    lap(3)
 
     // --- рёбра и треугольники нового тела ---
     baked.append(body, n0, l0, t0)
     fractureOrientation = FractureOrientation(body, baked)
+    lap(4)
 
     // --- полный список связей и треугольников: в конец рабочих списков ---
     // ЁМКОСТЬ — ПО ПОЛНОМУ ЧИСЛУ связей и треугольников мира, а не по живым: после
     // разрывов списки уплотняются, а блоки решателя индексируют треугольник постоянным
     // номером (triId). Урезанная ёмкость падала за границу массива на первом же
     // дописывании после разрыва (RuntimeWorldCheck 25.10).
+    // ЁМКОСТЬ С ЗАПАСОМ (Capacity.kt, 29.11.2026): прежде списки копировались точно под число связей и треугольников
+    // описания на каждом новом теле. Нужно — не меньше этого числа (по номеру треугольника описания живёт его место в
+    // блоках), растёт — в полтора раза. Массивы по номеру записи, чья ДЛИНА важна поведению (conGrowTarget, conGrowAge,
+    // conFiberC2: окно коротких массивов, DeferredPacking.auxListsShort), растут по числу связей описания, как прежде, а
+    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело либо пишет само, либо наследует
+    // как прежде (хвост — DeferredPacking.recordTail*); за прежней точной длиной они нули, как у копии.
     val addLinks = lc - l0
-    val lnkCap = lnkA.size + addLinks
-    lnkA = lnkA.copyOf(lnkCap); lnkB = lnkB.copyOf(lnkCap); lnkEdge = lnkEdge.copyOf(lnkCap)
+    val lnkCap = grownCapacity(lnkA.size, lc)
+    lnkA = lnkA.atLeast(lnkCap); lnkB = lnkB.atLeast(lnkCap); lnkEdge = lnkEdge.atLeast(lnkCap)
     for (k in 0 until addLinks) {
         lnkA[lnk0 + k] = body.linkA[l0 + k]; lnkB[lnk0 + k] = body.linkB[l0 + k]
         lnkEdge[lnk0 + k] = baked.linkEdge[l0 + k]
     }
     lnkCount = lnk0 + addLinks
     val addTris = tc - t0
-    val triCap = triA.size + addTris
-    triA = triA.copyOf(triCap); triB = triB.copyOf(triCap); triC = triC.copyOf(triCap)
-    triRestArea2 = triRestArea2.copyOf(triCap); triId = triId.copyOf(triCap)
-    triMuscle = triMuscle.copyOf(triCap); triInverted = triInverted.copyOf(triCap)
-    triCellScale = triCellScale.copyOf(triCap).also { java.util.Arrays.fill(it, tri0, triCap, 1f) }
-    triSoftness = triSoftness.copyOf(triCap).also { java.util.Arrays.fill(it, tri0, triCap, 1f) }
-    if (triHold.isNotEmpty()) triHold = triHold.copyOf(maxOf(triHold.size, triCap))
+    val triCap = grownCapacity(triA.size, tc)
+    triA = triA.atLeast(triCap); triB = triB.atLeast(triCap); triC = triC.atLeast(triCap)
+    triRestArea2 = triRestArea2.atLeast(triCap); triId = triId.atLeast(triCap)
+    triMuscle = triMuscle.atLeast(triCap); triInverted = triInverted.atLeast(triCap)
+    triCellScale = triCellScale.atLeast(triCap); triSoftness = triSoftness.atLeast(triCap)
+    if (triHold.isNotEmpty()) triHold = triHold.atLeast(triCap)
     for (k in 0 until addTris) {
         val t = tri0 + k
         triA[t] = body.triA[t0 + k]; triB[t] = body.triB[t0 + k]; triC[t] = body.triC[t0 + k]
         triRestArea2[t] = body.triRestArea2[t0 + k]; triId[t] = t0 + k
         triMuscle[t] = muscleOfTri(triA[t], triB[t], triC[t])
+        // Множители 1, как прежде; инверсии нет — у прежней раскладки хвост погашен (compactTriangles).
+        triCellScale[t] = 1f; triSoftness[t] = 1f; triInverted[t] = false
     }
     triCount = tri0 + addTris
 
     // --- связи решателя: внутрикостные не создаются, как в fillConstraints ---
-    val conCap = conA.size + addLinks
-    conA = conA.copyOf(conCap); conB = conB.copyOf(conCap); conRest = conRest.copyOf(conCap)
-    conMuscle = conMuscle.copyOf(conCap); conEdge = conEdge.copyOf(conCap)
-    conCellScale = conCellScale.copyOf(conCap).also { java.util.Arrays.fill(it, con0, conCap, 1f) }
-    conSoftness = conSoftness.copyOf(conCap).also { java.util.Arrays.fill(it, con0, conCap, 1f) }
+    val conCap = grownCapacity(conA.size, lc)
+    conA = conA.atLeast(conCap); conB = conB.atLeast(conCap); conRest = conRest.atLeast(conCap)
+    conMuscle = conMuscle.atLeast(conCap); conEdge = conEdge.atLeast(conCap)
+    conCellScale = conCellScale.atLeast(conCap); conSoftness = conSoftness.atLeast(conCap)
     var c = con0
     for (k in lnk0 until lnkCount) {
         val i = lnkA[k]; val j = lnkB[k]
@@ -138,12 +158,13 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         c++
     }
     conCount = c
-    linkTorn = linkTorn.copyOf(conCap); conDead = conDead.copyOf(conCap)
-    conBoundary = conBoundary.copyOf(conCap); conTendon = conTendon.copyOf(conCap)
-    if (conHold.isNotEmpty()) conHold = conHold.copyOf(maxOf(conHold.size, conCap))
+    java.util.Arrays.fill(conCellScale, con0, conCount, 1f); java.util.Arrays.fill(conSoftness, con0, conCount, 1f)
+    linkTorn = linkTorn.atLeast(conCap); conDead = conDead.atLeast(conCap)
+    conBoundary = conBoundary.atLeast(conCap); conTendon = conTendon.atLeast(conCap)
+    if (conHold.isNotEmpty()) conHold = conHold.atLeast(conCap)
     val oldEdges = conOfEdge.size
     conOfEdge = conOfEdge.copyOf(baked.edgeCount).also { java.util.Arrays.fill(it, oldEdges, baked.edgeCount, -1) }
-    conNextForEdge = conNextForEdge.copyOf(conCap)
+    conNextForEdge = conNextForEdge.atLeast(conCap)
     val use = baked.triUse
     boundaryLinkLimits.grow(conCap)
     for (k in con0 until conCount) {
@@ -157,6 +178,7 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         conTendon[k] = (muscleOf[conA[k]] >= 0) != (muscleOf[conB[k]] >= 0)
         if (conBoundary[k]) boundaryLinkLimits.add(k)
     }
+    lap(5)
 
     // --- организмы нового тела: обход по рёбрам, как buildOrganisms ---
     // Нерождённые входят в организм по полной раскладке тела, но не в его размер и массу.
@@ -174,11 +196,13 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         probeAngle[a] += angleAt(a, b, cc); probeAngle[b] += angleAt(b, a, cc); probeAngle[cc] += angleAt(cc, a, b)
     }
     for (i in n0 until n) probe[i] = isFree[i] || probeAngle[i] < full
+    lap(6)
 
     // --- пары покоя нового тела: только внутри тела, в его номерах ---
     // Временные связи роста в пары касаний не идут: касания тела — как у взрослого (TempLinks.kt).
     val addN = n - n0
-    val tempEdge = tempEdgeMask()
+    // Признак временного ребра — прежний из указателя и рёбра нового тела (без прохода по всем связям мира).
+    val tempEdge = tempEdgeMaskAfterAppend(l0)
     var permanent = 0
     for (k in 0 until addLinks) if (!body.isTempLink(l0 + k)) permanent++
     val localA = IntArray(permanent); val localB = IntArray(permanent)
@@ -196,9 +220,12 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         BoundaryContacts.maxContactRadius(addN, localA, localB, permanent, localR, CONTACT_SCALE,
             localX, localY, config.contacts.CONTACT_SEAL), localX, localY, localLinked)
     // Связанные пары мира — в общих номерах (линейный ключ пары, как в linkedPairs).
-    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount))
+    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount, tempEdge))
+    lap(7)
 
     // --- контур: поверхность и ограничения контура по новым вершинам ---
+    // Где начинаются изгибы, створки и места контура нового тела (дописывание блоков, appendConstraintBlocks).
+    val bend0 = localBoundary.bend.count; val flap0 = localBoundary.flap.count; val edge0 = localBoundary.count
     localBoundary.detachBlocks()
     localSurface.grow(body, boneOf, cellDead, radius, isFree, probe)
     localBoundary.grow(body, boneOf)
@@ -206,8 +233,13 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     syncBoundaryArrays()
     // Новые вершины обновлены целиком, вместе с пометками нерождённых рёбер.
     if (born != null) baked.clearDirty()
-    localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
+    lap(8)
+    // Компоненты держат ссылки на массивы по частицам: заново, если массивы переехали (сейчас — на каждом теле, см.
+    // growParticleArrays).
+    if (particlesMoved) localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
         restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
+    else localComponents.count = organismCount
+    lap(9)
 
     // --- контакты ---
     val ct = contacts!!
@@ -224,19 +256,43 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     if (contactPressureN.size != n) contactPressureN = IntArray(n)
     ct.pressure = contactPressure; ct.pressureN = contactPressureN
     dbgSealMinR = ct.minContactRadius
-    internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
+    internalMom?.resize(n) ?: run { internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale) }
+    lap(10)
 
-    // --- решатель: план связей и блоки по всему миру (дёшево), см. заголовок ---
-    distanceSweepOrder = DistanceSweepOrder.create(this)
-    constraintBlocks = null
-    initializeConstraintBlocks()
+    // --- решатель: блоки — по новому телу (appendConstraintBlocks); полной сборкой — только если в списках есть
+    // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. BodyState.blocksHoldDead) ---
+    planSweepLazily()
+    if (constraintBlocks != null && tearQueueN == 0 && baked.trianglesGone == 0) {
+        appendConstraintBlocks(n0, con0, tri0, b0, bend0, flap0, edge0)
+        // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
+        parallelPhysicsState = null
+    } else {
+        constraintBlocks = null
+        initializeConstraintBlocks()
+    }
     // Временные связи роста нового тела: какая клетка какие снимает (TempLinks.kt).
     rebuildTempRetire()
+    // Погибшие с прошлой упаковки снова в блоках (сборка блоков берёт все записи списков): снимет их только сдвиг
+    // полной упаковки — ближайшая будет полной (rebuildAfterTear).
+    if (tearQueueN > 0 || baked.trianglesGone > 0) blocksHoldDead = true
     structureVersion++
+    lap(11)
 }
 
-/** Массивы по частицам и по организмам — до нового числа частиц; новые элементы по умолчанию. */
-private fun BodyState.growParticleArrays(n0: Int) {
+/**
+ * Массивы по частицам и по организмам — до нового числа частиц; новые элементы по умолчанию. Возвращает, завёл ли
+ * он новые массивы (тогда держатели ссылок — LocalComponents — заводятся заново); сейчас — всегда.
+ *
+ * ТОЧНО ПО n, НОВЫМИ МАССИВАМИ И В ПРЕЖНЕМ ПОРЯДКЕ, БЕЗ ЗАПАСА ЁМКОСТИ (29.11.2026). Запас (1.5×, Capacity.kt) у этих
+ * массивов был с eaf60b63 и экономил на новом теле ~6 мс (A21s, 30k), но мир после рождений с ним считал КАЖДЫЙ тик
+ * медленнее: Galaxy A21s, настоящие геномы (genomeBench 20000 7 60 300 one, 22 тыс. клеток, 40 тел через addBody,
+ * сборки вперемешку в одном процессе) — 198.4 → 236.9 мс на тик (×1.19), сильнее всего проходы по частицам
+ * («восстановление скоростей» ×1.53, «скорости и среда» ×1.49). Опыты на временных сборках: весь запас выключен —
+ * ×1.03, точно только эти массивы — ×1.04 (проходы по частицам ×0.92–1.02), блоки решателя заново при новом теле, а
+ * запас оставлен — ×1.04, но проходы по частицам по-прежнему ×1.3. Причина — раскладка массивов в памяти (ART кладёт
+ * большие массивы с начала страницы, см. ArrayHeaders.kt); у списков, касаний и топологии запас не мешает.
+ */
+private fun BodyState.growParticleArrays(n0: Int): Boolean {
     cellDead = cellDead.copyOf(n); cellUnborn = cellUnborn.copyOf(n)
     cellScale = cellScale.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1f) }
     cellScaleTarget = cellScaleTarget.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1f) }
@@ -269,6 +325,7 @@ private fun BodyState.growParticleArrays(n0: Int) {
     flowVX = flowVX.copyOf(n); flowVY = flowVY.copyOf(n)
     comAccX = comAccX.copyOf(n); comAccY = comAccY.copyOf(n)
     if (orgFlowX.size >= n0) { orgFlowX = orgFlowX.copyOf(n); orgFlowY = orgFlowY.copyOf(n) }
+    return true
 }
 
 /** Поза покоя кости [b] — те же шаги, что buildBoneRestPose для одного кластера. */

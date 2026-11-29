@@ -1,0 +1,273 @@
+package io.github.some_example_name.physics.lab.bench
+
+import io.github.some_example_name.physics.BodyDefinition
+import io.github.some_example_name.physics.DBG_APPEND_PARTS
+import io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
+import io.github.some_example_name.physics.PhysicsConfig
+import io.github.some_example_name.physics.PhysicsWorkers
+import io.github.some_example_name.physics.PhysicsWorld
+import io.github.some_example_name.physics.WorldScale
+import io.github.some_example_name.physics.killEdgeNow
+import io.github.some_example_name.physics.lab.io.SceneFile
+import io.github.some_example_name.physics.lab.session.DemoSettings
+import java.util.Locale
+
+/**
+ * ЦЕНА СОБЫТИЙ МИРА (задача «без пересборок мира», 28.11.2026; автор: «никаких пересборок мира, ни при каждом
+ * рождении нового организма, смерти клетки, рождении клетки, разрыве связей, уплотнении»).
+ *
+ * По кругу, в постоянном порядке: гибель клетки, разрыв связи, рождение клетки (растущее тело), свободная частица
+ * (добавить и убрать), удаление тела, уплотнение, дописывание того же тела. У события две цены: сам вызов и прибавка
+ * к следующему шагу — на нём лениво пересобирается то, что держит ключом топологию или сон (OrgBuckets, PassChunks,
+ * острова). Прибавка — шаг после события минус медиана шага без событий в начале круга.
+ *
+ * Последовательность постоянная, поэтому две сборки, которые ведут производное по-разному, обязаны дать один мир:
+ * EVENT_HASH (позиции и скорости всех частиц после каждого круга) сверяет «до/после» побитово прямо на телефоне.
+ *
+ * Запуск: EventCostBench <сцена.scene> [кругов=20] [воркеров=1]. Мерить на телефоне (правило автора 27.11), пары
+ * «до/после» — подряд, на остывшем телефоне.
+ */
+fun main(args: Array<String>) {
+    Locale.setDefault(Locale.ROOT)
+    val bodies = SceneFile.loadBodies(args.getOrElse(0) { "docs/physics/scenes/showcase-30k.scene" })
+    val rounds = args.getOrNull(1)?.toIntOrNull() ?: 20
+    val workers = args.getOrNull(2)?.toIntOrNull() ?: 1
+    require(bodies.size >= 3) { "нужно хотя бы три тела: растущее, удаляемое и прочие" }
+    val world = PhysicsWorld(PhysicsConfig(DemoSettings.fromEnvironment().snapshot()),
+        workers = if (workers > 1) PhysicsWorkers.shared(workers) else null, scale = WorldScale.of(bodies[0]))
+    val st = world.state
+    st.quiet = true
+
+    // Растущее тело — самое крупное: рождена его часть без второй половины обхода связей от клетки 0, и рождения
+    // идут дальше в порядке обхода — у каждой следующей уже рождён сосед.
+    val grow = (1 until bodies.size).maxBy { bodies[it].count }
+    val order = bfsFromFirst(bodies[grow])
+    var nextBirth = order.size / 2
+    val born = BooleanArray(bodies[grow].count) { true }.also { b -> for (q in nextBirth until order.size) b[order[q]] = false }
+    val ids = IntArray(bodies.size) { k -> if (k == grow) world.addBody(bodies[k], born) else world.addBody(bodies[k]) }
+
+    // Свободные частицы — рядом над сценой, по одной на круг; убирается частица прошлого круга.
+    var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+    for (i in 0 until st.n) { if (st.px[i] < minX) minX = st.px[i]; if (st.px[i] > maxX) maxX = st.px[i]; if (st.py[i] > maxY) maxY = st.py[i] }
+    val freeRadius = st.radius[0]
+    var lastFree = -1
+
+    val names = arrayOf("гибель клетки", "разрыв связи", "рождение клетки", "свободная +", "свободная −",
+        "удаление тела", "уплотнение", "дописывание тела")
+    val callNs = Array(names.size) { LongArray(rounds) }
+    val afterNs = Array(names.size) { LongArray(rounds) }
+    val quietNs = LongArray(rounds)
+    // Первая четверть кругов — прогрев JIT, в итог не идёт.
+    val from = rounds / 4
+    // Стадии шага (BodyState.dbgTimeNs): что именно дорожает на шаге после события — сумма по кругам после прогрева.
+    st.dbgTimeOn = true
+    val stages = st.dbgTimeNs.size
+    val quietStage = LongArray(stages)
+    val afterStage = Array(names.size) { LongArray(stages) }
+    // Части самих вызовов уплотнения и дописывания (BodyState.dbgCompactNs, dbgAppendNs) — сумма по кругам после прогрева.
+    // Разбора дописывания нет у сборок до 28.11: стенд гоняется и на них (сверка «до/после»), тогда части не печатаются.
+    val partsOn = try { st.dbgAppendNs.size; DBG_APPEND_PARTS.size; true } catch (_: LinkageError) { false }
+    val compactParts = LongArray(st.dbgCompactNs.size)
+    val appendParts = LongArray(if (partsOn) st.dbgAppendNs.size else 0)
+    // Мельче внутри уплотнения (dbgCompactSubNs, 29.11) — тоже только у новых сборок.
+    val subOn = try { st.dbgCompactSubNs.size; DBG_COMPACT_SUBPARTS.size; true } catch (_: LinkageError) { false }
+    val compactSub = LongArray(if (subOn) st.dbgCompactSubNs.size else 0)
+    var deep = CrowdScene.HASH_SEED
+    var round = 0
+    // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
+    val trace = System.getProperty("event.trace") != null
+    var traceStep = 0
+    fun stepInto(acc: LongArray): Long {
+        val before = st.dbgTimeNs.copyOf()
+        val t = timeStep(world)
+        if (round >= from) for (s in 0 until stages) acc[s] += st.dbgTimeNs[s] - before[s]
+        if (trace) println("EVENT_TRACE %d %d %016x %016x".format(round, traceStep++,
+            CrowdScene.hash(CrowdScene.HASH_SEED, st.n, st.px, st.py, st.vx, st.vy), deepHash(CrowdScene.HASH_SEED, st)))
+        return t
+    }
+    var hash = CrowdScene.HASH_SEED
+    // Шаг ДО всяких событий (EVENT_PRE=N шагов, 29.11): массивы у обеих сборок пока точного размера, поэтому разница
+    // здесь — от кода шага, а не от запаса ёмкости после событий. Меняет ход мира, поэтому только по просьбе.
+    val pre = (System.getenv("EVENT_PRE") ?: System.getProperty("event.pre"))?.toIntOrNull() ?: 0
+    if (pre > 0) {
+        val preNs = LongArray(pre); val preStage = LongArray(stages)
+        repeat(pre / 2) { world.step() }
+        for (k in 0 until pre) {
+            val before = st.dbgTimeNs.copyOf()
+            preNs[k] = timeStep(world)
+            for (s in 0 until stages) preStage[s] += st.dbgTimeNs[s] - before[s]
+        }
+        println("EVENT_PRE шаг до событий: медиана %.2f мс (%d шагов)".format(preNs.sorted()[pre / 2] / 1e6, pre))
+        println("EVENT_PRE_STAGES " + (0 until stages).joinToString("; ") { "%s %.2f".format(st.dbgTimeNames[it], preStage[it] / 1e6 / pre) })
+    }
+    repeat(5) { world.step() }
+    for (r in 0 until rounds) {
+        round = r
+        // Шаг без событий — второй подряд: первый ещё доделывает ленивое после события прошлого круга.
+        world.step()
+        quietNs[r] = stepInto(quietStage)
+
+        val kd = pick(r, 0, grow, bodies.size)
+        val first = world.bodyFirst(ids[kd]); val count = world.bodyCount(ids[kd])
+        var cell = first + (r * 31) % count
+        for (guard in 0 until count) { if (!st.cellDead[cell]) break; cell = first + (cell - first + 1) % count }
+        callNs[0][r] = time { if (!st.cellDead[cell]) world.kill(cell) }; afterNs[0][r] = stepInto(afterStage[0])
+
+        val ec = st.baked.edgeCount
+        var e = ((r.toLong() * 104729L) % ec).toInt()
+        for (guard in 0 until ec) { if (!st.baked.edgeDead[e]) break; e = (e + 1) % ec }
+        callNs[1][r] = time { if (!st.baked.edgeDead[e]) st.killEdgeNow(e) }; afterNs[1][r] = stepInto(afterStage[1])
+
+        if (nextBirth < order.size) {
+            val c = world.bodyFirst(ids[grow]) + order[nextBirth++]
+            callNs[2][r] = time { world.activate(c) }
+        }
+        afterNs[2][r] = stepInto(afterStage[2])
+
+        val fx = minX + (maxX - minX) * ((r * 37) % 100) / 100f; val fy = maxY + 4 * freeRadius
+        var id = -1
+        callNs[3][r] = time { id = world.addFree(fx, fy, freeRadius) }; afterNs[3][r] = stepInto(afterStage[3])
+        val drop = lastFree; lastFree = id
+        callNs[4][r] = time { if (drop >= 0) world.removeFree(drop) }; afterNs[4][r] = stepInto(afterStage[4])
+
+        // Новое тело — копия тела kr, пока в списках лежат записи погибших этого круга (упаковка по месту их ещё не
+        // выбросила): так в игре — рождение организма посреди разрывов, а не сразу после уплотнения. Потом прежний
+        // экземпляр удаляется, и мир уплотняется (если набралось).
+        val kr = pick(r, 1, grow, bodies.size)
+        var fresh = -1
+        callNs[7][r] = time { fresh = world.addBody(bodies[kr]) }
+        if (r >= from && partsOn) for (k in appendParts.indices) appendParts[k] += st.dbgAppendNs[k]
+        // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
+        deep = deepHash(deep, st)
+        if (trace) {
+            val sections = io.github.some_example_name.physics.RustDigest.sections(io.github.some_example_name.physics.RustDigest.of(st))
+            println("EVENT_SECTIONS $r " + sections.entries.joinToString(" ") { (k, v) -> "$k=%08x".format(v.contentHashCode()) })
+            var stale = 0; var first = -1
+            for (c in 0 until st.conCount) {
+                val e = st.conEdge[c]
+                val want = !st.baked.edgeDead[e] && st.baked.triUse[e] <= 1
+                if (st.conBoundary[c] != want) { stale++; if (first < 0) first = c }
+            }
+            println("EVENT_BOUNDARY $r stale=$stale first=$first conCount=${st.conCount}")
+            // Структура топологии по живым длинам (в отпечатке RustDigest её нет — она выводится из описания).
+            val b = st.baked; val nn = st.n; val m = b.edgeCount; val tc = st.body.triCount
+            fun hi(a: IntArray, len: Int) = a.copyOf(len).contentHashCode()
+            println("EVENT_TOPO $r vertStart=%08x vertOther=%08x vertEdge=%08x vertexTriStart=%08x vertexTriangles=%08x triEdge=%08x linkEdge=%08x m=$m".format(
+                hi(b.vertStart, nn + 1), hi(b.vertOther, b.vertStart[nn]), hi(b.vertEdge, b.vertStart[nn]),
+                hi(b.vertexTriStart, nn + 1), hi(b.vertexTriangles, b.vertexTriStart[nn]),
+                hi(b.triEdge, 3 * tc), hi(b.linkEdge, st.body.linkCount)))
+            System.getProperty("event.dump")?.let { dir ->
+                for ((k, v) in sections) java.io.File(dir, "r$r-$k.bin").writeBytes(v)
+                java.io.File(dir, "r$r-counts.txt").writeText("n=${st.n} conCount=${st.conCount} triCount=${st.triCount} edges=${st.baked.edgeCount}\n")
+            }
+        }
+        afterNs[7][r] = stepInto(afterStage[7])
+        callNs[5][r] = time { world.removeBody(ids[kr]) }; afterNs[5][r] = stepInto(afterStage[5])
+        ids[kr] = fresh
+        callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }
+        // Части уплотнения есть и у сборок до 28.11 (dbgCompactNs) — их печатают обе стороны пары.
+        if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
+        if (r >= from && subOn) for (k in compactSub.indices) compactSub[k] += st.dbgCompactSubNs[k]
+        afterNs[6][r] = stepInto(afterStage[6])
+
+        hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
+        deep = deepHash(deep, st)
+    }
+    st.dbgTimeOn = false
+
+    fun med(a: LongArray) = a.copyOfRange(from, a.size).sorted().let { it[it.size / 2] } / 1e6
+    fun worst(a: LongArray) = a.copyOfRange(from, a.size).max() / 1e6
+    fun mean(a: LongArray) = a.copyOfRange(from, a.size).average() / 1e6
+    val measured = rounds - from
+    val quiet = med(quietNs)
+    println("EVENT мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds шаг без событий: медиана %.2f мс".format(quiet))
+    for (k in names.indices) {
+        println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
+            names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))
+        // Куда ушла прибавка: стадии, подорожавшие сильнее всего (среднее за круг), и то, что вне таймеров стадий.
+        val diff = DoubleArray(stages) { s -> (afterStage[k][s] - quietStage[s]) / 1e6 / measured }
+        val top = (0 until stages).sortedByDescending { diff[it] }.take(4).filter { diff[it] >= 0.05 }
+        val outside = (mean(afterNs[k]) - mean(quietNs)) - diff.sum()
+        println("EVENT_STAGES %-18s %s; вне таймеров %+.2f мс".format(names[k],
+            top.joinToString("; ") { "%s %+.2f".format(st.dbgTimeNames[it], diff[it]) }, outside))
+    }
+    // Шаг без событий по стадиям (среднее за круг, мс): сверка двух сборок, где именно разница в обычном шаге (29.11).
+    println("EVENT_QUIET_STAGES " + (0 until stages).joinToString("; ") { "%s %.2f".format(st.dbgTimeNames[it], quietStage[it] / 1e6 / measured) })
+    // Куда уходит сам вызов (среднее за круг): уплотнение — части WorldCompaction, дописывание — DBG_APPEND_PARTS.
+    val compactNames = arrayOf("разрывы", "карты и описание", "массивы и списки", "топология", "контур и поверхность",
+        "сон и пределы", "контакты", "решатель")
+    println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
+    if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
+    if (subOn) println("EVENT_SUBPARTS уплотнение " + DBG_COMPACT_SUBPARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_COMPACT_SUBPARTS[it], compactSub[it] / 1e6 / measured) })
+    // Память и сборщик мусора за весь прогон (29.11): запас ёмкости держит кучу полнее — сборщик чаще? На телефоне —
+    // счётчики ART (android.os.Debug), на ПК их нет. Живой объём — после System.gc(), когда замеры уже сняты.
+    val gcStats = try {
+        val m = Class.forName("android.os.Debug").getMethod("getRuntimeStat", String::class.java)
+        listOf("art.gc.gc-count", "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+            .joinToString(" ") { k -> "${k.removePrefix("art.gc.")}=${m.invoke(null, k)}" }
+    } catch (_: Throwable) { "" }
+    System.gc()
+    val rt = Runtime.getRuntime()
+    println("EVENT_MEM живое %.1f МБ куча %.1f МБ %s".format((rt.totalMemory() - rt.freeMemory()) / 1048576.0, rt.totalMemory() / 1048576.0, gcStats))
+    println("EVENT_HASH %016x".format(hash))
+    println("EVENT_DEEP %016x".format(deep))
+}
+
+/**
+ * Отпечаток живых записей рабочих списков вместе с тем, что положение частиц выдаёт не сразу: выдержка пластики,
+ * возраст и цель дорастания, пометка инверсии. Записи погибших рёбер и треугольников пропускаются: упаковка по месту
+ * держит их в списках дольше прежней, а живые идут в том же порядке. Поля — те, что есть и у сборок до 28.11.
+ */
+private fun deepHash(h0: Long, st: io.github.some_example_name.physics.BodyState): Long {
+    var h = h0
+    fun mix(v: Long) { h = (h xor v) * -7046029254386353131L }
+    val dead = st.baked.edgeDead; val unborn = st.baked.edgeUnborn
+    for (c in 0 until st.conCount) {
+        val e = st.conEdge[c]
+        if (dead[e] && !(e < unborn.size && unborn[e])) continue
+        mix(st.conA[c].toLong()); mix(st.conB[c].toLong()); mix(st.conRest[c].toRawBits().toLong())
+        mix(if (c < st.conHold.size) st.conHold[c].toLong() else -1L)
+        mix(if (c < st.conGrowAge.size) st.conGrowAge[c].toLong() else -1L)
+        mix(if (c < st.conGrowTarget.size) st.conGrowTarget[c].toRawBits().toLong() else -1L)
+    }
+    val alive = st.baked.triAlive; val triUnborn = st.baked.triUnborn
+    for (t in 0 until st.triCount) {
+        val id = st.triId[t]
+        if (!alive[id] && !(id < triUnborn.size && triUnborn[id])) continue
+        mix(id.toLong()); mix(st.triRestArea2[t].toRawBits().toLong())
+        mix(if (t < st.triHold.size) st.triHold[t].toLong() else -1L)
+        mix(if (t < st.triInverted.size && st.triInverted[t]) 1L else 0L)
+    }
+    return h
+}
+
+/** Тело в кругу [r]: номера 1…size−1 кроме растущего [skip]; [salt] разводит выбор для разных событий. */
+private fun pick(r: Int, salt: Int, skip: Int, size: Int): Int {
+    var k = 1 + (r * 7919 + salt * 4099) % (size - 1)
+    if (k == skip) k = 1 + k % (size - 1)
+    return k
+}
+
+private inline fun time(block: () -> Unit): Long {
+    val t = System.nanoTime(); block(); return System.nanoTime() - t
+}
+
+private fun timeStep(world: PhysicsWorld): Long = time { world.step() }
+
+/** Клетки куска тела с клеткой 0 в порядке обхода связей в ширину; клетки других кусков сюда не входят. */
+private fun bfsFromFirst(def: BodyDefinition): IntArray {
+    val n = def.count
+    val start = IntArray(n + 1)
+    for (l in 0 until def.linkCount) { start[def.linkA[l] + 1]++; start[def.linkB[l] + 1]++ }
+    for (i in 0 until n) start[i + 1] += start[i]
+    val adj = IntArray(start[n]); val fill = start.copyOf()
+    for (l in 0 until def.linkCount) { val a = def.linkA[l]; val b = def.linkB[l]; adj[fill[a]++] = b; adj[fill[b]++] = a }
+    val seen = BooleanArray(n); val order = IntArray(n)
+    var head = 0; var tail = 0
+    seen[0] = true; order[tail++] = 0
+    while (head < tail) {
+        val v = order[head++]
+        for (q in start[v] until start[v + 1]) { val u = adj[q]; if (!seen[u]) { seen[u] = true; order[tail++] = u } }
+    }
+    return order.copyOf(tail)
+}

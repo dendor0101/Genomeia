@@ -824,6 +824,27 @@ internal fun BodyState.computeSerialBlocks(layout: ConstraintBlocks) {
     layout.serialBlocks = serial
 }
 
+/**
+ * computeSerialBlocks для дописанного тела (appendConstraintBlocks): прогоны новых блоков (с [firstBlock]) по их
+ * частицам (с [n0]); прогоны прежних блоков не меняются — их частицы и рёбра те же.
+ */
+internal fun BodyState.computeSerialBlocksFrom(layout: ConstraintBlocks, firstBlock: Int, n0: Int) {
+    if (firstBlock >= layout.blockCount) return
+    val runBase = layout.bodyRunOf[firstBlock]
+    val unsafe = BooleanArray(layout.bodyRuns - runBase)
+    for (i in n0 until n) {
+        val run = layout.bodyRunOf[layout.particleBlock[i]]
+        if (run < runBase) continue     // одиночка, продолжившая последний прежний блок
+        if (!unsafe[run - runBase] && reachesFarBlock(i, layout.particleBlock)) unsafe[run - runBase] = true
+    }
+    var serial = 0
+    for (b in firstBlock until layout.blockCount) {
+        layout.serialBlock[b] = unsafe[layout.bodyRunOf[b] - runBase]
+        if (layout.serialBlock[b]) serial++
+    }
+    layout.serialBlocks += serial
+}
+
 private fun BodyState.reachesFarBlock(i: Int, block: IntArray): Boolean {
     val start = baked.vertStart; val other = baked.vertOther
     val bi = block[i]

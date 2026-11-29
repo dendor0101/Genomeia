@@ -66,7 +66,18 @@ object VisCompose {
 
 val w get() = Gdx.graphics.width.toFloat()
 val h get() = Gdx.graphics.height.toFloat()
-val density get() = Gdx.graphics.density
+/**
+ * Плотность для вёрстки: во сколько раз dp больше пикселя. Не ниже 1.
+ *
+ * На ПК libGDX считает плотность по физическому размеру монитора: на 27" 1440p это 0.69, на
+ * 24" 1080p — 0.57. Шрифты игра и раньше не делала мельче 1 (MyGame.create), а отступы,
+ * высоты кнопок и значки брали сырую плотность — и на мониторе текст упирался в рамки кнопок,
+ * а кнопки-значки становились меньше текстовых рядом (проверка вёрстки 28.11). Один порог для
+ * всего держит шрифт и рамку в одном масштабе. На телефонах плотность и так ≥ 1.
+ * Сырая плотность нужна только отчёту об ошибке (BugReports).
+ */
+val uiDensity: Float get() = Gdx.graphics.density.coerceAtLeast(1f)
+val density get() = uiDensity
 
 fun Float.dp() = this * density
 fun Int.dp() = this.toFloat() * density

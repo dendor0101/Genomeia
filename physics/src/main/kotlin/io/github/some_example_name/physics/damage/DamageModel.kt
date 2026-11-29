@@ -34,7 +34,7 @@ fun BodyState.applyPierce(ct: BoundaryContacts) {
         if (c < 0 || c >= conCount || conDead[c]) continue
         // Временную связь роста клетка прошла насквозь — ткань там уже есть: связь снята тихо (TempLinks.kt).
         if (isTempEdge(e)) { retireTempEdge(e); continue }
-        linkTorn[c] = true; conDead[c] = true; tearsPending = true
+        markLinkTorn(c); conDead[c] = true; tearsPending = true
         killEdgeNow(e)
         piercedCount++
         dbgTear(c, conA[c], conB[c], "пробой", 0.0f)

@@ -46,6 +46,7 @@ public class Lwjgl3Launcher {
         configuration.setWindowListener(new Lwjgl3WindowAdapter() {
             @Override
             public void created(com.badlogic.gdx.backends.lwjgl3.Lwjgl3Window window) {
+                DensityOverride.install(window);
                 com.badlogic.gdx.Gdx.app.postRunnable(() -> {
                     // Окно уже есть, рамка известна: вместить его в рабочую область до первого кадра игрока.
                     PlatformWindow.INSTANCE.setFitWindow(() -> {

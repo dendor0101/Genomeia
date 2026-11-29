@@ -323,7 +323,7 @@ tasks.register('perfCheck', JavaExec) {
   mainClass = 'io.github.some_example_name.lwjgl3.verification.PerfCheckKt'
   workingDir = rootProject.projectDir
   jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
-  ['genome', 'count', 'terrain', 'grow', 'measure', 'workers', 'clear', 'stages', 'sleep', 'jfr', 'snapshot', 'warm', 'render', 'world'].each { p ->
+  ['genome', 'count', 'terrain', 'grow', 'measure', 'workers', 'clear', 'stages', 'sleep', 'jfr', 'snapshot', 'warm', 'render', 'world', 'fps'].each { p ->
     if (project.hasProperty(p)) systemProperty "perf.$p", project.property(p)
   }
 }
@@ -419,6 +419,31 @@ tasks.register('bugUploadCheck', JavaExec) {
   }
 }
 
+// Движок физики записи или повтора (RustEngine.kt): -PrecordEngine=rust / -PreplayEngine=rust. Запись на Kotlin и
+// повтор на Rust — проверка, что .bug и хэши состояния мира одни на обоих движках.
+def physicsEngine = { Task task, String key ->
+  if (!project.hasProperty(key)) return
+  def engine = project.property(key).toString()
+  task.systemProperty 'genomeia.physics.engine', engine
+  if (engine == 'rust') {
+    task.dependsOn ':physics:cargoBuild'
+    task.systemProperty 'genomeia.physics.native',
+      rootProject.file('physics-native/target/release/' + System.mapLibraryName('genomeia_physics_jni')).absolutePath
+  }
+}
+
+// Встроенные уровни: рецепт карты без пустых мазков, карта побитово та же, запись журнала
+// меньше предела. gradlew :lwjgl3:levelAssetsCompact; -PcheckOnly — только проверить.
+tasks.register('levelAssetsCompact', JavaExec) {
+  group = 'verification'
+  description = 'Сжать рецепты карт встроенных уровней и проверить, что карты не изменились'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.LevelAssetsCompactKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  if (project.hasProperty('checkOnly')) systemProperty 'levelAssets.checkOnly', 'true'
+}
+
 // Первый запуск игры проходит сценарий через команды и собирает .bug, второй проигрывает его и
 // сверяет контрольные суммы журнала и хэши состояния мира; ненулевой код — повтор разошёлся.
 tasks.register('bugReplayCheckRecord', JavaExec) {
@@ -429,6 +454,7 @@ tasks.register('bugReplayCheckRecord', JavaExec) {
   args 'record'
   workingDir = rootProject.projectDir
   jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  physicsEngine(it, 'recordEngine')
   if (project.hasProperty('hashPeriod')) systemProperty 'genomeia.stateHashPeriod', project.property('hashPeriod')
   if (project.hasProperty('workers')) systemProperty 'bugReplayCheck.workers', project.property('workers')
   if (project.hasProperty('growTicks')) systemProperty 'bugReplayCheck.growTicks', project.property('growTicks')
@@ -440,6 +466,8 @@ tasks.register('bugReplayCheckRecord', JavaExec) {
   if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
   // -PrecordGpu=1 — запись с физикой мира на карте (CUDA), -PrecordGpu=0 — только процессор.
   if (project.hasProperty('recordGpu')) systemProperty 'genomeia.gpuPhysics', project.property('recordGpu')
+  // Мир стартует уровнем с lua (BugReplayCheck.WITH_LEVEL). Только записи: повтор берёт уровень из журнала.
+  if (project.hasProperty('level')) systemProperty 'bugReplayCheck.level', 'true'
 }
 
 tasks.register('bugReplayCheck', JavaExec) {
@@ -451,6 +479,7 @@ tasks.register('bugReplayCheck', JavaExec) {
   args 'replay'
   workingDir = rootProject.projectDir
   jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  physicsEngine(it, 'replayEngine')
   if (project.hasProperty('hashPeriod')) systemProperty 'genomeia.stateHashPeriod', project.property('hashPeriod')
   // Повтор может идти при другом числе воркеров, чем запись: -PreplayWorkers=1 — проверка,
   // что мир не зависит от числа потоков.

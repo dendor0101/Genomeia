@@ -230,7 +230,29 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     // --- связи ---
     var conCount = 0
 
-    internal var distanceSweepOrder: DistanceSweepOrder? = null
+    /**
+     * План связей (DistanceSweepOrder) — для обхода связей без блоков (solveConstraints: эталон, стенды, тесты); тик игры
+     * решает связи блоками и плана не читает. Строится при первом чтении, а не при каждой сборке мира (дописывание тела,
+     * загрузка, уплотнение): на 100k это было 4 мс на каждое новое тело (задача «без пересборок мира», 28.11.2026).
+     * План и его применимость те же, что при постройке сразу: он строится по спискам той сборки, пока их не уплотнили
+     * (conCount == sweepPlanCount), — conA и conB до уплотнения не меняются, а после него обход и раньше шёл плотным
+     * списком. Запись null выключает план, как прежде (тесты сравнивают обход с ним и без него).
+     */
+    internal var distanceSweepOrder: DistanceSweepOrder?
+        get() {
+            if (sweepPlan == null && sweepPlanWanted && conCount == sweepPlanCount) sweepPlan = DistanceSweepOrder.create(this)
+            return sweepPlan
+        }
+        set(value) { sweepPlan = value; sweepPlanWanted = value != null; sweepPlanCount = conCount }
+    private var sweepPlan: DistanceSweepOrder? = null
+    private var sweepPlanWanted = false
+    private var sweepPlanCount = -1
+
+    /** Сборка мира (загрузка, дописывание тела, уплотнение): план связей построится при первом чтении. */
+    internal fun planSweepLazily() { sweepPlan = null; sweepPlanWanted = true; sweepPlanCount = conCount }
+
+    /** Упаковка по месту на тике, где полная сдвинула бы связи: план к ним больше неприменим, обход — плотным списком. */
+    internal fun sweepPlanOff() { sweepPlan = null; sweepPlanWanted = false }
 
     lateinit var conA: IntArray
 
@@ -984,6 +1006,58 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     /** Сколько рёбер очереди сняты тихо (временные связи роста, TempLinks.kt): в счёт разрывов они не идут. */
     var tearQueueQuiet = 0
 
+    // --- УПАКОВКА ПО МЕСТУ (rebuildAfterTear, задача «без пересборок мира», 28.11.2026) ---
+    // Упаковка тика делает то же, что полная, но без сдвига рабочих списков: записи погибших рёбер и треугольников
+    // остаются на местах мёртвыми (решатель их и так пропускает: блоки вынимают их сразу, проходы — по conDead и
+    // triAlive). Сдвиг — полной упаковкой, когда таких записей наберётся DEFERRED_DEAD_SHARE списка. Счётчики ниже —
+    // сколько мёртвых записей в списках сверх тех, что выбросила бы полная упаковка на каждом своём тике: по ним
+    // порог упаковки (compactionDue) считается от тех же длин списков, что раньше.
+    /** Записей связей, которые выбросила бы полная упаковка, а упаковка по месту оставила. */
+    var deferredDeadCons = 0
+    /** То же у треугольников. */
+    var deferredDeadTris = 0
+    /** Связи с поднятым linkTorn с прошлой упаковки: полная снимала пометку со всех оставшихся, эта — по списку. */
+    var tornMarks = IntArray(16)
+    var tornMarkN = 0
+    /** Писала ли диагностика triInverted = true с прошлой упаковки (решатель его не читает; снимок и сверка с Rust — да). */
+    var triInvertedAny = false
+    /**
+     * Рёбра (по номеру ребра) и треугольники (по номеру в описании), чьи мёртвые записи учла прошлая упаковка по месту:
+     * их полная упаковка уже выбросила бы. Отличают их от погибших с прошлой упаковки — те и в прежней раскладке ещё в
+     * списках. Погибшее ребро и треугольник не оживают, поэтому пометка не снимается до уплотнения или сброса.
+     */
+    var edgeSettled = BooleanArray(0)
+    var triSettled = BooleanArray(0)
+    /**
+     * Дописанное тело застало в списках погибших с прошлой упаковки: полная пересборка блоков положила их записи в блоки
+     * снова (они там и в прежней раскладке, и раскраска их учитывает), а снимет их только сдвиг полной упаковки — по
+     * номерам. Ближайшая упаковка тогда — полная (rebuildAfterTear).
+     */
+    var blocksHoldDead = false
+
+    /**
+     * ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (DeferredPacking.kt, recordTail*). Полная упаковка сдвигала записи на тике
+     * разрыва, и места за новой длиной хранили значения записей с того тика; новое тело наследует их (выдержку пластики,
+     * возраст дорастания, волокно). Упаковка по месту сдвигает позже, поэтому значения будущего хвоста запоминаются на
+     * тике, где сдвинула бы полная, и кладутся на место при сдвиге. Мест хвоста [top − n, top): top — длина списка на
+     * прошлой сверке раскладок, n — сколько мест записано (буферы — от верхнего места вниз); end — номер в нашем
+     * списке, за которым одни погибшие с прошлой упаковки (их обход пропускает один раз).
+     */
+    internal var tailConTop = 0
+    internal var tailConN = 0
+    internal var tailConEnd = 0
+    internal var tailConHold = ByteArray(0)
+    internal var tailConGrowAge = ByteArray(0)
+    internal var tailConFiber = FloatArray(0)
+    internal var tailTriTop = 0
+    internal var tailTriN = 0
+    internal var tailTriEnd = 0
+    internal var tailTriHold = ByteArray(0)
+    /** Черновик перенумерации связей (relabelPackDeferred): новый номер записи; с запасом ёмкости, не состояние мира. */
+    internal var relabelIndex = IntArray(0)
+    /** Только для оракула упаковки (PackingTailOracleTest): каждая упаковка — полная, как до 28.11.2026. */
+    internal var forceFullPacking = false
+
     /**
      * ВРЕМЕННЫЕ СВЯЗИ РОСТА (topology/TempLinks.kt): рёбра, которые снимает рождение клетки, — по клетке мира (CSR):
      * tempRetireEdge[tempRetireStart[i] until tempRetireStart[i + 1]]. Пусто — временных связей в мире нет.
@@ -1033,6 +1107,16 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      * 5 сон и пределы, 6 контакты, 7 решатель (блоки, план).
      */
     val dbgCompactNs = LongArray(8)
+
+    /** Мельче, внутри частей 2, 4 и 7 уплотнения — по [DBG_COMPACT_SUBPARTS] (29.11.2026, EventCostBench). */
+    val dbgCompactSubNs = LongArray(DBG_COMPACT_SUBPARTS.size)
+    internal var dbgCompactSubT = 0L
+
+    /**
+     * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без
+     * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).
+     */
+    val dbgAppendNs = LongArray(DBG_APPEND_PARTS.size)
 
     var dbgRebuildCount = 0L
 
@@ -1199,12 +1283,18 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var internalMom: InternalMomentum? = null
     internal var tickMomentumState: TickMomentum? = null
-    /** Учёт импульса за тик; под нынешнее число частиц — после дописывания тела заводится заново. */
+    /**
+     * Учёт импульса за тик; под нынешнее число частиц. Сменилось число (новое тело, уплотнение) — прежний учёт берёт
+     * новое, пока хватает запаса ёмкости; иначе заводится заново с запасом в полтора раза (TickMomentum, 29.11.2026).
+     */
     val tickMomentum: TickMomentum
         get() {
             val t = tickMomentumState
             if (t != null && t.n == n) return t
-            return TickMomentum(n, SPIN_MIN_ARM * linkScale).also { tickMomentumState = it }
+            val arm = SPIN_MIN_ARM * linkScale
+            if (t != null && t.minSpinArm == arm && t.capacity >= n) { t.n = n; return t }
+            val cap = if (t == null) n else grownCapacity(t.capacity, n)
+            return TickMomentum(n, arm, cap).also { tickMomentumState = it }
         }
 
     /** Включено ли снятие. Переменной, а не константой, — ради A/B на журнале игрока. */

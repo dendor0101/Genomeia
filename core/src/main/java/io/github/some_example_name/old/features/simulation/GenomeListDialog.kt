@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
@@ -84,7 +85,7 @@ class GenomeListDialog(
         isMovable = true
         setupTitleSize(game)
 
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val list = VisTable()
         list.defaults().growX()
         genomesList.forEachIndexed { index, name ->
@@ -194,7 +195,7 @@ class GenomeListDialog(
     /** Крупная картинка не больше экрана: на телефоне в альбомной ориентации места мало. */
     private fun bigPreviewSize(): Float {
         val stageSide = min(stage?.width ?: Gdx.graphics.width.toFloat(), stage?.height ?: Gdx.graphics.height.toFloat())
-        return min(BIG_PREVIEW_DP * Gdx.graphics.density, stageSide * 0.6f)
+        return min(BIG_PREVIEW_DP * uiDensity, stageSide * 0.6f)
     }
 
     /** Черта и подпись раздела перед номером [sectionStart]. */
@@ -243,6 +244,6 @@ class GenomeListDialog(
             get() = Gdx.app.type == Application.ApplicationType.Android ||
                 Gdx.app.type == Application.ApplicationType.iOS
 
-        fun previewPixels(dp: Float) = (dp * Gdx.graphics.density).toInt().coerceIn(32, 512)
+        fun previewPixels(dp: Float) = (dp * uiDensity).toInt().coerceIn(32, 512)
     }
 }

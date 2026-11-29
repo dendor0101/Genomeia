@@ -41,9 +41,26 @@ import java.io.File
 //}
 
 
-class AndroidLauncher : AndroidApplication(), KeyBoardListener {
+open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
 
     private lateinit var game: MyGame
+    private val pendingResults = HashMap<Int, (Int, Intent?) -> Unit>()
+    private var nextRequestCode = 20_000
+
+    fun startForResult(intent: Intent, callback: (Int, Intent?) -> Unit) {
+        val code = nextRequestCode++
+        pendingResults[code] = callback
+        @Suppress("DEPRECATION")
+        startActivityForResult(intent, code)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        pendingResults.remove(requestCode)?.invoke(resultCode, data)
+    }
+
     private var stopScreenshotDetection: (() -> Unit)? = null
 
     override fun onStart() {
@@ -70,9 +87,27 @@ class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         lateinit var editText: EditText
     }
 
+    /**
+     * Отладочные свойства игры (DevStartup, DevTour) из extras интента:
+     * `adb shell am start -n …/.AndroidLauncher --es genomeia.tour GoMenu,GoSettings`.
+     * На ПК их дают через -D; на телефоне иначе в System.getProperty не попасть.
+     * Только в отлаживаемой сборке: чужое приложение не должно управлять игрой игрока.
+     */
+    private fun applyDevExtras() {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        val extras = intent?.extras ?: return
+        for (key in extras.keySet()) {
+            if (!key.startsWith("genomeia.")) continue
+            val value = extras.get(key)?.toString() ?: continue
+            System.setProperty(key, value)
+            Log.i("DevStartup", "$key=$value")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        applyDevExtras()
         configureSimulationThreads()
 
         val config = AndroidApplicationConfiguration().apply {
@@ -85,7 +120,7 @@ class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         val fileProvider = AndroidFileProvider(this, AndroidFileChooser(this))
         game = MyGame(fileProvider)
         val gameView = initializeForView(
-            game,
+            wrapGame(game),
             config
         )
 
@@ -140,6 +175,12 @@ class AndroidLauncher : AndroidApplication(), KeyBoardListener {
     }
 
     /**
+     * Чем libGDX зовёт игру. В игре — сама игра; стенд замера на телефоне (сборка perf,
+     * PhonePerfLauncher) оборачивает её своим сценарием, как PerfCheck на ПК.
+     */
+    protected open fun wrapGame(game: MyGame): com.badlogic.gdx.ApplicationListener = game
+
+    /**
      * Настройка пула воркеров симуляции под конкретное устройство. Обязана отработать до
      * initializeForView: контейнер симуляции читает эти значения при создании пула.
      *
@@ -153,11 +194,16 @@ class AndroidLauncher : AndroidApplication(), KeyBoardListener {
      * воркеров она одинаковая: разъехавшиеся приоритеты дают инверсию на барьере, когда
      * ждущий поток отбирает такты у того, кого ждёт.
      */
-    private fun configureSimulationThreads() {
+    protected open fun configureSimulationThreads() {
         PlatformTuning.performanceCoreCount = maxOf(2, AndroidCpu.performanceCoreCount() - 1)
         PlatformTuning.onWorkerThreadStart = {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY)
         }
+        // Физика на Rust (RUST_PORT.md «Rust в игре»): на телефоне Rust быстрее Kotlin в 1.4–1.7 раза при тех же битах.
+        // Нет библиотеки arm64-v8a в APK (32-битный телефон, сборка без Rust) — Kotlin. Потоки пула Rust — с тем же
+        // приоритетом, что воркеры игры выше: поток симуляции — его воркер 0.
+        PlatformTuning.rustPhysics = true
+        PlatformTuning.rustWorkerNice = android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
     }
 
     // ====================== KeyBoardListener ======================

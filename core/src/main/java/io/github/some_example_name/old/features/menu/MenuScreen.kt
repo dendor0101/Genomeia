@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.menu
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import com.badlogic.gdx.graphics.Color
@@ -8,6 +9,7 @@ import com.badlogic.gdx.graphics.g2d.BitmapFont
 import com.badlogic.gdx.graphics.g2d.SpriteBatch
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import com.badlogic.gdx.math.Matrix4
+import com.badlogic.gdx.scenes.scene2d.ui.Label
 import com.kotcrab.vis.ui.widget.VisDialog
 import com.kotcrab.vis.ui.widget.VisLabel
 import com.kotcrab.vis.ui.widget.VisTable
@@ -89,6 +91,17 @@ class MenuScreen : VisDslScreen(
             }) { growX() }
             row()
 
+            // Кампания и редактор уровней ещё в разработке: пометка жёлтым прямо в кнопке, а
+            // редактор уровней открывается со страницы кампании, не из главного меню.
+            visTextButton(bundle.get("menu.campaign"), onClick = {
+                menuViewModel.handle(MenuIntent.OpenCampaign)
+            }) { growX() }.apply {
+                row()
+                add(VisLabel(bundle.get("menu.inDevelopment"), Label.LabelStyle(game.mediumFont, IN_DEVELOPMENT)))
+                    .padBottom(4f * uiDensity)
+            }
+            row()
+
             visTextButton(bundle.get("button.options"), onClick = {
                 menuViewModel.handle(MenuIntent.OpenSettings)
             }) { growX() }
@@ -154,7 +167,7 @@ class MenuScreen : VisDslScreen(
             setupTitleSize(game)
             val message = VisLabel(bundle.format("label.importFailed", fileName))
             game.applyCustomFontMedium(message)
-            contentTable.add(message).pad(16f * Gdx.graphics.density)
+            contentTable.add(message).pad(16f * uiDensity)
             closeOnEscape()
             pack()
             centerWindow()
@@ -177,7 +190,7 @@ class MenuScreen : VisDslScreen(
         camera.viewportHeight = height.toFloat()
         camera.update()
 
-        font.data.setScale(Gdx.graphics.density)
+        font.data.setScale(uiDensity)
 
         menuViewModel.renderSystem.resize(width, height)
         spriteBatch.projectionMatrix = fontMatrix.setToOrtho2D(0f, 0f, w, h)
@@ -197,5 +210,10 @@ class MenuScreen : VisDslScreen(
         spriteBatch.dispose()
         font.dispose()
         shapeRenderer.dispose()
+    }
+
+    private companion object {
+        /** Тот же жёлтый, что у плашки «Экспериментальная версия» в кампании. */
+        val IN_DEVELOPMENT = Color(1f, 0.88f, 0.3f, 1f)
     }
 }
