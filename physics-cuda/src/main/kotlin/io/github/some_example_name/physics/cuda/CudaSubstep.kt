@@ -248,6 +248,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // больших массивов тот же объект, что в прошлой заливке, и на карту — только выгруженные заново отрезки (частиц,
         // связей, треугольников, мест изгибов, створок и рёбер контура); малое — целиком.
         worldPool.begin()
+        worldPool.grownFrom = grownFrom
         val p = ArrayList<Long>()
         val pP = patch?.particles; val pL = patch?.links; val pT = patch?.triangles; val pI = patch?.triangleIds
         val pB = patch?.bends; val pF = patch?.flaps; val pE = patch?.edges
@@ -274,6 +275,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // План стадии на местах: начало и конец шагов набора, начала номеров шагов, номера.
         fun plan(pool: PlanPool) { p.add(pool.dGroup); p.add(pool.dGroupEnd); p.add(pool.dStarts); p.add(pool.dItems) }
         // Удержание учёта импульса — байтами: целиком или по отрезкам частиц (тот же массив карты).
+        // Новое тело (по кускам): массив растёт копией, хвост — отрезок частиц нового тела (его кладёт выгрузка в [patch]).
+        if (sP != null && blockedBytes.size < e.n) {
+            val old = blockedBytes
+            blockedBytes = old.copyOf(e.n)
+            (worldPool.grownFrom ?: java.util.IdentityHashMap<Any, Any>().also { worldPool.grownFrom = it })[blockedBytes] = old
+        }
         if (blockedBytes.size != e.n || sP == null) {
             if (blockedBytes.size != e.n) blockedBytes = ByteArray(e.n)
             for (k in 0 until e.n) blockedBytes[k] = if (blocked != null && k < blocked.size && blocked[k]) 1 else 0
@@ -367,6 +374,15 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     /** Заливка по кускам: список пределов длины набора [b] — новый. */
     fun setLimits(b: Int, items: IntArray) = limits.set(b, IntArray(0), items)
+
+    /** Новое тело (заливка по кускам): списки пределов длины наборов швов — на новые номера (PlanPool.shiftBuckets). */
+    fun shiftLimits(oldSeam: Int, oldBuckets: Int, delta: Int, newBuckets: Int) = limits.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
+
+    /**
+     * Заливка по кускам с новым телом (29.11): массивы выгрузок этой заливки, выросшие из прежних (новый → прежний; ставит
+     * CudaTick.patch на время заливки) — пулы заливки берут из них отрезки и хвост (UploadPool.grownFrom).
+     */
+    var grownFrom: java.util.IdentityHashMap<Any, Any>? = null
 
     /** Пул стадии заново из выгрузки целиком: план набора b — его отрезок в StageSteps. */
     private fun rebuildPlan(pool: PlanPool, s: StageSteps) {
@@ -480,6 +496,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null, chain: CudaBroadphase? = null, patch: RefreshRanges? = null,
                       resync: Boolean = false) {
         contactPool.begin()
+        contactPool.grownFrom = grownFrom
         ce = x; cb = build
         require(chain == null || build != null) { "цепочке тика нужна подготовка касаний" }
         val m = if (build != null) 0 else x.count
@@ -955,6 +972,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      */
     fun sleepUpload(s: SleepWakeExport, patch: RefreshRanges? = null) {
         sleepPool.begin()
+        sleepPool.grownFrom = grownFrom
         sleepWake = s
         dSleepBits = if (s.on) sleepPool.constBytesRuns(s.bits, patch?.particles) else 0L
         sleepPool.flush()
@@ -1040,6 +1058,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Пластичность тика (applyPlasticity): мёртвые рёбра и выдержки — на карту; дальше выдержки живут там. */
     fun plasticUpload(p: PlasticExport, patch: RefreshRanges? = null, resync: Boolean = false) {
         plasticPool.begin()
+        plasticPool.grownFrom = grownFrom
         plastic = p
         // Мёртвые рёбра ядра только читают — сверкой (кусок 26); выдержки пишут — целиком (после тика Kotlin, [resync], —
         // тоже: их посчитал он).

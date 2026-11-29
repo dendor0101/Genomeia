@@ -262,86 +262,152 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     private var written = arrayOfNulls<Any>(64)
     private var fresh = false
 
-    /** Слот только что взят под [a]: тот ли это массив, что в нём лежит, и цел ли слот. */
-    private fun sameArray(a: Any): Boolean { val k = next - 1; return !fresh && written[k] === a }
     private fun remember(a: Any) { written[next - 1] = a }
 
-    /** Массив, который пишут ядра или хост: [runs] — выгруженные заново отрезки (null — весь массив заново). */
+    /**
+     * НОВОЕ ТЕЛО (29.11): массивы этой заливки, выросшие из массивов прошлой (новый → прежний; SubstepExport.grownFrom и
+     * соседи у касаний, пластичности и сна). Прежняя часть такого массива на карте та же: заливаются отрезки и хвост, а мало
+     * места — слот растёт копией на самой карте ([slotKeep]).
+     */
+    var grownFrom: java.util.IdentityHashMap<Any, Any>? = null
+
+    /**
+     * Сколько элементов [a] на карте уже верно в следующем (ещё не взятом) слоте: слот держит этот же массив — все, массив, из
+     * которого [a] вырос, — его длину; иначе −1.
+     */
+    private fun keptLength(a: Any): Int {
+        val k = next
+        if (k >= ptr.size || ptr[k] == 0L) return -1
+        val w = written[k] ?: return -1
+        if (w === a) return lengthOf(a)
+        return if (grownFrom?.get(a) === w) lengthOf(w) else -1
+    }
+
+    private fun lengthOf(a: Any): Int = when (a) {
+        is FloatArray -> a.size; is IntArray -> a.size; is ByteArray -> a.size; is DoubleArray -> a.size; else -> -1
+    }
+
+    /**
+     * Следующий слот не меньше [bytes] байт; первые [keep] байт (верные на карте) остаются и тогда, когда места мало и слот
+     * выделяется заново, — копией на самой карте (как [keep] у широкой фазы).
+     */
+    private fun slotKeep(bytes: Long, keep: Long): Long {
+        val k = next
+        if (keep <= 0L || k >= ptr.size || ptr[k] == 0L || bytes <= room[k]) return slot(bytes)
+        next++
+        val r = maxOf(bytes + bytes / 8, 64L)
+        val p = cu.alloc(r)
+        cu.copy(p, ptr[k], minOf(keep, room[k]))
+        cu.streamSync(0L) // копия идёт в потоке по умолчанию: прежний слот освобождается после неё
+        cu.free(ptr[k])
+        ptr[k] = p; room[k] = r
+        shadowLen[k] = -1
+        fresh = false
+        return p
+    }
+
+    /**
+     * Массив, который пишут ядра или хост: [runs] — выгруженные заново отрезки (null — весь массив заново). Тот же массив, что в
+     * прошлой заливке, или выросший из него — на карту только отрезки и хвост за прежней длиной.
+     */
     fun floatsRuns(a: FloatArray, runs: IndexRuns?): Long {
-        val p = slot(4L * a.size)
-        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.floats(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
-        else { stage.floats(p, a); copied += 4L * a.size }
+        val kept = if (runs != null) keptLength(a) else -1
+        val p = slotKeep(4L * a.size, if (kept > 0) 4L * kept else 0L)
+        if (kept >= 0 && !fresh) {
+            runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.floats(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
+            if (a.size > kept) { stage.floats(p + 4L * kept, a, kept, a.size - kept); copied += 4L * (a.size - kept) }
+        } else { stage.floats(p, a); copied += 4L * a.size }
         remember(a); return lost(p)
     }
     fun intsRuns(a: IntArray, runs: IndexRuns?): Long {
-        val p = slot(4L * a.size)
-        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
-        else { stage.ints(p, a); copied += 4L * a.size }
+        val kept = if (runs != null) keptLength(a) else -1
+        val p = slotKeep(4L * a.size, if (kept > 0) 4L * kept else 0L)
+        if (kept >= 0 && !fresh) {
+            runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
+            if (a.size > kept) { stage.ints(p + 4L * kept, a, kept, a.size - kept); copied += 4L * (a.size - kept) }
+        } else { stage.ints(p, a); copied += 4L * a.size }
         remember(a); return lost(p)
     }
     fun bytesRuns(a: ByteArray, runs: IndexRuns?): Long {
-        val p = slot(a.size.toLong())
-        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong() } }
-        else { stage.bytes(p, a); copied += a.size.toLong() }
+        val kept = if (runs != null) keptLength(a) else -1
+        val p = slotKeep(a.size.toLong(), if (kept > 0) kept.toLong() else 0L)
+        if (kept >= 0 && !fresh) {
+            runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong() } }
+            if (a.size > kept) { stage.bytes(p + kept, a, kept, a.size - kept); copied += (a.size - kept).toLong() }
+        } else { stage.bytes(p, a); copied += a.size.toLong() }
         remember(a); return lost(p)
     }
     fun doublesRuns(a: DoubleArray, runs: IndexRuns?): Long {
-        val p = slot(8L * a.size)
-        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.doubles(p + 8L * from, a, from, to - from); copied += 8L * (to - from) } }
-        else { stage.doubles(p, a); copied += 8L * a.size }
+        val kept = if (runs != null) keptLength(a) else -1
+        val p = slotKeep(8L * a.size, if (kept > 0) 8L * kept else 0L)
+        if (kept >= 0 && !fresh) {
+            runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.doubles(p + 8L * from, a, from, to - from); copied += 8L * (to - from) } }
+            if (a.size > kept) { stage.doubles(p + 8L * kept, a, kept, a.size - kept); copied += 8L * (a.size - kept) }
+        } else { stage.doubles(p, a); copied += 8L * a.size }
         remember(a); return lost(p)
     }
 
     /**
-     * Массив, который ядра только читают: тот же объект — на карту и в копию хоста только [runs] (остальное на карте и в копии
-     * то же), иначе — сверкой, как [constInts]. Копия хоста остаётся верной: сверке следующей заливки целиком она нужна.
+     * Массив, который ядра только читают: тот же объект (или выросший из него) — на карту и в копию хоста только [runs] и хвост
+     * (остальное на карте и в копии то же), иначе — сверкой, как [constInts]. Копия хоста остаётся верной: сверке следующей
+     * заливки целиком она нужна; не хватило её места (массив вырос) — её нет, следующая заливка целиком идёт без сверки.
      */
     fun constIntsRuns(a: IntArray, runs: IndexRuns?): Long {
-        if (runs == null || !peekSame(a)) return constInts(a).also { remember(a) }
+        val kept = if (runs != null) peekKept(a, 4L * a.size) else -1
+        if (kept < 0) return constInts(a).also { remember(a) }
         val p = slot(4L * a.size)
         val k = next - 1
         val s = shadow[k] as? IntArray
-        val ok = s != null && shadowKind[k] == SH_INTS && shadowLen[k] == a.size && s.size >= a.size
-        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+        val ok = s != null && shadowKind[k] == SH_INTS && shadowLen[k] == kept && s.size >= a.size
+        fun put(from: Int, to: Int) {
             stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from)
             if (ok) System.arraycopy(a, from, s!!, from, to - from)
         }
-        if (!ok) shadowLen[k] = -1
+        runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) put(from, to) }
+        if (a.size > kept) put(kept, a.size)
+        shadowLen[k] = if (ok) a.size else -1
         remember(a); return p
     }
     fun constBytesRuns(a: ByteArray, runs: IndexRuns?): Long {
-        if (runs == null || !peekSame(a)) return constBytes(a).also { remember(a) }
+        val kept = if (runs != null) peekKept(a, a.size.toLong()) else -1
+        if (kept < 0) return constBytes(a).also { remember(a) }
         val p = slot(a.size.toLong())
         val k = next - 1
         val s = shadow[k] as? ByteArray
-        val ok = s != null && shadowKind[k] == SH_BYTES && shadowLen[k] == a.size && s.size >= a.size
-        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+        val ok = s != null && shadowKind[k] == SH_BYTES && shadowLen[k] == kept && s.size >= a.size
+        fun put(from: Int, to: Int) {
             stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong()
             if (ok) System.arraycopy(a, from, s!!, from, to - from)
         }
-        if (!ok) shadowLen[k] = -1
+        runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) put(from, to) }
+        if (a.size > kept) put(kept, a.size)
+        shadowLen[k] = if (ok) a.size else -1
         remember(a); return p
     }
     fun constFloatsRuns(a: FloatArray, runs: IndexRuns?): Long {
-        if (runs == null || !peekSame(a)) return constFloats(a).also { remember(a) }
+        val kept = if (runs != null) peekKept(a, 4L * a.size) else -1
+        if (kept < 0) return constFloats(a).also { remember(a) }
         val p = slot(4L * a.size)
         val k = next - 1
         val s = shadow[k] as? java.nio.ByteBuffer
-        val ok = s != null && shadowKind[k] == SH_RAW && shadowLen[k] == 4 * a.size && s.capacity() >= 4 * a.size
-        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+        val ok = s != null && shadowKind[k] == SH_RAW && shadowLen[k] == 4 * kept && s.capacity() >= 4 * a.size
+        fun put(from: Int, to: Int) {
             stage.floats(p + 4L * from, a, from, to - from); copied += 4L * (to - from)
             if (ok) MemoryUtil.memFloatBuffer(MemoryUtil.memAddress(s!!) + 4L * from, to - from).put(a, from, to - from)
         }
-        if (!ok) shadowLen[k] = -1
+        runs!!.forEach { from, end -> val to = minOf(end, a.size); if (to > from) put(from, to) }
+        if (a.size > kept) put(kept, a.size)
+        shadowLen[k] = if (ok) 4 * a.size else -1
         remember(a); return p
     }
 
-    /** Следующий слот (ещё не взятый) держит этот же массив, и места ему хватит без нового выделения. */
-    private fun peekSame(a: Any): Boolean {
-        val k = next
-        if (k >= ptr.size || ptr[k] == 0L || written[k] !== a) return false
-        val bytes = when (a) { is IntArray -> 4L * a.size; is FloatArray -> 4L * a.size; is ByteArray -> a.size.toLong(); else -> Long.MAX_VALUE }
-        return bytes <= room[k]
+    /**
+     * Следующий слот (ещё не взятый) держит этот же массив или тот, из которого [a] вырос, и места ([bytes]) ему хватит без
+     * нового выделения: сколько элементов [a] на карте верно; иначе −1.
+     */
+    private fun peekKept(a: Any, bytes: Long): Int {
+        val kept = keptLength(a)
+        return if (kept >= 0 && bytes <= room[next]) kept else -1
     }
 
     /** Слот только что взят и заливается не сверкой (или его пишут ядра) — копии хоста больше нет. */

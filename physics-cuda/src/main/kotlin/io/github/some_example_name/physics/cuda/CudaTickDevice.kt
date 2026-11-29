@@ -362,6 +362,9 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     /** Из них — после тика Kotlin (массивы состояния целиком, CudaTick.patch с resync). */
     val resyncs: Long get() = chain?.resyncs ?: resyncsSeen
     private var resyncsSeen = 0L
+    /** Из них — с новым телом (наборы швов у Kotlin сдвинулись, массивы выросли). */
+    val grownBodies: Long get() = chain?.grownBodies ?: grownSeen
+    private var grownSeen = 0L
 
     /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
     var midTicks = 0L; private set
@@ -517,7 +520,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         releaseBroadphase()
         chain?.let {
             exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
-            patchesSeen = it.patches; resyncsSeen = it.resyncs
+            patchesSeen = it.patches; resyncsSeen = it.resyncs; grownSeen = it.grownBodies
             graphsSeen = graphCounts()
             stepsSeen = longArrayOf(it.exportCache.reused, it.exportCache.built)
         }
@@ -534,7 +537,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         return "на карте $deviceTicks, с событием посреди тика $midTicks" +
         (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
         ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
-        "заливок $uploads, из них по кускам $patches (после тика Kotlin $resyncs) (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
+        "заливок $uploads, из них по кускам $patches (после тика Kotlin $resyncs, с новым телом $grownBodies) (" +
+            UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
             .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
         "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}; широкая фаза осталась на " +
         "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +

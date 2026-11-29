@@ -92,17 +92,44 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
         whole = true
     }
 
+    /**
+     * НОВОЕ ТЕЛО (29.11): у Kotlin наборы швов [oldSeam, oldBuckets) уехали на [delta] номеров дальше, всего наборов стало
+     * [newBuckets] (ConstraintBlocks.shiftsSince). Планы швов переезжают вместе с ними (меняется только номер — места те же),
+     * освободившиеся и новые наборы — без места: их планы пишет [set] (их версий на карте нет).
+     */
+    fun shiftBuckets(oldSeam: Int, oldBuckets: Int, delta: Int, newBuckets: Int) {
+        check(oldBuckets == buckets) { "сдвиг наборов с $oldBuckets, а на карте их $buckets" }
+        group = group.copyOf(newBuckets); groupEnd = groupEnd.copyOf(newBuckets)
+        gAt = gAt.copyOf(newBuckets); gCap = gCap.copyOf(newBuckets); iAt = iAt.copyOf(newBuckets); iCap = iCap.copyOf(newBuckets)
+        for (b in oldBuckets until newBuckets) unplaced(b)
+        if (delta > 0) for (b in oldBuckets - 1 downTo oldSeam) {
+            val d = b + delta
+            group[d] = group[b]; groupEnd[d] = groupEnd[b]; gAt[d] = gAt[b]; gCap[d] = gCap[b]; iAt[d] = iAt[b]; iCap[d] = iCap[b]
+            unplaced(b)
+        }
+        buckets = newBuckets
+        if (!whole) dirtyBuckets.add(oldSeam, newBuckets)
+    }
+
+    /** Набор без места (после сдвига): его план ещё не записан — пустой, а [set] заводит ему место, не вычитая прежнего. */
+    private fun unplaced(b: Int) {
+        group[b] = 0; groupEnd[b] = 0; gAt[b] = 0; gCap[b] = UNPLACED; iAt[b] = 0; iCap[b] = UNPLACED
+    }
+
     /** План набора [b] заново (версия набора у Kotlin сменилась): на его место или, не поместился, — новое в конце. */
     fun set(b: Int, levels: IntArray, itemsOf: IntArray) {
         val needG = if (steps) levels.size + 1 else 0
-        if (needG > gCap[b] || itemsOf.size > iCap[b]) {
-            gLive -= if (steps) groupEnd[b] - group[b] + 1 else 0
-            iLive -= usedItems(b)
+        if (gCap[b] == UNPLACED || needG > gCap[b] || itemsOf.size > iCap[b]) {
+            if (gCap[b] != UNPLACED) {
+                gLive -= if (steps) groupEnd[b] - group[b] + 1 else 0
+                iLive -= usedItems(b)
+            }
             gCap[b] = if (steps) room(needG) else 0; iCap[b] = room(itemsOf.size)
             gAt[b] = gUsed; iAt[b] = iUsed
             gUsed += gCap[b]; iUsed += iCap[b]
-            if (gUsed > starts.size) { starts = starts.copyOf(maxOf(gUsed, starts.size + starts.size / 2)); whole = true }
-            if (iUsed > items.size) { items = items.copyOf(maxOf(iUsed, items.size + items.size / 2)); whole = true }
+            // Пул вырос: прежнее на карте то же (место на карте растёт копией на самой карте, ensure), новое — отрезками.
+            if (gUsed > starts.size) starts = starts.copyOf(maxOf(gUsed, starts.size + starts.size / 2))
+            if (iUsed > items.size) items = items.copyOf(maxOf(iUsed, items.size + items.size / 2))
         } else {
             gLive -= if (steps) groupEnd[b] - group[b] + 1 else 0
             iLive -= usedItems(b)
@@ -154,15 +181,21 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
         rebuild(count, { lvs[it]!! }, { its[it]!! })
     }
 
-    /** Записанное — на карту через [stage] (целиком после [rebuild] и роста, иначе только задетые места). */
+    /**
+     * Записанное — на карту через [stage]: целиком после [rebuild] (и в первый раз), иначе только задетые места. Наборов
+     * стало больше места на карте — их начала и концы заново целиком (O(наборов)); пул шагов и номеров вырос — место на карте
+     * растёт копией на самой карте, а на неё идут только задетые места (новое тело, 29.11).
+     */
     fun flush() {
-        if (whole || dGroup == 0L) {
-            ensure()
+        val first = dGroup == 0L
+        val bucketsMoved = ensure()
+        if (whole || first) {
             stage.ints(dGroup, group, 0, buckets); stage.ints(dGroupEnd, groupEnd, 0, buckets)
             if (steps) stage.ints(dStarts, starts, 0, starts.size)
             stage.ints(dItems, items, 0, items.size)
         } else {
-            dirtyBuckets.forEach { from, to -> stage.ints(dGroup + 4L * from, group, from, to - from); stage.ints(dGroupEnd + 4L * from, groupEnd, from, to - from) }
+            if (bucketsMoved) { stage.ints(dGroup, group, 0, buckets); stage.ints(dGroupEnd, groupEnd, 0, buckets) }
+            else dirtyBuckets.forEach { from, to -> stage.ints(dGroup + 4L * from, group, from, to - from); stage.ints(dGroupEnd + 4L * from, groupEnd, from, to - from) }
             if (steps) dirtyStarts.forEach { from, to -> stage.ints(dStarts + 4L * from, starts, from, to - from) }
             dirtyItems.forEach { from, to -> stage.ints(dItems + 4L * from, items, from, to - from) }
         }
@@ -170,15 +203,31 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
         whole = false
     }
 
-    /** Место на карте не меньше нынешнего на хосте: иначе — заново (всё зальётся целиком). */
-    private fun ensure() {
+    /**
+     * Место на карте не меньше нынешнего на хосте. Начала и концы наборов — заново (true: их заливает [flush] целиком); пул
+     * шагов и номеров — новым местом с копией прежнего на самой карте.
+     */
+    private fun ensure(): Boolean {
+        var bucketsMoved = false
         if (buckets > dBucketCap) {
             cu.free(dGroup); cu.free(dGroupEnd)
             dBucketCap = room(buckets); dGroup = cu.alloc(4L * dBucketCap); dGroupEnd = cu.alloc(4L * dBucketCap)
+            bucketsMoved = true
         }
-        if (steps && starts.size > dStartsCap) { cu.free(dStarts); dStartsCap = room(starts.size); dStarts = cu.alloc(4L * dStartsCap) }
-        if (items.size > dItemsCap) { cu.free(dItems); dItemsCap = room(items.size); dItems = cu.alloc(4L * dItemsCap) }
+        if (steps && starts.size > dStartsCap) { dStarts = grown(dStarts, dStartsCap, room(starts.size)); dStartsCap = room(starts.size) }
+        if (items.size > dItemsCap) { dItems = grown(dItems, dItemsCap, room(items.size)); dItemsCap = room(items.size) }
         if (!steps && dStarts == 0L) { dStartsCap = 1; dStarts = cu.alloc(4L) }
+        return bucketsMoved
+    }
+
+    /** Новое место на карте под [cap] чисел с копией прежних [oldCap] из [old] (на самой карте); прежнее освобождается. */
+    private fun grown(old: Long, oldCap: Int, cap: Int): Long {
+        val p = cu.alloc(4L * cap)
+        if (old != 0L) {
+            if (oldCap > 0) { cu.copy(p, old, 4L * oldCap); cu.streamSync(0L) }
+            cu.free(old)
+        }
+        return p
     }
 
     fun free() {
@@ -190,5 +239,7 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
     private companion object {
         /** Запас места: на четверть и ещё немного — набор, которому добавился шаг или номер, остаётся на месте. */
         fun room(n: Int): Int = n + n / 4 + 4
+        /** Ёмкость набора, у которого места ещё нет (после сдвига наборов, [shiftBuckets]). */
+        const val UNPLACED = -1
     }
 }

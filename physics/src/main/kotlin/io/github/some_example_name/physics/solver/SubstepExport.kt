@@ -72,6 +72,13 @@ class SubstepExport(
     /** Ориентация контура (кусок 5а): рёбра с внутренней вершиной по наборам. */
     val orient: OrientExport,
 ) {
+    /**
+     * Заливка по кускам с новым телом (29.11): массивы этой выгрузки, выросшие из массивов прежней, — новый → прежний (копия с
+     * хвостом, ExportGrowth). Прежняя часть такого массива на карте та же: устройство заливает отрезки и хвост, а не весь
+     * массив. null — роста не было.
+     */
+    var grownFrom: java.util.IdentityHashMap<Any, Any>? = null
+
     companion object {
         // Константы закона — значения, которые видит решатель (const val сворачиваются компилятором).
         const val GROUND_RESTITUTION_VALUE = GROUND_RESTITUTION
@@ -253,16 +260,16 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
     val ca = conA; val cb = conB
     val sc = cache?.scratch
     val links = stepsOver(layout, sc) { b -> linkOrder(layout, b) }
-        .build(ca, cb, null, cache?.links?.also { it.prepare(layout.links, lv, co, buckets) }, layout.links.bucketVersion)
+        .build(ca, cb, null, cache?.links?.also { it.prepare(layout.links, lv, co, buckets, layout::shiftsSince) }, layout.links.bucketVersion)
     val ta = triA; val tb = triB; val tc = triC
     val areas = stepsOver(layout, sc) { b -> areaOrder(layout, b) }
-        .build(ta, tb, tc, cache?.areas?.also { it.prepare(layout.areas, lv, co, buckets) }, layout.areas.bucketVersion)
+        .build(ta, tb, tc, cache?.areas?.also { it.prepare(layout.areas, lv, co, buckets, layout::shiftsSince) }, layout.areas.bucketVersion)
     val ba = bendA; val bb = bendB
     val bends = stepsOver(layout, sc) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }
-        .build(ba, bb, null, cache?.bends?.also { it.prepare(layout.bends, lv, co, buckets) }, layout.bends.bucketVersion)
+        .build(ba, bb, null, cache?.bends?.also { it.prepare(layout.bends, lv, co, buckets, layout::shiftsSince) }, layout.bends.bucketVersion)
     val fa = flapA; val fb = flapB; val fv = flapV
     val flaps = stepsOver(layout, sc) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
-        .build(fa, fb, fv, cache?.flaps?.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
+        .build(fa, fb, fv, cache?.flaps?.also { it.prepare(layout.flaps, lv, co, buckets, layout::shiftsSince) }, layout.flaps.bucketVersion)
     // Пределы длины по наборам — плотные списки (тот же порядок, что у очереди раннего прохода и у общего прохода).
     val limStart = IntArray(buckets + 1)
     for (b in 0 until buckets) { layout.limits.dense(b); limStart[b + 1] = limStart[b] + layout.limits.denseCount[b] }
@@ -270,13 +277,13 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
     for (b in 0 until buckets) layout.limits.dense(b).copyInto(limItems, limStart[b], 0, layout.limits.denseCount[b])
     // Вязкость идёт по тому же списку связей набора (в порядке списка, без цветов) — та же версия набора.
     val visc = stepsOver(layout, sc) { b -> viscOrder(layout, b) }.build(ca, cb, null,
-        cache?.viscosity?.also { it.prepare(layout.links, lv, false, buckets) }, layout.links.bucketVersion)
+        cache?.viscosity?.also { it.prepare(layout.links, lv, false, buckets, layout::shiftsSince) }, layout.links.bucketVersion)
     // Рёбра контура по наборам: среда — два конца ребра, ориентация — ещё и внутренняя вершина.
     val ea = boundA; val eb = boundB; val eo = boundOpp
     val edges = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
-        .build(ea, eb, null, cache?.edges?.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+        .build(ea, eb, null, cache?.edges?.also { it.prepare(layout.edges, lv, false, buckets, layout::shiftsSince) }, layout.edges.bucketVersion)
     val orient = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
-        .build(ea, eb, eo, cache?.orient?.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+        .build(ea, eb, eo, cache?.orient?.also { it.prepare(layout.edges, lv, false, buckets, layout::shiftsSince) }, layout.edges.bucketVersion)
     val e = assembleSubstep(h, layout, null, links, areas, bends, flaps, limStart, limItems, visc, edges, orient, cache?.dragPairs, null)
     // Значения по частицам, связям, треугольникам и местам — теми же функциями, что у заливки по кускам (DeviceRefresh.kt).
     prepareAwakeSpans()
@@ -291,8 +298,11 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
  * (частицы, связи, треугольники, номера треугольников, места изгибов, створок и рёбер контура задетых тел и наборов); малое
  * (кости, организмы, пары среды, куски сумм, наборы и их признаки) и числа — заново целиком. Планы шагов стадий и пределы
  * длины здесь — прежние: на карте их держат места по наборам (PlanPool), и набор с новой версией берёт план из [stagePlan].
- * Звать, только если число частиц, связей, треугольников и раскладка те же, что у [prev], а изгибов, створок и рёбер
- * контура не больше мест в его массивах.
+ * Звать, только если раскладка наборов та же, что у [prev] (или с дописанными телами — её сдвиги разбирает устройство), а
+ * частиц, связей, треугольников не меньше (patchableOnto).
+ *
+ * НОВОЕ ТЕЛО (29.11): частиц, связей, треугольников больше, чем у [prev], — массивы растут копией с хвостом (ExportGrowth,
+ * пары «новый → прежний» — в SubstepExport.grownFrom), а хвосты идут в [r] отрезками: устройство заливает их и задетые тела.
  *
  * [resync] — ПОСЛЕ ТИКА KOTLIN (отказ карты, отброшенный тик, событие посреди тика; 29.11): состояние, которое карта ведёт
  * сама (положения, скорости, длины покоя, множители, выдержки, среда, учёт импульса), посчитал Kotlin, а у карты оно
@@ -300,35 +310,44 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
  * устройство заливает целиком только массивы состояния; топология — по журналу, как всегда.
  */
 fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges, cache: SubstepExportCache? = null,
-                                 resync: Boolean = false): SubstepExport {
+                                 resync: Boolean = false, grow: ExportGrowth = ExportGrowth(java.util.IdentityHashMap())): SubstepExport {
     val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
+    if (n > prev.n) r.particles.add(prev.n, n)
+    if (conCount > prev.conA.size) r.links.add(prev.conA.size, conCount)
+    if (triCount > prev.triA.size) r.triangles.add(prev.triA.size, triCount)
+    val ids = maxOf(baked.triAlive.size, triFiberById.size); val oldIds = maxOf(prev.triAliveById.size, prev.triFiberById.size)
+    if (ids > oldIds) r.triangleIds.add(oldIds, ids)
+    val e = assembleSubstep(h, layout, prev, prev.links, prev.areas, prev.bends, prev.flaps, prev.limStart, prev.limItems,
+        prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles, grow)
     prepareAwakeSpans()
     if (resync) {
-        fillParticles(prev, 0, n); fillLinks(prev, 0, conCount); fillTriangles(prev, 0, triCount)
+        fillParticles(e, 0, n); fillLinks(e, 0, conCount); fillTriangles(e, 0, triCount)
         // Волокно треугольников по постоянному номеру пишет вход тика — тоже состояние карты.
-        fillTriangleIds(prev, 0, maxOf(prev.triAliveById.size, prev.triFiberById.size))
+        fillTriangleIds(e, 0, maxOf(e.triAliveById.size, e.triFiberById.size))
     } else {
-        r.particles.forEach { a, b -> fillParticles(prev, a, b) }
-        r.links.forEach { a, b -> fillLinks(prev, a, b) }
-        r.triangles.forEach { a, b -> fillTriangles(prev, a, b) }
-        r.triangleIds.forEach { a, b -> fillTriangleIds(prev, a, b) }
+        r.particles.forEach { a, b -> fillParticles(e, a, b) }
+        r.links.forEach { a, b -> fillLinks(e, a, b) }
+        r.triangles.forEach { a, b -> fillTriangles(e, a, b) }
+        r.triangleIds.forEach { a, b -> fillTriangleIds(e, a, b) }
     }
-    r.bends.forEach { a, b -> fillBendSlots(prev, a, b) }
-    r.flaps.forEach { a, b -> fillFlapSlots(prev, a, b) }
-    r.edges.forEach { a, b -> fillEdgeSlots(prev, a, b) }
-    return assembleSubstep(h, layout, prev, prev.links, prev.areas, prev.bends, prev.flaps, prev.limStart, prev.limItems,
-        prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles)
+    r.bends.forEach { a, b -> fillBendSlots(e, a, b) }
+    r.flaps.forEach { a, b -> fillFlapSlots(e, a, b) }
+    r.edges.forEach { a, b -> fillEdgeSlots(e, a, b) }
+    val map = grow.map
+    if (map != null && map.isNotEmpty()) e.grownFrom = map
+    return e
 }
 
 /**
- * Выгрузка из частей: планы и пределы — данные, большие массивы — у [prev] (заливка по кускам) или новые пустые (их заполняет
- * вызывающий: fillParticles и соседи), малое и числа — заново.
+ * Выгрузка из частей: планы и пределы — данные, большие массивы — у [prev] (заливка по кускам; не хватает места — растут,
+ * [grow]) или новые пустые (их заполняет вызывающий: fillParticles и соседи), малое и числа — заново.
  */
 private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: SubstepExport?,
                                       links: StageSteps, areas: StageSteps, bends: StageSteps, flaps: StageSteps,
                                       limStart: IntArray, limItems: IntArray,
                                       visc: StageSteps, edges: StageSteps, orient: StageSteps,
-                                      pairs: DragPairsCache?, dirty: IndexRuns?): SubstepExport {
+                                      pairs: DragPairsCache?, dirty: IndexRuns?, grow: ExportGrowth = ExportGrowth()): SubstepExport {
+    val g = grow
     val buckets = layout.buckets
     val hs = h * SLOW_CONSTRAINT_PERIOD
     // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
@@ -366,32 +385,38 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
     return SubstepExport(
         n = n, blockCount = layout.blockCount, seam = layout.seam, bucketCount = buckets,
         firstParticle = layout.firstParticle.copyOf(), active = ByteArray(buckets) { if (layout.active(it)) 1 else 0 },
-        px = prev?.px ?: FloatArray(n), py = prev?.py ?: FloatArray(n), prevX = prev?.prevX ?: FloatArray(n),
-        prevY = prev?.prevY ?: FloatArray(n), vx = prev?.vx ?: FloatArray(n), vy = prev?.vy ?: FloatArray(n),
-        invMass = prev?.invMass ?: FloatArray(n), radius = prev?.radius ?: FloatArray(n), inContact = prev?.inContact ?: ByteArray(n),
-        boneOf = prev?.boneOf ?: IntArray(n), contactRadius = prev?.contactRadius ?: FloatArray(n),
-        conA = prev?.conA ?: IntArray(m), conB = prev?.conB ?: IntArray(m), conRest = prev?.conRest ?: FloatArray(m),
-        conMuscle = prev?.conMuscle ?: IntArray(m), conDead = prev?.conDead ?: ByteArray(m), conBoundary = prev?.conBoundary ?: ByteArray(m),
-        conCellScale = prev?.conCellScale ?: FloatArray(m), conSoftness = prev?.conSoftness ?: FloatArray(m),
-        // Массивы по номеру записи со своей длиной (окно коротких массивов): целиком, как есть.
-        conFiberC2 = prev?.conFiberC2 ?: if (fibersOn) conFiberC2.copyOf() else FloatArray(0),
-        muscleScaleOf = muscleScaleOf.copyOf(), conGrowTarget = prev?.conGrowTarget ?: conGrowTarget.copyOf(),
-        conTendon = prev?.conTendon ?: ByteArray(m),
+        px = g.f(prev?.px, n), py = g.f(prev?.py, n), prevX = g.f(prev?.prevX, n),
+        prevY = g.f(prev?.prevY, n), vx = g.f(prev?.vx, n), vy = g.f(prev?.vy, n),
+        invMass = g.f(prev?.invMass, n), radius = g.f(prev?.radius, n), inContact = g.b(prev?.inContact, n),
+        boneOf = g.i(prev?.boneOf, n), contactRadius = g.f(prev?.contactRadius, n),
+        conA = g.i(prev?.conA, m), conB = g.i(prev?.conB, m), conRest = g.f(prev?.conRest, m),
+        conMuscle = g.i(prev?.conMuscle, m), conDead = g.b(prev?.conDead, m), conBoundary = g.b(prev?.conBoundary, m),
+        conCellScale = g.f(prev?.conCellScale, m), conSoftness = g.f(prev?.conSoftness, m),
+        // Массивы по номеру записи со своей длиной (окно коротких массивов): целиком, как есть (выросли — хвост из Kotlin).
+        conFiberC2 = if (prev == null) (if (fibersOn) conFiberC2.copyOf() else FloatArray(0))
+            else if (fibersOn) g.own(prev.conFiberC2, conFiberC2) else prev.conFiberC2,
+        muscleScaleOf = muscleScaleOf.copyOf(),
+        conGrowTarget = if (prev == null) conGrowTarget.copyOf() else g.own(prev.conGrowTarget, conGrowTarget),
+        conTendon = g.b(prev?.conTendon, m),
         links = links, areas = areas, bends = bends, flaps = flaps,
-        triA = prev?.triA ?: IntArray(t), triB = prev?.triB ?: IntArray(t), triC = prev?.triC ?: IntArray(t),
-        triRest2 = prev?.triRest2 ?: FloatArray(t), triMuscle = prev?.triMuscle ?: IntArray(t),
-        triCellScale = prev?.triCellScale ?: triCellScale.copyOf(maxOf(t, triCellScale.size)),
-        triSoftness = prev?.triSoftness ?: triSoftness.copyOf(maxOf(t, triSoftness.size)),
-        triAliveById = prev?.triAliveById ?: ByteArray(baked.triAlive.size), triId = prev?.triId ?: IntArray(t),
-        triFiberById = prev?.triFiberById ?: ByteArray(triFiberById.size),
+        triA = g.i(prev?.triA, t), triB = g.i(prev?.triB, t), triC = g.i(prev?.triC, t),
+        triRest2 = g.f(prev?.triRest2, t), triMuscle = g.i(prev?.triMuscle, t),
+        triCellScale = if (prev == null) triCellScale.copyOf(maxOf(t, triCellScale.size))
+            else g.own(prev.triCellScale, triCellScale, maxOf(t, triCellScale.size)),
+        triSoftness = if (prev == null) triSoftness.copyOf(maxOf(t, triSoftness.size))
+            else g.own(prev.triSoftness, triSoftness, maxOf(t, triSoftness.size)),
+        triAliveById = g.b(prev?.triAliveById, baked.triAlive.size), triId = g.i(prev?.triId, t),
+        triFiberById = g.b(prev?.triFiberById, triFiberById.size),
         // Изгибы, створки и рёбра контура — с запасом мест: их число меняет каждый разрыв и рождение (slotRoom).
-        bendA = prev?.bendA ?: IntArray(slotRoom(bendCount)), bendB = prev?.bendB ?: IntArray(slotRoom(bendCount)),
-        bendRest = prev?.bendRest ?: FloatArray(slotRoom(bendCount)),
-        flapA = prev?.flapA ?: IntArray(slotRoom(flapCount)), flapB = prev?.flapB ?: IntArray(slotRoom(flapCount)),
-        flapV = prev?.flapV ?: IntArray(slotRoom(flapCount)), flapRest = prev?.flapRest ?: FloatArray(slotRoom(flapCount)),
-        contactRamp = prev?.contactRamp ?: contactRamp.copyOf(), bodyX = prev?.bodyX ?: body.x.copyOf(), bodyY = prev?.bodyY ?: body.y.copyOf(),
+        bendA = g.slotsI(prev?.bendA, bendCount), bendB = g.slotsI(prev?.bendB, bendCount),
+        bendRest = g.slotsF(prev?.bendRest, bendCount),
+        flapA = g.slotsI(prev?.flapA, flapCount), flapB = g.slotsI(prev?.flapB, flapCount),
+        flapV = g.slotsI(prev?.flapV, flapCount), flapRest = g.slotsF(prev?.flapRest, flapCount),
+        contactRamp = if (prev == null) contactRamp.copyOf() else g.own(prev.contactRamp, contactRamp),
+        bodyX = if (prev == null) body.x.copyOf() else g.own(prev.bodyX, body.x),
+        bodyY = if (prev == null) body.y.copyOf() else g.own(prev.bodyY, body.y),
         boneStart = boneStart, boneList = boneList.copyOf(boneN), memberStart = memberStart, members = members,
-        boneQx = qx, boneQy = qy, matchWeight = prev?.matchWeight ?: FloatArray(n),
+        boneQx = qx, boneQy = qy, matchWeight = g.f(prev?.matchWeight, n),
         limStart = limStart, limItems = limItems,
         linkKind = kind, cellScalesOn = cellScalesOn, softnessOn = softnessOn, fibersOn = fibersOn, areasOn = areasOn,
         bendOn = bendCompliance >= 0.0f, rampOn = rampN > 0, bonesRigid = bonesRigid, tearingOn = tearingOn,
@@ -404,18 +429,19 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
         tear = linkTearStrain, tendonTear = linkTearStrain * tendonTear, membraneTear = membraneTearStrain,
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
-        vel = exportVelocity(h, prev?.vel, visc),
-        drag = exportDrag(h, prev?.drag, edges, pairs, dirty),
+        vel = exportVelocity(h, prev?.vel, visc, g),
+        drag = exportDrag(h, prev?.drag, edges, pairs, dirty, g),
         momentum = exportChunks().let { (from, to) ->
             MomentumExport(
-                outside = prev?.momentum?.outside ?: ByteArray(n), parent = prev?.momentum?.parent ?: tickMomentum.groupRoots(),
+                // Корни групп ставит начало тика у бодрствующих (у новых частиц — тоже), спящих не читает ни одно ядро.
+                outside = g.b(prev?.momentum?.outside, n), parent = prev?.momentum?.parent?.let { g.i(it, n) } ?: tickMomentum.groupRoots(),
                 orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
                 chunkFrom = from, chunkTo = to,
             )
         },
         tick = exportTickInput(),
-        orient = OrientExport(orient, prev?.orient?.boundOpp ?: IntArray(slotRoom(boundCount)),
-            prev?.orient?.orientation ?: ByteArray(slotRoom(boundCount)), bonesOn = bonesRigid, on = contacts != null && contactsOn),
+        orient = OrientExport(orient, g.slotsI(prev?.orient?.boundOpp, boundCount),
+            g.slotsB(prev?.orient?.orientation, boundCount), bonesOn = bonesRigid, on = contacts != null && contactsOn),
     )
 }
 
@@ -509,7 +535,7 @@ class DragPairsCache {
 }
 
 private fun BodyState.exportDrag(h: Float, prev: DragExport?, edges: StageSteps, cache: DragPairsCache? = null,
-                                 dirty: IndexRuns? = null): DragExport {
+                                 dirty: IndexRuns? = null, g: ExportGrowth = ExportGrowth()): DragExport {
     // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
     val pc = passChunks()
     // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
@@ -574,22 +600,22 @@ private fun BodyState.exportDrag(h: Float, prev: DragExport?, edges: StageSteps,
     return DragExport(
         dragOn = !dbgDragOff, flowOn = FLOW_ENTRAIN > 0.0f && FLOW_MASS > 0.0f, calmOn = calm.isNotEmpty(),
         organismCount = organismCount,
-        // По частице — у прежней выгрузки (заливка по кускам) или новые: их заполняет fillParticles.
-        organismOf = prev?.organismOf ?: IntArray(n), tickJitterX = prev?.tickJitterX ?: FloatArray(n),
-        tickJitterY = prev?.tickJitterY ?: FloatArray(n),
-        sleepAnchorX = prev?.sleepAnchorX ?: FloatArray(n), sleepAnchorY = prev?.sleepAnchorY ?: FloatArray(n),
+        // По частице — у прежней выгрузки (заливка по кускам; новое тело — выросшие) или новые: их заполняет fillParticles.
+        organismOf = g.i(prev?.organismOf, n), tickJitterX = g.f(prev?.tickJitterX, n),
+        tickJitterY = g.f(prev?.tickJitterY, n),
+        sleepAnchorX = g.f(prev?.sleepAnchorX, n), sleepAnchorY = g.f(prev?.sleepAnchorY, n),
         organismMass = organismMass.copyOf(organismCount), flowVX = flowVX.copyOf(organismCount),
         flowVY = flowVY.copyOf(organismCount),
         calmZero = ByteArray(organismCount) { if (calm.isNotEmpty() && calm[it] == 0) 1 else 0 },
         pairOrg = pairOrg, pairFrom = pairFrom, pairTo = pairTo, orgPairStart = orgPairStart,
         // Рёбра контура по местам с запасом — их заполняет fillEdgeSlots.
-        edges = edges, boundA = prev?.boundA ?: IntArray(slotRoom(boundCount)), boundB = prev?.boundB ?: IntArray(slotRoom(boundCount)),
+        edges = edges, boundA = g.slotsI(prev?.boundA, boundCount), boundB = g.slotsI(prev?.boundB, boundCount),
         invDt = 1.0f / DT, hTick = hTick, kf = kf, kd = kd, flowMass = FLOW_MASS,
         normalDrag = environment.normalDrag, normalDragQ = environment.normalDragQuadratic, tangentDrag = tangentDrag,
     )
 }
 
-private fun BodyState.exportVelocity(h: Float, prev: VelocityExport?, viscosity: StageSteps): VelocityExport {
+private fun BodyState.exportVelocity(h: Float, prev: VelocityExport?, viscosity: StageSteps, g: ExportGrowth = ExportGrowth()): VelocityExport {
     val gripOn = gripCountNow() > 0
     val hTick = h * SUBSTEPS // как в solveSubsteps: velocityPassAfter(..., h * SUBSTEPS), applyViscosity(h * SUBSTEPS)
     var keep = 1.0f - environment.mediumDrag * hTick
@@ -598,12 +624,12 @@ private fun BodyState.exportVelocity(h: Float, prev: VelocityExport?, viscosity:
     if (viscK > 0.5f) viscK = 0.5f
     val maxV = MAX_SPEED_CELLS_PER_TICK * linkScale / DT
     return VelocityExport(
-        // По частице — у прежней выгрузки (заливка по кускам) или новые: их заполняет fillParticles.
-        awake = prev?.awake ?: ByteArray(n), dragScale = prev?.dragScale ?: FloatArray(n),
-        cellGrip = prev?.cellGrip ?: FloatArray(n), cellHomeCompliance = prev?.cellHomeCompliance ?: FloatArray(n),
-        cellHomeX = prev?.cellHomeX ?: FloatArray(n), cellHomeY = prev?.cellHomeY ?: FloatArray(n),
-        beforeX = prev?.beforeX ?: FloatArray(n), beforeY = prev?.beforeY ?: FloatArray(n),
-        targetX = prev?.targetX ?: DoubleArray(n), targetY = prev?.targetY ?: DoubleArray(n), targetL = prev?.targetL ?: DoubleArray(n),
+        // По частице — у прежней выгрузки (заливка по кускам; новое тело — выросшие) или новые: их заполняет fillParticles.
+        awake = g.b(prev?.awake, n), dragScale = g.f(prev?.dragScale, n),
+        cellGrip = g.f(prev?.cellGrip, n), cellHomeCompliance = g.f(prev?.cellHomeCompliance, n),
+        cellHomeX = g.f(prev?.cellHomeX, n), cellHomeY = g.f(prev?.cellHomeY, n),
+        beforeX = g.f(prev?.beforeX, n), beforeY = g.f(prev?.beforeY, n),
+        targetX = g.d(prev?.targetX, n), targetY = g.d(prev?.targetY, n), targetL = g.d(prev?.targetL, n),
         viscosity = viscosity,
         gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
         invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
@@ -653,9 +679,10 @@ private inline fun listOrder(index: BlockIndex, b: Int, colorOn: Boolean, colore
  * (состав и порядок; при порядке по цветам — раскраска, а её Kotlin считает по одному набору: маска цветов на входе и на
  * выходе нулевая) и от концов ограничений, которые при жизни ограничения не меняются (перенос записи — тоже смена
  * набора). Kotlin двигает версию набора (bucketVersion) на любой смене его состава или порядка, поэтому набор с прежней
- * версией берёт шаги отсюда, без подсчёта уровней. Смена раскладки — новый объект списка, layoutVersion (дописано тело:
- * новые наборы, номера швов сдвинуты) или порядка по цветам — кэш заново целиком: версия по номеру набора после сдвига
- * швов может случайно совпасть с версией прежнего набора с этим номером.
+ * версией берёт шаги отсюда, без подсчёта уровней. Смена раскладки — новый объект списка или порядка по цветам — кэш
+ * заново целиком. Дописанное тело (layoutVersion, 29.11): новые наборы и номера швов сдвинуты — кэш переносит планы швов
+ * на новые номера по журналу сдвигов раскладки (ConstraintBlocks.shiftsSince) с версией + 1, как сдвигает их Kotlin; без
+ * журнала версия по номеру набора после сдвига могла бы случайно совпасть с версией прежнего набора с этим номером.
  */
 class StepsCache {
     private var list: Any? = null
@@ -668,12 +695,51 @@ class StepsCache {
     var reused = 0L; internal set
     var built = 0L; internal set
 
-    /** Кэш под список [list] раскладки версии [layoutVersion] из [buckets] наборов; другой — заново пустой. */
-    internal fun prepare(list: Any, layoutVersion: Int, colors: Boolean, buckets: Int) {
+    /**
+     * Кэш под список [list] раскладки версии [layoutVersion] из [buckets] наборов; другой — заново пустой. Та же раскладка с
+     * дописанными телами — планы переезжают по сдвигам [shifts] (от прежней версии; ConstraintBlocks.shiftsSince).
+     */
+    internal fun prepare(list: Any, layoutVersion: Int, colors: Boolean, buckets: Int, shifts: ((Int) -> IntArray?)? = null) {
         if (this.list === list && this.layoutVersion == layoutVersion && this.colors == colors && levels.size == buckets) return
+        if (this.list === list && this.colors == colors && layoutVersion > this.layoutVersion) {
+            val log = shifts?.invoke(this.layoutVersion)
+            if (log != null && applyShifts(log) && levels.size == buckets) { this.layoutVersion = layoutVersion; return }
+        }
         this.list = list; this.layoutVersion = layoutVersion; this.colors = colors
         version = IntArray(buckets); levels = arrayOfNulls(buckets); items = arrayOfNulls(buckets)
     }
+
+    /** Сдвиги наборов (по четыре числа: oldSeam, oldBuckets, delta, newBuckets) — те же переносы, что у ConstraintBlocks. */
+    private fun applyShifts(log: IntArray): Boolean {
+        for (k in 0 until log.size / 4) {
+            val oldSeam = log[4 * k]; val oldBuckets = log[4 * k + 1]; val delta = log[4 * k + 2]; val newBuckets = log[4 * k + 3]
+            if (levels.size != oldBuckets) return false
+            version = shiftVersions(version, oldSeam, oldBuckets, delta, newBuckets)
+            levels = shiftPlans(levels, oldSeam, oldBuckets, delta, newBuckets)
+            items = shiftPlans(items, oldSeam, oldBuckets, delta, newBuckets)
+        }
+        return true
+    }
+}
+
+/**
+ * Версии наборов после сдвига швов [oldSeam, oldBuckets) на [delta] (ConstraintBlocks.appendParticles): у переехавшего — его
+ * версия + 1, как у Kotlin (shiftBuckets: версия растёт на 1 только у переехавших при delta > 0), у освободившихся и новых —
+ * −1 (такой версии у Kotlin нет: план заново). Для кэшей планов по номеру набора — у выгрузки и на карте.
+ */
+fun shiftVersions(v: IntArray, oldSeam: Int, oldBuckets: Int, delta: Int, newBuckets: Int): IntArray {
+    val r = v.copyOf(newBuckets)
+    for (b in oldBuckets until newBuckets) r[b] = -1
+    if (delta > 0) for (b in oldBuckets - 1 downTo oldSeam) { r[b + delta] = v[b] + 1; r[b] = -1 }
+    return r
+}
+
+/** Планы по номеру набора после того же сдвига: переехавшие — на новые номера, освободившиеся и новые — пусто. */
+fun <T> shiftPlans(a: Array<T?>, oldSeam: Int, oldBuckets: Int, delta: Int, newBuckets: Int): Array<T?> {
+    val r = a.copyOf(newBuckets)
+    for (b in oldBuckets until newBuckets) r[b] = null
+    if (delta > 0) for (b in oldBuckets - 1 downTo oldSeam) { r[b + delta] = a[b]; r[b] = null }
+    return r
 }
 
 /** Кэши планов шагов выгрузки по стадиям (кусок 28): держит устройство тика между выгрузками. */
@@ -728,6 +794,12 @@ fun BodyState.stageVersions(stage: Int): IntArray {
  */
 fun BodyState.planLayout(): Any? = constraintBlocks
 fun BodyState.planLayoutVersion(): Int = constraintBlocks?.layoutVersion ?: -1
+
+/**
+ * Сдвиги наборов раскладки от версии [from] (дописанные тела, ConstraintBlocks.shiftsSince): по четыре числа на тело —
+ * oldSeam, oldBuckets, delta, newBuckets; null — неизвестно (раскладка другая): планы на карте заново целиком.
+ */
+fun BodyState.planShifts(from: Int): IntArray? = constraintBlocks?.shiftsSince(from)
 fun BodyState.planBuckets(): Int = constraintBlocks?.buckets ?: 0
 
 /**
@@ -741,19 +813,19 @@ fun BodyState.stagePlan(stage: Int, b: Int, cache: SubstepExportCache): Pair<Int
     val sc = cache.scratch
     return when (stage) {
         PLAN_LINKS -> stepsOver(layout, sc) { linkOrder(layout, it) }
-            .planCached(b, conA, conB, null, cache.links.also { it.prepare(layout.links, lv, co, buckets) }, layout.links.bucketVersion)
+            .planCached(b, conA, conB, null, cache.links.also { it.prepare(layout.links, lv, co, buckets, layout::shiftsSince) }, layout.links.bucketVersion)
         PLAN_AREAS -> stepsOver(layout, sc) { areaOrder(layout, it) }
-            .planCached(b, triA, triB, triC, cache.areas.also { it.prepare(layout.areas, lv, co, buckets) }, layout.areas.bucketVersion)
+            .planCached(b, triA, triB, triC, cache.areas.also { it.prepare(layout.areas, lv, co, buckets, layout::shiftsSince) }, layout.areas.bucketVersion)
         PLAN_BENDS -> stepsOver(layout, sc) { listOrder(layout.bends, it, colorOrderOn) { coloredBends(layout, it) } }
-            .planCached(b, bendA, bendB, null, cache.bends.also { it.prepare(layout.bends, lv, co, buckets) }, layout.bends.bucketVersion)
+            .planCached(b, bendA, bendB, null, cache.bends.also { it.prepare(layout.bends, lv, co, buckets, layout::shiftsSince) }, layout.bends.bucketVersion)
         PLAN_FLAPS -> stepsOver(layout, sc) { listOrder(layout.flaps, it, colorOrderOn) { coloredFlaps(layout, it) } }
-            .planCached(b, flapA, flapB, flapV, cache.flaps.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
+            .planCached(b, flapA, flapB, flapV, cache.flaps.also { it.prepare(layout.flaps, lv, co, buckets, layout::shiftsSince) }, layout.flaps.bucketVersion)
         PLAN_VISC -> stepsOver(layout, sc) { viscOrder(layout, it) }
-            .planCached(b, conA, conB, null, cache.viscosity.also { it.prepare(layout.links, lv, false, buckets) }, layout.links.bucketVersion)
+            .planCached(b, conA, conB, null, cache.viscosity.also { it.prepare(layout.links, lv, false, buckets, layout::shiftsSince) }, layout.links.bucketVersion)
         PLAN_EDGES -> stepsOver(layout, sc) { layout.edges.dense(it).copyOf(layout.edges.denseCount[it]) }
-            .planCached(b, boundA, boundB, null, cache.edges.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+            .planCached(b, boundA, boundB, null, cache.edges.also { it.prepare(layout.edges, lv, false, buckets, layout::shiftsSince) }, layout.edges.bucketVersion)
         else -> stepsOver(layout, sc) { layout.edges.dense(it).copyOf(layout.edges.denseCount[it]) }
-            .planCached(b, boundA, boundB, boundOpp, cache.orient.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+            .planCached(b, boundA, boundB, boundOpp, cache.orient.also { it.prepare(layout.edges, lv, false, buckets, layout::shiftsSince) }, layout.edges.bucketVersion)
     }
 }
 

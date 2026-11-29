@@ -1,6 +1,7 @@
 package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.BodyState
+import io.github.some_example_name.physics.ExportGrowth
 import io.github.some_example_name.physics.JointsExport
 import io.github.some_example_name.physics.PLAN_BENDS
 import io.github.some_example_name.physics.PLAN_EDGES
@@ -33,6 +34,8 @@ import io.github.some_example_name.physics.patchableOnto
 import io.github.some_example_name.physics.planBuckets
 import io.github.some_example_name.physics.planLayout
 import io.github.some_example_name.physics.planLayoutVersion
+import io.github.some_example_name.physics.planShifts
+import io.github.some_example_name.physics.shiftVersions
 import io.github.some_example_name.physics.slotCounts
 import io.github.some_example_name.physics.stagePlan
 import io.github.some_example_name.physics.stageVersions
@@ -102,23 +105,51 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         if (keepBp && restore) gpu.broadphase.restoreSnapshot()
         ticksSinceStart = 0
         var t = System.nanoTime()
+        // Новое тело (29.11): наборы швов у Kotlin сдвинулись — планы на карте и их версии переезжают так же.
+        val layoutNow = st.planLayoutVersion()
+        if (layoutNow != planLayoutVersion) { shiftPlans(st.planShifts(planLayoutVersion)!!); planLayoutVersion = layoutNow; grownBodies++ }
         updatePlans(st, r)
         // Изгибов, створок, рёбер контура стало меньше — места за новым числом обнуляются, как у выгрузки целиком.
         val counts = st.slotCounts()
         r.bends.add(counts[0], slotCounts[0]); r.flaps.add(counts[1], slotCounts[1]); r.edges.add(counts[2], slotCounts[2])
         slotCounts = counts
-        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache, resync)
+        // Массивы, выросшие под новое тело (ExportGrowth): на карту — их отрезки и хвост, прежнее там то же (UploadPool).
+        val grow = ExportGrowth(java.util.IdentityHashMap())
+        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache, resync, grow)
         val t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
         if (PATCH_CHECK) {
             val full = st.exportSubstep(h)
             (patchMismatch(ex, full) ?: if (resync) stateMismatch(ex, full) else null)
                 ?.let { error("заливка по кускам${if (resync) " после тика Kotlin" else ""} разошлась с выгрузкой целиком: $it") }
         }
-        gpu.upload(ex, st.momentumBlocked(), r, resync)
-        t = System.nanoTime(); uploadNs[0] += t - t2
-        finishUpload(st, keep = keepBp, restore = restore, t0 = t, r = r, resync = resync)
+        gpu.grownFrom = grow.map
+        try {
+            gpu.upload(ex, st.momentumBlocked(), r, resync)
+            t = System.nanoTime(); uploadNs[0] += t - t2
+            finishUpload(st, keep = keepBp, restore = restore, t0 = t, r = r, resync = resync, grow = grow)
+        } finally { gpu.grownFrom = null }
         patches++
         if (resync) resyncs++
+    }
+
+    /** Заливок по кускам с новым телом (сдвиг наборов швов у Kotlin, 29.11) — для отчёта. */
+    var grownBodies = 0L; private set
+
+    /**
+     * Сдвиги наборов (ConstraintBlocks.shiftsSince, по четыре числа на дописанное тело): версии наборов, чьи планы на карте,
+     * и сами планы на карте (стадии и пределы длины) переезжают с наборами швов; освободившиеся и новые наборы — без версии
+     * (их планы пишет updatePlans).
+     */
+    private fun shiftPlans(log: IntArray) {
+        for (k in 0 until log.size / 4) {
+            val oldSeam = log[4 * k]; val oldBuckets = log[4 * k + 1]; val delta = log[4 * k + 2]; val newBuckets = log[4 * k + 3]
+            for (s in 0 until PLAN_STAGES) {
+                synced[s] = shiftVersions(synced[s]!!, oldSeam, oldBuckets, delta, newBuckets)
+                gpu.plans[s].shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
+            }
+            syncedLimits = shiftVersions(syncedLimits, oldSeam, oldBuckets, delta, newBuckets)
+            gpu.shiftLimits(oldSeam, oldBuckets, delta, newBuckets)
+        }
     }
 
     /** Заливок по кускам с начала; из них после тика Kotlin ([patch] с resync). */
@@ -254,9 +285,13 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         return null
     }
 
-    /** Мир [st] можно залить по кускам поверх прошлой заливки: раскладка планов та же, размеры — в местах. */
+    /**
+     * Мир [st] можно залить по кускам поверх прошлой заливки: раскладка планов та же (или с дописанными телами — её сдвиги
+     * известны, ConstraintBlocks.shiftsSince), частиц, связей и треугольников не меньше (patchableOnto).
+     */
     fun patchable(st: BodyState): Boolean = synced[0] != null && st.planLayout() === planLayout &&
-        st.planLayoutVersion() == planLayoutVersion && st.colorOrderOn == planColors && st.patchableOnto(gpu.e)
+        (st.planLayoutVersion() == planLayoutVersion || st.planShifts(planLayoutVersion) != null) &&
+        st.colorOrderOn == planColors && st.patchableOnto(gpu.e)
 
     // Версии наборов, чьи планы сейчас на карте (по стадиям, PLAN_*; пределы длины — отдельно), и раскладка, к которой они
     // относятся: заливка целиком их запоминает, заливка по кускам переписывает наборы с другой версией.
@@ -304,7 +339,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     /** Касания, широкая фаза, пластичность и сон — общий конец заливки целиком и по кускам. [t0] — время конца копии мира. */
     private fun finishUpload(st: BodyState, keep: Boolean, restore: Boolean, t0: Long, r: RefreshRanges? = null,
-                             resync: Boolean = false) {
+                             resync: Boolean = false, grow: ExportGrowth = ExportGrowth()) {
         var t = t0; var t2: Long
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
@@ -320,9 +355,10 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             // Заливка по кускам: массивы касаний по частице и строки пар покоя и рёбер контура — те же, заново только задетые тела.
             val lc = lastContacts; val lp = lastPrepare
             val patch = r != null && lc != null && lp != null && st.contactsPatchable(lc, lp)
-            if (patch) st.contactRanges(r!!)
-            val cx = if (patch) st.exportContactsPatch(lc!!, r!!) else st.exportContacts(chain = true)
-            val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!, resync) else st.exportContactPrepare(chain = true)
+            // Новое тело: его записи пар покоя и рёбер контура дописаны за прежними — их хвост тоже отрезок.
+            if (patch) st.contactRanges(r!!, restBefore = lp!!.restOther.size, bndBefore = lp.bndOther.size)
+            val cx = if (patch) st.exportContactsPatch(lc!!, r!!, grow) else st.exportContacts(chain = true)
+            val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!, resync, grow) else st.exportContactPrepare(chain = true)
             lastContacts = cx; lastPrepare = prepare
             if (patch && PATCH_CHECK) contactsMismatch(cx, prepare, st.exportContacts(chain = true), st.exportContactPrepare(chain = true))
                 ?.let { error("касания по кускам разошлись с выгрузкой целиком: $it") }
@@ -336,8 +372,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         val lpl = lastPlastic; val lsw = lastSleepWake
         val plasticPatch = r != null && lpl != null && st.plasticPatchable(lpl)
         val sleepPatch = r != null && lsw != null
-        val plastic = if (plasticPatch) st.exportPlasticPatch(lpl!!, r!!, resync) else st.exportPlastic()
-        val sleepWake = if (sleepPatch) st.exportSleepWakePatch(lsw!!, r!!) else st.exportSleepWake()
+        val plastic = if (plasticPatch) st.exportPlasticPatch(lpl!!, r!!, resync, grow) else st.exportPlastic()
+        val sleepWake = if (sleepPatch) st.exportSleepWakePatch(lsw!!, r!!, grow) else st.exportSleepWake()
         if (PATCH_CHECK && (plasticPatch || sleepPatch)) {
             val qp = st.exportPlastic(); val qs = st.exportSleepWake()
             // Выдержки — состояние, которое ведёт карта (у чистых тел копия хоста — с прошлой заливки): их не сверять.

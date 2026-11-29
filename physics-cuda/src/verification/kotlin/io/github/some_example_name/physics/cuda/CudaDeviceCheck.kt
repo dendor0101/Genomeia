@@ -21,6 +21,8 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     if (!deviceTwins("рост тел геномов") { growthWorld(pool)!!.first }) return false
     // События игры между тиками (29.11, заливка по кускам): по одному перед каждым тиком обоим мирам.
     if (!deviceEventTwins(pool)) return false
+    // Новые тела без разрывов (дописывание у Kotlin — по месту, без пересборки блоков): заливка по кускам с ростом массивов.
+    if (!deviceEventTwins(pool, "новые тела", EventScene.GROW_ONLY, EVENT_TICKS, minGrown = 1)) return false
     // Удар в спящего: у каждой пары второе тело спит с начала, первое летит в него — пока не коснулось, тики со спящими
     // подвижными на карте; удар будит (флаг 2048) — тик за Kotlin.
     if (!deviceTwins("удар в спящих, 0.5 связи за тик") { sleepyTargets(contactWorld(pool, speed = 0.5)) }) return false
@@ -93,20 +95,20 @@ private const val EVENT_TICKS = 48
  * снимок мира в конце — побитово с миром Kotlin: и заливка по кускам, и то, что ещё идёт целиком. Без заливок по кускам
  * сцена не проверила бы своё — тогда она красная.
  */
-private fun deviceEventTwins(pool: PhysicsWorkers?): Boolean {
-    val scene = "события между тиками"
-    val a = EventScene(pool); val b = EventScene(pool)
+private fun deviceEventTwins(pool: PhysicsWorkers?, scene: String = "события между тиками",
+                             schedule: IntArray = EventScene.ALL, ticks: Int = EVENT_TICKS, minGrown: Int = 0): Boolean {
+    val a = EventScene(pool, schedule); val b = EventScene(pool, schedule)
     val device = CudaTickDevice()
     a.sw.world.tickDevice = device
     try {
-        for (t in 0 until EVENT_TICKS) {
+        for (t in 0 until ticks) {
             a.event(t); b.event(t)
             a.sw.step(); b.sw.step()
             val sa = a.sw.world.state; val sb = b.sw.world.state
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
             val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
             if (ha != hb || sa.n != sb.n) {
-                println("CUDA_SUBSTEP устройство ($scene), тик ${t + 1} (событие «${EventScene.NAMES[t % EventScene.NAMES.size]}»): " +
+                println("CUDA_SUBSTEP устройство ($scene), тик ${t + 1} (событие «${EventScene.NAMES[schedule[t % schedule.size]]}»): " +
                     "хэш физики — с картой $ha, Kotlin $hb; ${device.report()}")
                 whereDiffers(sa, sb)
                 return false
@@ -123,21 +125,25 @@ private fun deviceEventTwins(pool: PhysicsWorkers?): Boolean {
         a.sw.world.tickDevice = null
         device.close()
     }
-    if (device.deviceTicks == 0L || device.patches == 0L) {
-        println("CUDA_SUBSTEP устройство ($scene): тиков на карте ${device.deviceTicks}, заливок по кускам ${device.patches} — " +
-            "не проверено; ${device.report()}")
+    if (device.deviceTicks == 0L || device.patches == 0L || device.grownBodies < minGrown) {
+        println("CUDA_SUBSTEP устройство ($scene): тиков на карте ${device.deviceTicks}, заливок по кускам ${device.patches}, из " +
+            "них с новым телом ${device.grownBodies} (нужно не меньше $minGrown) — не проверено; ${device.report()}")
         return false
     }
-    println("CUDA_SUBSTEP устройство ($scene): $EVENT_TICKS тиков, событий ${a.done} (${EventScene.NAMES.joinToString(", ")}), " +
-        "${device.report()} — побитово с миром Kotlin: хэш физики каждый тик, снимок мира в конце")
+    println("CUDA_SUBSTEP устройство ($scene): $ticks тиков, событий ${a.done} (${schedule.distinct().joinToString(", ") { EventScene.NAMES[it] }}), " +
+        "заливок по кускам с новым телом ${device.grownBodies}, ${device.report()} — побитово с миром Kotlin: хэш физики каждый " +
+        "тик, снимок мира в конце")
     return true
 }
 
-/** Мир сцены «события между тиками» и его события: два одинаково построенных мира получают одни и те же события. */
-private class EventScene(pool: PhysicsWorkers?) {
+/**
+ * Мир сцены «события между тиками» и его события: два одинаково построенных мира получают одни и те же события. [schedule] —
+ * события по кругу (номера в [NAMES]).
+ */
+private class EventScene(pool: PhysicsWorkers?, private val schedule: IntArray = ALL) {
     val sw: StandWorld
     private val live: MutableList<io.github.some_example_name.physics.lab.stands.StandBody>
-    private val grower: io.github.some_example_name.physics.lab.stands.StandBody
+    private val grower: io.github.some_example_name.physics.lab.stands.StandBody?
     private val order: IntArray
     private var nextBirth = 0
     private val fresh = io.github.some_example_name.physics.lab.stands.GenomeBodies.entries.filter { it.cells in 80..200 }
@@ -152,20 +158,25 @@ private class EventScene(pool: PhysicsWorkers?) {
         val (w, bodies) = contactWorld(pool, speed = 0.5)
         sw = w; live = bodies.toMutableList()
         box = sw.contentBox()
-        val shapes = io.github.some_example_name.physics.lab.stands.GenomeBodies
-        val growEntry = shapes.entries.filter { it.cells in 200..400 }.minBy { it.slug }
-        grower = sw.growing(shapes.shape(growEntry.slug), box[2] + 40.0, (box[1] + box[3]) / 2, seed = 0)
-        order = grower.growth!!.order.order
-        grower.growth = null // рождения ведёт сцена, а не StandWorld
-        val st = sw.world.state
-        while (nextBirth < order.size / 2) { val c = grower.particle(order[nextBirth++]); if (st.cellUnborn[c]) sw.world.activate(c) }
+        // Растущее тело — только если в расписании есть рождения: его рождения снимают временные связи роста через очередь
+        // разрывов, и Kotlin дописывает новое тело полной сборкой блоков (без него — по месту).
+        if (2 in schedule) {
+            val shapes = io.github.some_example_name.physics.lab.stands.GenomeBodies
+            val growEntry = shapes.entries.filter { it.cells in 200..400 }.minBy { it.slug }
+            val g = sw.growing(shapes.shape(growEntry.slug), box[2] + 40.0, (box[1] + box[3]) / 2, seed = 0)
+            grower = g
+            order = g.growth!!.order.order
+            g.growth = null // рождения ведёт сцена, а не StandWorld
+            val st = sw.world.state
+            while (nextBirth < order.size / 2) { val c = g.particle(order[nextBirth++]); if (st.cellUnborn[c]) sw.world.activate(c) }
+        } else { grower = null; order = IntArray(0) }
         freshX = box[2] + 40.0
     }
 
     fun event(t: Int) {
         val world = sw.world; val st = world.state
-        val r = t / NAMES.size
-        when (t % NAMES.size) {
+        val r = t / schedule.size
+        when (schedule[t % schedule.size]) {
             0 -> {
                 val kd = live[(r * 7919) % live.size]
                 var cell = kd.first + (r * 31) % kd.count
@@ -179,8 +190,8 @@ private class EventScene(pool: PhysicsWorkers?) {
                 if (!world.isEdgeDead(e)) { world.killEdge(e); done++ }
             }
             2 -> {
-                while (nextBirth < order.size && !st.cellUnborn[grower.particle(order[nextBirth])]) nextBirth++
-                if (nextBirth < order.size) { world.activate(grower.particle(order[nextBirth++])); done++ }
+                while (nextBirth < order.size && !st.cellUnborn[grower!!.particle(order[nextBirth])]) nextBirth++
+                if (nextBirth < order.size) { world.activate(grower!!.particle(order[nextBirth++])); done++ }
             }
             3 -> {
                 val fx = (box[0] + (box[2] - box[0]) * ((r * 37) % 100) / 100.0) * PER_GAME
@@ -202,6 +213,13 @@ private class EventScene(pool: PhysicsWorkers?) {
     companion object {
         val NAMES = arrayOf("гибель клетки", "разрыв связи", "рождение клетки", "свободная +", "свободная −", "новое тело",
             "удаление тела", "уплотнение")
+        /** Все события по кругу. */
+        val ALL = IntArray(NAMES.size) { it }
+        /**
+         * Без разрывов, гибели и рождений: новое тело и свободная частица. Рождение снимает временные связи роста через очередь
+         * разрывов, а с непустой очередью Kotlin дописывает тело полной сборкой блоков (BodyAppend) — тогда заливка целиком.
+         */
+        val GROW_ONLY = intArrayOf(5, 3, 4)
         private val PER_GAME = io.github.some_example_name.physics.lab.stands.PHYSICS_PER_GAME
     }
 }

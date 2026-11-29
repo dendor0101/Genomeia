@@ -114,6 +114,9 @@ internal fun BodyState.queuedDeadCons(nd: Int): Int {
  */
 internal fun BodyState.relabelPackDeferred() {
     if (deferredDeadCons == 0 && deferredDeadTris == 0) return
+    // Номера связей и треугольников за первой мёртвой записью сдвигаются — устройство тика заливает мир целиком
+    // (DeviceJournal): перенумерация и так O(мира), заливка ей соразмерна.
+    deviceJournal?.everything()
     val es = edgeSettled
     val esN = es.size
     val cb = constraintBlocks

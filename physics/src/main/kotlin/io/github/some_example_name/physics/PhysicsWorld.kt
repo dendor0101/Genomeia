@@ -298,8 +298,8 @@ class PhysicsWorld(
         // Временные связи роста, которые рождённые клетки уже сняли бы, в мир не идут: взрослое тело — без них (TempLinks.kt).
         // Связи и треугольники — «волнами» (WaveOrder.kt).
         val definition = body.forBorn(born).inWaveOrder()
-        changed()
         if (state.n == 0) {
+            changed()
             if (born == null && boneOn == null) { loadOrdered(definition); reset(); return 0 }
             // Растущее тело дописывается в непустой мир (загрузка строит тело целиком). Клиент-
             // игра начинает с пустого мира и зиготы: первым телом встаёт пул свободных частиц
@@ -309,6 +309,10 @@ class PhysicsWorld(
         val first = state.n
         val muscles = state.muscleTarget.size
         state.appendBody(definition, born, boneOn)
+        // Устройство тика заливает заново только новое тело (DeviceJournal, 29.11): прежние тела дописывание не трогает
+        // (BodyAppend), перенумерацию отложенных мёртвых записей (relabelPackDeferred) пишет в журнал она сама, а полную
+        // сборку блоков устройство видит по раскладке.
+        changed(first, state.n)
         return record(first, definition.count, muscles, definition.muscleClusters.size)
     }
 

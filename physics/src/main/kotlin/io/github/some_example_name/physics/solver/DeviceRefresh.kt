@@ -66,68 +66,88 @@ class RefreshRanges {
     }
 }
 
-/** Строки касаний задетых частиц [r]: записи пар покоя и рёбер контура (у строк постоянная ёмкость — отрезки подряд). */
-fun BodyState.contactRanges(r: RefreshRanges) {
+/**
+ * Строки касаний задетых частиц [r]: записи пар покоя и рёбер контура (у строк постоянная ёмкость — отрезки подряд). Записи
+ * нового тела дописаны в конец (BodyAppend) — их хвост за прежними [restBefore] и [bndBefore] записями тоже отрезок.
+ */
+fun BodyState.contactRanges(r: RefreshRanges, restBefore: Int = -1, bndBefore: Int = -1) {
     val ct = contacts ?: return
     val rs = ct.restPairs.start; val bs = ct.bndStart
     r.particles.forEach { a, b ->
         if (rs.isNotEmpty()) r.restRecords.add(rs[minOf(a, rs.size - 1)], rs[minOf(b, rs.size - 1)])
         if (bs.size > b) r.bndRecords.add(bs[a], bs[b])
     }
+    if (restBefore >= 0) r.restRecords.add(restBefore, ct.restPairs.other.size)
+    if (bndBefore >= 0) r.bndRecords.add(bndBefore, ct.bndOther.size)
 }
 
 /**
- * Касания цепочки (exportContacts с chain) для заливки по кускам: массивы по частице — у [prev], заново — отрезки частиц
- * [r]; давление и неуязвимость — прежние объекты (давление карта обнуляет в начале тика, неуязвимость пишет каждый тик);
- * список касаний цепочке не нужен (она собирает касания сама); малое и числа — заново.
+ * Касания цепочки (exportContacts с chain) для заливки по кускам: массивы по частице — у [prev] (новое тело — выросшие, [g]),
+ * заново — отрезки частиц [r]; давление и неуязвимость — прежние объекты (давление карта обнуляет в начале тика,
+ * неуязвимость пишет каждый тик); список касаний цепочке не нужен (она собирает касания сама); малое и числа — заново.
  */
-fun BodyState.exportContactsPatch(prev: ContactExport, r: RefreshRanges): ContactExport {
+fun BodyState.exportContactsPatch(prev: ContactExport, r: RefreshRanges, g: ExportGrowth = ExportGrowth()): ContactExport {
     val ct = contacts ?: error("нет касаний")
     val org = ct.organismOf
+    val radius = g.f(prev.contactRadius, n); val orgKey = g.i(prev.orgKey, n)
     r.particles.forEach { a, b ->
-        for (i in a until minOf(b, prev.contactRadius.size)) prev.contactRadius[i] = ct.contactRadiusOf(i)
-        for (i in a until minOf(b, prev.orgKey.size)) prev.orgKey[i] = org?.get(i) ?: i
+        for (i in a until minOf(b, radius.size)) radius[i] = ct.contactRadiusOf(i)
+        for (i in a until minOf(b, orgKey.size)) orgKey[i] = org?.get(i) ?: i
     }
-    return chainContacts(prev.immune, prev.contactRadius, prev.orgKey, prev.pressure, prev.pressureN)
+    return chainContacts(g.b(prev.immune, n), radius, orgKey,
+        if (prev.pressure.isEmpty()) prev.pressure else g.f(prev.pressure, n),
+        if (prev.pressureN.isEmpty()) prev.pressureN else g.i(prev.pressureN, n))
 }
 
 /**
  * Подготовка касаний цепочки (exportContactPrepare с chain) для заливки по кускам: массивы по частице и строки пар покоя и
  * рёбер контура — у [prev], заново — отрезки [r] (contactRanges); вершины контура, подвижные и малое — заново (вершин — по
  * контуру мира: их порядок меняет каждое обновление контура, сверка заливки отсеивает несменившееся). [resync] — после тика
- * Kotlin (exportSubstepPatch): границы отсева пробоя, которые ведёт карта, — целиком из Kotlin.
+ * Kotlin (exportSubstepPatch): границы отсева пробоя, которые ведёт карта, — целиком из Kotlin. Новое тело — массивы растут
+ * ([g]); строки и записи нового тела — в [r] (contactRanges с прежними числами записей).
  */
-fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRanges, resync: Boolean = false): ContactPrepareExport {
+fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRanges, resync: Boolean = false,
+                                        g: ExportGrowth = ExportGrowth()): ContactPrepareExport {
     val ct = contacts ?: error("нет касаний")
     val rp = ct.restPairs
     val state = ct.restState
-    if (resync) {
-        val pr = ct.pierceReach; val pm = ct.pierceMove
-        for (i in 0 until minOf(n, prev.pierceReach.size)) prev.pierceReach[i] = if (i < pr.size) pr[i] else 0.0f
-        for (i in 0 until minOf(n, prev.pierceMove.size)) prev.pierceMove[i] = if (i < pm.size) pm[i] else 0.0f
-    }
+    val pierce = prev.bndStart.isNotEmpty()
+    val restStart = g.i(prev.restStart, n + 1)
+    val restOther = g.i(prev.restOther, rp.other.size); val restDist = g.f(prev.restDist, rp.dist.size)
+    val restSpacing = g.b(prev.restSpacing, state.size)
+    val bndStart = if (pierce) g.i(prev.bndStart, n + 1) else prev.bndStart
+    val bndEnd = if (pierce) g.i(prev.bndEnd, n) else prev.bndEnd
+    val bndOther = if (pierce) g.i(prev.bndOther, ct.bndOther.size) else prev.bndOther
+    val bndOpp = if (pierce) g.i(prev.bndOpp, ct.bndOpp.size) else prev.bndOpp
+    val reach = g.f(prev.pierceReach, n); val move = g.f(prev.pierceMove, n)
+    val cellGroup = prev.cellGroup?.let { g.i(it, n) }; val noContact = prev.noContact?.let { g.b(it, n) }
+    val pr = ct.pierceReach; val pm = ct.pierceMove
+    // Границы отсева ведёт карта: после тика Kotlin — его числа целиком; у новых частиц — его числа (хвост).
+    val pFrom = if (resync) 0 else prev.pierceReach.size
+    for (i in pFrom until minOf(n, reach.size)) reach[i] = if (i < pr.size) pr[i] else 0.0f
+    for (i in (if (resync) 0 else prev.pierceMove.size) until minOf(n, move.size)) move[i] = if (i < pm.size) pm[i] else 0.0f
     r.particles.forEach { a, b ->
-        for (i in a until minOf(b + 1, prev.restStart.size)) prev.restStart[i] = rp.start[minOf(i, rp.start.size - 1)]
-        if (prev.bndStart.isNotEmpty()) {
-            for (i in a until minOf(b + 1, prev.bndStart.size)) prev.bndStart[i] = ct.bndStart[i]
-            for (i in a until minOf(b, prev.bndEnd.size)) prev.bndEnd[i] = if (i < ct.bndEnd.size) ct.bndEnd[i] else ct.bndStart[i]
+        for (i in a until minOf(b + 1, restStart.size)) restStart[i] = rp.start[minOf(i, rp.start.size - 1)]
+        if (pierce) {
+            for (i in a until minOf(b + 1, bndStart.size)) bndStart[i] = ct.bndStart[i]
+            for (i in a until minOf(b, bndEnd.size)) bndEnd[i] = if (i < ct.bndEnd.size) ct.bndEnd[i] else ct.bndStart[i]
         }
-        val g = prev.cellGroup; val gs = ct.group
-        if (g != null && gs != null) for (i in a until minOf(b, g.size)) g[i] = if (i < gs.size) gs[i] else 0
-        val nc = prev.noContact; val ncs = ct.noContact
-        if (nc != null && ncs != null) for (i in a until minOf(b, nc.size)) nc[i] = if (i < ncs.size && ncs[i]) 1 else 0
+        val gs = ct.group
+        if (cellGroup != null && gs != null) for (i in a until minOf(b, cellGroup.size)) cellGroup[i] = if (i < gs.size) gs[i] else 0
+        val ncs = ct.noContact
+        if (noContact != null && ncs != null) for (i in a until minOf(b, noContact.size)) noContact[i] = if (i < ncs.size && ncs[i]) 1 else 0
     }
     r.restRecords.forEach { a, b ->
-        for (s in a until minOf(b, prev.restOther.size)) prev.restOther[s] = rp.other[s]
-        for (s in a until minOf(b, prev.restDist.size)) prev.restDist[s] = rp.dist[s]
-        for (s in a until minOf(b, prev.restSpacing.size)) prev.restSpacing[s] = if (state[s].toInt() == BoundaryContacts.REST_SPACING) 1 else 0
+        for (s in a until minOf(b, restOther.size)) restOther[s] = rp.other[s]
+        for (s in a until minOf(b, restDist.size)) restDist[s] = rp.dist[s]
+        for (s in a until minOf(b, restSpacing.size)) restSpacing[s] = if (state[s].toInt() == BoundaryContacts.REST_SPACING) 1 else 0
     }
-    if (prev.bndOther.isNotEmpty()) r.bndRecords.forEach { a, b ->
-        for (s in a until minOf(b, prev.bndOther.size)) prev.bndOther[s] = ct.bndOther[s]
-        for (s in a until minOf(b, prev.bndOpp.size)) prev.bndOpp[s] = ct.bndOpp[s]
+    if (pierce) r.bndRecords.forEach { a, b ->
+        for (s in a until minOf(b, bndOther.size)) bndOther[s] = ct.bndOther[s]
+        for (s in a until minOf(b, bndOpp.size)) bndOpp[s] = ct.bndOpp[s]
     }
-    return chainPrepare(prev.restStart, prev.restOther, prev.restDist, prev.restSpacing, prev.bndStart, prev.bndEnd,
-        prev.bndOther, prev.bndOpp, prev.pierceReach, prev.pierceMove, prev.cellGroup, prev.noContact)
+    return chainPrepare(restStart, restOther, restDist, restSpacing, bndStart, bndEnd, bndOther, bndOpp, reach, move,
+        cellGroup, noContact)
 }
 
 /**
@@ -136,75 +156,82 @@ fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRa
  * же у exportPlastic по спискам бодрствующих наборов. Выдержки — те же числа, что у карты (их приносит приём итога); [resync] —
  * после тика Kotlin (exportSubstepPatch): выдержки посчитал он — целиком.
  */
-fun BodyState.exportPlasticPatch(prev: PlasticExport, r: RefreshRanges, resync: Boolean = false): PlasticExport {
+fun BodyState.exportPlasticPatch(prev: PlasticExport, r: RefreshRanges, resync: Boolean = false,
+                                 g: ExportGrowth = ExportGrowth()): PlasticExport {
     val m = conCount; val t = triCount
     val layout = constraintBlocks
     val byBlocks = sleep.asleepCount > 0 && layout != null
+    // Новое тело — массивы растут ([g]); его связи и треугольники — отрезки [r] (хвосты кладёт exportSubstepPatch).
+    val conGone = g.b(prev.conGone, m); val triOff = g.b(prev.triOff, t)
+    val holdC = g.b(prev.conHold, m); val holdT = g.b(prev.triHold, t)
     if (resync) {
-        for (c in 0 until minOf(m, prev.conHold.size)) prev.conHold[c] = if (c < conHold.size) conHold[c] else 0
-        for (k in 0 until minOf(t, prev.triHold.size)) prev.triHold[k] = if (k < triHold.size) triHold[k] else 0
+        for (c in 0 until minOf(m, holdC.size)) holdC[c] = if (c < conHold.size) conHold[c] else 0
+        for (k in 0 until minOf(t, holdT.size)) holdT[k] = if (k < triHold.size) triHold[k] else 0
     }
     r.links.forEach { a, b ->
         for (c in a until minOf(b, m)) {
             val on = !byBlocks || layout!!.links.owner[c].let { o -> o >= 0 && layout.active(o) }
-            prev.conGone[c] = if (baked.edgeDead[conEdge[c]] || !on) 1 else 0
-            prev.conHold[c] = if (c < conHold.size) conHold[c] else 0
+            conGone[c] = if (baked.edgeDead[conEdge[c]] || !on) 1 else 0
+            holdC[c] = if (c < conHold.size) conHold[c] else 0
         }
     }
     r.triangles.forEach { a, b ->
         for (k in a until minOf(b, t)) {
             val on = !byBlocks || layout!!.areas.owner[k].let { o -> o >= 0 && layout.active(o) }
-            prev.triOff[k] = if (on) 0 else 1
-            prev.triHold[k] = if (k < triHold.size) triHold[k] else 0
+            triOff[k] = if (on) 0 else 1
+            holdT[k] = if (k < triHold.size) triHold[k] else 0
         }
     }
     var k = PLASTIC_RATE * DT
     if (k > 1.0f) k = 1.0f
     return PlasticExport(on = PLASTIC_RATE > 0.0f, k = k, yieldStrain = PLASTIC_YIELD, holdMax = PLASTIC_HOLD,
-        conGone = prev.conGone, triOff = prev.triOff, conHold = prev.conHold, triHold = prev.triHold, byBlocks = byBlocks)
+        conGone = conGone, triOff = triOff, conHold = holdC, triHold = holdT, byBlocks = byBlocks)
 }
 
 /**
- * Пластичность можно выгрузить по кускам поверх [prev]: связей и треугольников столько же, и обход тот же (по бодрствующим
- * наборам или всех): уснул первый или проснулся последний — пропуск меняется и у связей вне наборов (например, у снятой
- * мёртвой связи с живым ребром), не только у задетых тел.
+ * Пластичность можно выгрузить по кускам поверх [prev]: связей и треугольников не меньше (больше — новое тело), и обход тот
+ * же (по бодрствующим наборам или всех): уснул первый или проснулся последний — пропуск меняется и у связей вне наборов
+ * (например, у снятой мёртвой связи с живым ребром), не только у задетых тел.
  */
-fun BodyState.plasticPatchable(prev: PlasticExport): Boolean = prev.conGone.size == conCount && prev.triOff.size == triCount &&
+fun BodyState.plasticPatchable(prev: PlasticExport): Boolean = prev.conGone.size <= conCount && prev.triOff.size <= triCount &&
     prev.byBlocks == (sleep.asleepCount > 0 && constraintBlocks != null)
 
 /**
- * Удар будит спящего (exportSleepWake) для заливки по кускам: биты — у [prev], заново — отрезки частиц [r]. Включилась или
- * выключилась проверка (уснул первый, проснулся последний) — заново целиком: без спящих биты нулевые.
+ * Удар будит спящего (exportSleepWake) для заливки по кускам: биты — у [prev] (новое тело — выросшие, [g]), заново — отрезки
+ * частиц [r]. Включилась или выключилась проверка (уснул первый, проснулся последний) — заново целиком: без спящих биты нулевые.
  */
-fun BodyState.exportSleepWakePatch(prev: SleepWakeExport, r: RefreshRanges): SleepWakeExport {
+fun BodyState.exportSleepWakePatch(prev: SleepWakeExport, r: RefreshRanges, g: ExportGrowth = ExportGrowth()): SleepWakeExport {
     val s = sleep
     val on = s.asleepCount > 0
-    if (on != prev.on || prev.bits.size != n) return exportSleepWake()
+    if (on != prev.on || prev.bits.size > n) return exportSleepWake()
+    val bits = g.b(prev.bits, n)
     if (on) r.particles.forEach { a, b ->
         for (i in a until minOf(b, n)) {
             val o = organismOf[i]
             var bit = 0
             if (o >= 0 && s.asleep[o]) bit = bit or 1
             if (isFixed(i)) bit = bit or 2
-            prev.bits[i] = bit.toByte()
+            bits[i] = bit.toByte()
         }
     }
     val wake = WAKE_DRIFT_CELLS * linkScale
     val ground = GROUND_WAKE_DRIFT_CELLS * linkScale
-    return SleepWakeExport(on, prev.bits, wake * wake, ground * ground)
+    return SleepWakeExport(on, bits, wake * wake, ground * ground)
 }
 
 /**
- * Касания и их подготовку можно выгрузить по кускам поверх [c] и [p]: число частиц, записей пар покоя и рёбер контура то
- * же, группы касаний и «без касаний» — у тех же (есть или нет).
+ * Касания и их подготовку можно выгрузить по кускам поверх [c] и [p]: частиц, записей пар покоя и рёбер контура не меньше
+ * (больше — новое тело: массивы растут), поиск пробоя, давление, группы касаний и «без касаний» — те же (есть или нет).
  */
 fun BodyState.contactsPatchable(c: ContactExport, p: ContactPrepareExport): Boolean {
     val ct = contacts ?: return false
     val rp = ct.restPairs
-    return c.contactRadius.size == n && p.restStart.size == n + 1 && p.restOther.size == rp.other.size &&
-        p.restDist.size == rp.dist.size && p.restSpacing.size == ct.restState.size &&
-        (if (ct.pierceSearchOn) p.bndStart.size == n + 1 && p.bndOther.size == ct.bndOther.size && p.bndOpp.size == ct.bndOpp.size
+    return c.contactRadius.size <= n && p.restStart.size <= n + 1 && p.restOther.size <= rp.other.size &&
+        p.restDist.size <= rp.dist.size && p.restSpacing.size <= ct.restState.size &&
+        (if (ct.pierceSearchOn) p.bndStart.isNotEmpty() && p.bndStart.size <= n + 1 && p.bndOther.size <= ct.bndOther.size &&
+            p.bndOpp.size <= ct.bndOpp.size
          else p.bndStart.isEmpty()) &&
+        c.pressure.isEmpty() == (ct.pressure == null) &&
         (p.cellGroup != null) == (ct.group != null) && (p.noContact != null) == (ct.noContact != null)
 }
 
@@ -333,17 +360,53 @@ internal fun dirtyArray(r: IndexRuns?): IntArray? {
 fun slotRoom(count: Int): Int = count + count / 4 + 16
 
 /**
- * Можно ли выгрузить мир по кускам поверх [prev] (exportSubstepPatch): число частиц, связей и треугольников и длины массивов
- * со своей длиной те же, а изгибов, створок и рёбер контура не больше мест в массивах [prev]. Иначе — выгрузка целиком.
+ * Можно ли выгрузить мир по кускам поверх [prev] (exportSubstepPatch): частиц, связей, треугольников и массивов со своей
+ * длиной не меньше, чем у [prev] (больше — новое тело, 29.11: массивы растут копией с хвостом, ExportGrowth; места изгибов,
+ * створок и рёбер контура — тоже). Меньше — уплотнение: выгрузка целиком. Раскладку наборов сверяет устройство.
  */
 fun BodyState.patchableOnto(prev: SubstepExport): Boolean =
-    n == prev.n && conCount == prev.conA.size && triCount == prev.triA.size &&
-        bendCount <= prev.bendA.size && flapCount <= prev.flapA.size && boundCount <= prev.drag.boundA.size &&
-        baked.triAlive.size == prev.triAliveById.size && triFiberById.size == prev.triFiberById.size &&
-        (if (fibersOn) conFiberC2.size == prev.conFiberC2.size else prev.conFiberC2.isEmpty()) &&
-        conGrowTarget.size == prev.conGrowTarget.size && contactRamp.size == prev.contactRamp.size &&
-        body.x.size == prev.bodyX.size && maxOf(triCount, triCellScale.size) == prev.triCellScale.size &&
-        maxOf(triCount, triSoftness.size) == prev.triSoftness.size
+    n >= prev.n && conCount >= prev.conA.size && triCount >= prev.triA.size &&
+        baked.triAlive.size >= prev.triAliveById.size && triFiberById.size >= prev.triFiberById.size &&
+        (if (fibersOn) conFiberC2.size >= prev.conFiberC2.size else prev.conFiberC2.isEmpty()) &&
+        conGrowTarget.size >= prev.conGrowTarget.size && contactRamp.size >= prev.contactRamp.size &&
+        body.x.size >= prev.bodyX.size && maxOf(triCount, triCellScale.size) >= prev.triCellScale.size &&
+        maxOf(triCount, triSoftness.size) >= prev.triSoftness.size
+
+/**
+ * РОСТ МАССИВОВ ВЫГРУЗКИ ПОД НОВОЕ ТЕЛО (заливка по кускам, задание автора 29.11). Массив прежней выгрузки, которому мало
+ * места, — его копия с хвостом (copyOf), и пара «новый → прежний» в [map]: прежняя часть на карте та же, и устройство
+ * заливает отрезки и хвост, а не весь массив (UploadPool). Без прежней выгрузки — новый массив (выгрузка целиком). Хвост по
+ * частицам, связям, треугольникам и номерам треугольников заполняют отрезки (их добавляет exportSubstepPatch), места —
+ * планы новых наборов, у массивов со своей длиной ([own]) — сам рост: числа Kotlin.
+ */
+class ExportGrowth(val map: java.util.IdentityHashMap<Any, Any>? = null) {
+    fun f(prev: FloatArray?, size: Int): FloatArray =
+        if (prev == null) FloatArray(size) else if (prev.size >= size) prev else prev.copyOf(size).also { map?.put(it, prev) }
+    fun i(prev: IntArray?, size: Int): IntArray =
+        if (prev == null) IntArray(size) else if (prev.size >= size) prev else prev.copyOf(size).also { map?.put(it, prev) }
+    fun b(prev: ByteArray?, size: Int): ByteArray =
+        if (prev == null) ByteArray(size) else if (prev.size >= size) prev else prev.copyOf(size).also { map?.put(it, prev) }
+    fun d(prev: DoubleArray?, size: Int): DoubleArray =
+        if (prev == null) DoubleArray(size) else if (prev.size >= size) prev else prev.copyOf(size).also { map?.put(it, prev) }
+
+    /** Места изгибов, створок и рёбер контура: [count] не поместилось в [prev] — новые места с запасом (slotRoom), нули. */
+    fun slotsI(prev: IntArray?, count: Int): IntArray =
+        if (prev == null) IntArray(slotRoom(count)) else if (prev.size >= count) prev else prev.copyOf(slotRoom(count)).also { map?.put(it, prev) }
+    fun slotsF(prev: FloatArray?, count: Int): FloatArray =
+        if (prev == null) FloatArray(slotRoom(count)) else if (prev.size >= count) prev else prev.copyOf(slotRoom(count)).also { map?.put(it, prev) }
+    fun slotsB(prev: ByteArray?, count: Int): ByteArray =
+        if (prev == null) ByteArray(slotRoom(count)) else if (prev.size >= count) prev else prev.copyOf(slotRoom(count)).also { map?.put(it, prev) }
+
+    /** Массив со своей длиной (окно коротких массивов): длина [size], хвост за прежней длиной — числа [src] (за его длиной — нули). */
+    fun own(prev: FloatArray, src: FloatArray, size: Int = src.size): FloatArray {
+        if (prev.size >= size) return prev
+        val g = prev.copyOf(size)
+        val upTo = minOf(size, src.size)
+        if (upTo > prev.size) System.arraycopy(src, prev.size, g, prev.size, upTo - prev.size)
+        map?.put(g, prev)
+        return g
+    }
+}
 
 /** Число изгибов, створок и рёбер контура: сократилось — места за новым числом заливка по кускам обнуляет. */
 fun BodyState.slotCounts(): IntArray = intArrayOf(bendCount, flapCount, boundCount)
