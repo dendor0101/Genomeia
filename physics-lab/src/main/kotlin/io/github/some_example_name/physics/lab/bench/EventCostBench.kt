@@ -2,6 +2,8 @@ package io.github.some_example_name.physics.lab.bench
 
 import io.github.some_example_name.physics.BodyDefinition
 import io.github.some_example_name.physics.DBG_APPEND_PARTS
+import io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS
+import io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
 import io.github.some_example_name.physics.PhysicsConfig
 import io.github.some_example_name.physics.PhysicsWorkers
 import io.github.some_example_name.physics.PhysicsWorld
@@ -68,6 +70,12 @@ fun main(args: Array<String>) {
     val partsOn = try { st.dbgAppendNs.size; DBG_APPEND_PARTS.size; true } catch (_: LinkageError) { false }
     val compactParts = LongArray(st.dbgCompactNs.size)
     val appendParts = LongArray(if (partsOn) st.dbgAppendNs.size else 0)
+    // Мельче внутри уплотнения (dbgCompactSubNs, 29.11) — тоже только у новых сборок.
+    val subOn = try { st.dbgCompactSubNs.size; DBG_COMPACT_SUBPARTS.size; true } catch (_: LinkageError) { false }
+    val compactSub = LongArray(if (subOn) st.dbgCompactSubNs.size else 0)
+    // Части полной сборки блоков при уплотнении (dbgBlockBuildNs, 29.11) — тоже только у новых сборок.
+    val blockOn = try { st.dbgBlockBuildNs.size; DBG_BLOCK_BUILD_PARTS.size; true } catch (_: LinkageError) { false }
+    val blockParts = LongArray(if (blockOn) st.dbgBlockBuildNs.size else 0)
     var deep = CrowdScene.HASH_SEED
     var round = 0
     // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
@@ -82,6 +90,20 @@ fun main(args: Array<String>) {
         return t
     }
     var hash = CrowdScene.HASH_SEED
+    // Шаг ДО всяких событий (EVENT_PRE=N шагов, 29.11): массивы у обеих сборок пока точного размера, поэтому разница
+    // здесь — от кода шага, а не от запаса ёмкости после событий. Меняет ход мира, поэтому только по просьбе.
+    val pre = (System.getenv("EVENT_PRE") ?: System.getProperty("event.pre"))?.toIntOrNull() ?: 0
+    if (pre > 0) {
+        val preNs = LongArray(pre); val preStage = LongArray(stages)
+        repeat(pre / 2) { world.step() }
+        for (k in 0 until pre) {
+            val before = st.dbgTimeNs.copyOf()
+            preNs[k] = timeStep(world)
+            for (s in 0 until stages) preStage[s] += st.dbgTimeNs[s] - before[s]
+        }
+        println("EVENT_PRE шаг до событий: медиана %.2f мс (%d шагов)".format(preNs.sorted()[pre / 2] / 1e6, pre))
+        println("EVENT_PRE_STAGES " + (0 until stages).joinToString("; ") { "%s %.2f".format(st.dbgTimeNames[it], preStage[it] / 1e6 / pre) })
+    }
     repeat(5) { world.step() }
     for (r in 0 until rounds) {
         round = r
@@ -149,6 +171,8 @@ fun main(args: Array<String>) {
         callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }
         // Части уплотнения есть и у сборок до 28.11 (dbgCompactNs) — их печатают обе стороны пары.
         if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
+        if (r >= from && subOn) for (k in compactSub.indices) compactSub[k] += st.dbgCompactSubNs[k]
+        if (r >= from && blockOn) for (k in blockParts.indices) blockParts[k] += st.dbgBlockBuildNs[k]
         afterNs[6][r] = stepInto(afterStage[6])
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
@@ -172,11 +196,25 @@ fun main(args: Array<String>) {
         println("EVENT_STAGES %-18s %s; вне таймеров %+.2f мс".format(names[k],
             top.joinToString("; ") { "%s %+.2f".format(st.dbgTimeNames[it], diff[it]) }, outside))
     }
+    // Шаг без событий по стадиям (среднее за круг, мс): сверка двух сборок, где именно разница в обычном шаге (29.11).
+    println("EVENT_QUIET_STAGES " + (0 until stages).joinToString("; ") { "%s %.2f".format(st.dbgTimeNames[it], quietStage[it] / 1e6 / measured) })
     // Куда уходит сам вызов (среднее за круг): уплотнение — части WorldCompaction, дописывание — DBG_APPEND_PARTS.
     val compactNames = arrayOf("разрывы", "карты и описание", "массивы и списки", "топология", "контур и поверхность",
         "сон и пределы", "контакты", "решатель")
     println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
     if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
+    if (subOn) println("EVENT_SUBPARTS уплотнение " + DBG_COMPACT_SUBPARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_COMPACT_SUBPARTS[it], compactSub[it] / 1e6 / measured) })
+    if (blockOn) println("EVENT_BLOCKPARTS уплотнение " + DBG_BLOCK_BUILD_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_BUILD_PARTS[it], blockParts[it] / 1e6 / measured) })
+    // Память и сборщик мусора за весь прогон (29.11): запас ёмкости держит кучу полнее — сборщик чаще? На телефоне —
+    // счётчики ART (android.os.Debug), на ПК их нет. Живой объём — после System.gc(), когда замеры уже сняты.
+    val gcStats = try {
+        val m = Class.forName("android.os.Debug").getMethod("getRuntimeStat", String::class.java)
+        listOf("art.gc.gc-count", "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
+            .joinToString(" ") { k -> "${k.removePrefix("art.gc.")}=${m.invoke(null, k)}" }
+    } catch (_: Throwable) { "" }
+    System.gc()
+    val rt = Runtime.getRuntime()
+    println("EVENT_MEM живое %.1f МБ куча %.1f МБ %s".format((rt.totalMemory() - rt.freeMemory()) / 1048576.0, rt.totalMemory() / 1048576.0, gcStats))
     println("EVENT_HASH %016x".format(hash))
     println("EVENT_DEEP %016x".format(deep))
 }

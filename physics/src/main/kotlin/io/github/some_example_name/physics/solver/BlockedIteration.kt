@@ -48,23 +48,33 @@ private fun BodyState.bakedBodies(): IntArray {
     return body
 }
 
+/** Части полной сборки блоков для разбора времени (BodyState.dbgBlockBuildNs, EventCostBench; 29.11.2026). */
+val DBG_BLOCK_BUILD_PARTS = arrayOf("куски тел и разбиение", "очистка", "связи и пределы", "площади", "раскладка",
+    "кости", "изгибы, створки, контур", "один поток")
+
 internal fun BodyState.initializeConstraintBlocks() {
+    var lapT = System.nanoTime()
+    fun lap(k: Int) { val now = System.nanoTime(); dbgBlockBuildNs[k] = now - lapT; lapT = now }
     if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
     // Ёмкость наборов — по числу связей и треугольников описания (до 29.11 это и были длины conA и triA; теперь списки —
     // с запасом, Capacity.kt, и сборка по ёмкости выделяла бы лишнее на весь мир). Номера связей меньше числа связей
     // описания, места треугольников — по номеру треугольника описания; дописывание растит наборы само (growItems).
     val layout = constraintBlocks ?: ConstraintBlocks(n, bakedBodies(), CONSTRAINT_BLOCK_SIZE,
         maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size).also { constraintBlocks = it }
+    lap(0)
     layout.links.clear(); layout.limits.clear(); layout.areas.clear(); layout.bones.clear()
     layout.bends.clear(); layout.flaps.clear(); layout.edges.clear(); layout.triangleSlot.fill(-1)
+    lap(1)
     for (c in 0 until conCount) {
         layout.links.add(c, layout.blockOf(conA[c], conB[c]))
         if (conBoundary[c] && !conDead[c]) layout.addLimit(c, conA[c], conB[c])
     }
+    lap(2)
     for (t in 0 until triCount) {
         layout.areas.add(t, layout.blockOf(triA[t], triB[t], triC[t]))
         layout.triangleSlot[triId[t]] = t
     }
+    lap(3)
     // Список у порога наполнит первый же ранний проход пределов: сюда addLimit сложил весь контур.
     layout.nearCount.fill(0)
     // Связи блока — в порядке номеров, а не по плану DistanceSweepOrder: план переставляет только операции над
@@ -75,8 +85,10 @@ internal fun BodyState.initializeConstraintBlocks() {
     layout.links.finishBuild(); layout.areas.finishBuild(); layout.buildDispatchOrder()
     // Порядок по цветам (закон с 27.11, ColorOrder.kt): место под раскраску; сами цвета — при первом обходе набора.
     if (colorOrderOn) layout.enableColors(n)
+    lap(4)
     // Пустые кости (BoneSplit.kt) в блоки не попадают.
     for (b in rigidBones.indices) placeBoneInBlocks(b, layout)
+    lap(5)
     for (c in 0 until bendCount) layout.bends.add(c, layout.blockOf(bendA[c], bendB[c]))
     layout.awake.fill(0)
     for (i in 0 until n) if (!sleep.isAsleep(organismOf[i])) layout.awake[layout.particleBlock[i]]++
@@ -86,7 +98,9 @@ internal fun BodyState.initializeConstraintBlocks() {
     localBoundary.flap.blockLayout = layout; localBoundary.flap.blockIndex = layout.flaps
     for (k in 0 until localBoundary.count) layout.edges.add(k, localBoundary.blockOfSlot(k, layout))
     localBoundary.blockLayout = layout; localBoundary.blockIndex = layout.edges
+    lap(6)
     computeSerialBlocks(layout)
+    lap(7)
     // Черновики воркеров по размерам этой топологии: после сброса собрать заново.
     parallelPhysicsState = null
 }
