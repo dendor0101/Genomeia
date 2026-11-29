@@ -262,7 +262,10 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
     conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
     recomputeCellScales()
-    internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
+    // Черновики подшага (mark пишет их до чтения): тот же объект под новое n, если плечо то же (29.11.2026).
+    val arm = SPIN_MIN_ARM * linkScale
+    val im = internalMom
+    if (im != null && im.minSpinArm == arm) im.resize(n) else internalMom = InternalMomentum(n, arm)
     planSweepLazily()
     constraintBlocks = null
     initializeConstraintBlocks()
