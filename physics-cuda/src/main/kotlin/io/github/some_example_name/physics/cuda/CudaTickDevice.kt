@@ -219,8 +219,10 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     /**
      * Время по частям с начала работы (нс, только для замеров): заливки, входы тика, тик карты, приём итога, конец тика у
      * процессора, тики с событием посреди тика; разность двух снимков — цена тиков между ними (стенд событий, CudaEventBench).
+     * Последнее — из тика карты: подготовка графа (вход тика, сверка графа, запись заново; CudaTick.graphPrepNs).
      */
-    fun partsNs(): LongArray = longArrayOf(timeUploadAll, timeInAll, timeGpuAll, timeAcceptAll, timeTailAll, timeMidAll)
+    fun partsNs(): LongArray = longArrayOf(timeUploadAll, timeInAll, timeGpuAll, timeAcceptAll, timeTailAll, timeMidAll,
+        chain?.graphPrepNs ?: 0L)
     private var timeUploadAll = 0L; private var timeInAll = 0L; private var timeGpuAll = 0L
     private var timeAcceptAll = 0L; private var timeTailAll = 0L; private var timeMidAll = 0L
 

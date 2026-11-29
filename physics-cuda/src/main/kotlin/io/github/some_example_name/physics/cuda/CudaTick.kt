@@ -482,6 +482,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      */
     fun tickGraph(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
         val cu = gpu.driver
+        val tPrep = System.nanoTime() // время — только для отчёта (graphPrepNs)
         gpu.tickInput(input); gpu.joints(joints)
         // Ждать — только поток по умолчанию (там вход тика), а не весь контекст: у других миров карты (этап 4, CudaWorlds) в
         // том же контексте идут свои графы, и ожидание контекста ставило бы миры в очередь.
@@ -512,10 +513,17 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             graphs[key] = g
             captures++
         } else if (first) firstUpdate = false // без записи хост не прошёл первую перестройку пар — отметить, что она была
+        graphPrepNs += System.nanoTime() - tPrep
         cu.graphLaunch(g.exec, gStream)
         cu.streamSync(gStream)
         ticksSinceStart++
     }
+
+    /**
+     * Время подготовки тика графом с начала (нс, только для отчёта): вход тика, сверка графа сухим прогоном с правкой узлов,
+     * запись заново — всё до запуска графа.
+     */
+    var graphPrepNs = 0L; private set
 
     /**
      * Сверка графа [g] сухим прогоном (CudaDriver.beginCheck): [body] — те же решения хоста и те же запуски, что при записи,

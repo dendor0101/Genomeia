@@ -119,8 +119,8 @@ fun main(args: Array<String>) {
     exitProcess(0) // общий пул воркеров живёт до конца процесса
 }
 
-private const val PARTS = 6
-private val PART_NAMES = arrayOf("заливка", "входы", "карта", "приём", "конец тика", "посреди тика")
+private const val PARTS = 7
+private val PART_NAMES = arrayOf("заливка", "входы", "карта", "приём", "конец тика", "посреди тика", "из карты — подготовка графа")
 private val PHYSICS_PER_GAME_F = io.github.some_example_name.physics.lab.stands.PHYSICS_PER_GAME.toFloat()
 
 private inline fun time(block: () -> Unit): Long { val t = System.nanoTime(); block(); return System.nanoTime() - t }
