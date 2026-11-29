@@ -14,6 +14,7 @@
 use std::sync::Arc;
 
 use crate::params::{BLOCK_STAGE_LIMITS_EARLY, BLOCK_STAGE_LIMITS_LATE, LIMIT_NEAR_HI2, LIMIT_NEAR_LO2, SLOW_CONSTRAINT_PERIOD};
+use crate::solver::blocks::ConstraintBlocks;
 use crate::solver::bones::{project_bone_into, BoneWallHits};
 use crate::solver::kernels::link_max_length;
 use crate::solver::pool::{SharedMut, Workers};
@@ -439,35 +440,25 @@ impl BodyState {
     }
 
     /// `computeSerialBlocks`: тела, у которых частица дотягивается связями (через соседа) дальше соседнего блока, —
-    /// в один поток целиком: их ограничения могли бы задеть частицы блока той же чётности.
+    /// в один поток целиком: их ограничения могли бы задеть частицы блока той же чётности. По блокам, а не по частицам
+    /// (частицы блока — [first_particle[b], first_particle[b + 1]), порядок тот же), узкие прогоны ([narrow_runs]) не
+    /// просматриваются вовсе (Kotlin c149460a, 29.11.2026; на A21s 12 → 2 мс на полную сборку блоков).
     pub fn compute_serial_blocks(&mut self) {
         let layout = self.constraint_blocks.as_mut().unwrap();
         let mut unsafe_run = vec![false; layout.body_runs];
-        let start = &self.baked.vert_start;
-        let other = &self.baked.vert_other;
-        let block = &layout.particle_block;
-        for i in 0..self.n {
-            let run = layout.body_run_of[block[i] as usize] as usize;
-            if unsafe_run[run] {
+        let narrow = narrow_runs(layout, 0);
+        let (start, other) = (&self.baked.vert_start, &self.baked.vert_other);
+        let (block, first) = (&layout.particle_block, &layout.first_particle);
+        for b in 0..layout.block_count {
+            let run = layout.body_run_of[b] as usize;
+            if unsafe_run[run] || narrow[run] {
                 continue;
             }
-            let bi = block[i];
-            let mut far = false;
-            'scan: for s in start[i]..start[i + 1] {
-                let j = other[s as usize] as usize;
-                if (block[j] - bi).abs() > 1 {
-                    far = true;
+            for i in first[b] as usize..first[b + 1] as usize {
+                if reaches_far_block(i, block, start, other) {
+                    unsafe_run[run] = true;
                     break;
                 }
-                for t in start[j]..start[j + 1] {
-                    if (block[other[t as usize] as usize] - bi).abs() > 1 {
-                        far = true;
-                        break 'scan;
-                    }
-                }
-            }
-            if far {
-                unsafe_run[run] = true;
             }
         }
         let mut serial = 0;
@@ -482,7 +473,7 @@ impl BodyState {
 
     /// `computeSerialBlocksFrom`: [compute_serial_blocks] для дописанного тела (append_constraint_blocks) — прогоны
     /// новых блоков (с [first_block]) по их частицам (с [n0]); прогоны прежних блоков не меняются — их частицы и рёбра
-    /// те же.
+    /// те же. По новым блокам, узкие прогоны не просматриваются (как в [compute_serial_blocks]).
     pub fn compute_serial_blocks_from(&mut self, first_block: usize, n0: usize) {
         let layout = self.constraint_blocks.as_mut().unwrap();
         if first_block >= layout.block_count {
@@ -490,32 +481,24 @@ impl BodyState {
         }
         let run_base = layout.body_run_of[first_block] as usize;
         let mut unsafe_run = vec![false; layout.body_runs - run_base];
-        let start = &self.baked.vert_start;
-        let other = &self.baked.vert_other;
-        let block = &layout.particle_block;
-        for i in n0..self.n {
-            let run = layout.body_run_of[block[i] as usize] as usize;
-            // Одиночка, продолжившая последний прежний блок.
-            if run < run_base || unsafe_run[run - run_base] {
+        let narrow = narrow_runs(layout, run_base);
+        let (start, other) = (&self.baked.vert_start, &self.baked.vert_other);
+        let (block, first) = (&layout.particle_block, &layout.first_particle);
+        for b in first_block..layout.block_count {
+            let r = layout.body_run_of[b] as usize;
+            // Одиночки, продолжившие последний прежний блок, — в прежнем блоке, его прогон прежний.
+            if r < run_base {
                 continue;
             }
-            let bi = block[i];
-            let mut far = false;
-            'scan: for s in start[i]..start[i + 1] {
-                let j = other[s as usize] as usize;
-                if (block[j] - bi).abs() > 1 {
-                    far = true;
+            let run = r - run_base;
+            if unsafe_run[run] || narrow[run] {
+                continue;
+            }
+            for i in (first[b] as usize).max(n0)..first[b + 1] as usize {
+                if reaches_far_block(i, block, start, other) {
+                    unsafe_run[run] = true;
                     break;
                 }
-                for t in start[j]..start[j + 1] {
-                    if (block[other[t as usize] as usize] - bi).abs() > 1 {
-                        far = true;
-                        break 'scan;
-                    }
-                }
-            }
-            if far {
-                unsafe_run[run - run_base] = true;
             }
         }
         let mut serial = 0;
@@ -527,6 +510,46 @@ impl BodyState {
         }
         layout.serial_blocks += serial;
     }
+}
+
+/// `reachesFarBlock`: есть ли в двух связях запечённого графа от частицы [i] частица дальше соседнего блока.
+fn reaches_far_block(i: usize, block: &[i32], start: &[i32], other: &[i32]) -> bool {
+    let bi = block[i];
+    for s in start[i]..start[i + 1] {
+        let j = other[s as usize] as usize;
+        if (block[j] - bi).abs() > 1 {
+            return true;
+        }
+        for t in start[j]..start[j + 1] {
+            if (block[other[t as usize] as usize] - bi).abs() > 1 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// `narrowRuns`: прогоны тел (с номера [run_base]), чьи блоки лежат в пределах двух соседних номеров, — дальних соседей
+/// у их частиц нет, просматривать их незачем (Kotlin c149460a, 29.11.2026). Всё, до чего частица дотягивается за две
+/// связи, — того же куска `bakedBodies` (связная часть по всем рёбрам), а блоки куска — только его: тело из нескольких
+/// клеток всегда начинает свой блок, а одиночки, которые делят блок, связей не имеют. Значит, блок соседа — в пределах
+/// [наименьший, наибольший] блок прогона, и при разнице ≤ 1 reaches_far_block ложна у каждой его частицы.
+fn narrow_runs(layout: &ConstraintBlocks, run_base: usize) -> Vec<bool> {
+    let runs = layout.body_runs - run_base;
+    let mut lo = vec![usize::MAX; runs];
+    let mut hi = vec![0usize; runs];
+    let mut seen = vec![false; runs];
+    for b in 0..layout.block_count {
+        let r = layout.body_run_of[b] as usize;
+        if r < run_base {
+            continue;
+        }
+        let r = r - run_base;
+        lo[r] = lo[r].min(b);
+        hi[r] = hi[r].max(b);
+        seen[r] = true;
+    }
+    (0..runs).map(|r| seen[r] && hi[r] - lo[r] <= 1).collect()
 }
 
 /// Поштучный проход по частям кусков без своих параметров (`flowPayment`, `removeJitter`, `restoreJitter`).

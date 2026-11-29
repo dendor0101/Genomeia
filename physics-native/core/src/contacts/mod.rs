@@ -1082,33 +1082,37 @@ impl BoundaryContacts {
 
     /// `resize`: мир уплотнён или загружен из снимка — массивы на частицу заново.
     pub fn resize(&mut self, new_n: usize) {
+        // Массивы на частицу — с запасом ёмкости (crate::capacity): первое новое тело после уплотнения растит их без
+        // нового выделения и копии всех (29.11.2026). Нулевые черновики (кандидаты повреждений, степени) — точно:
+        // grow заводит их заново.
+        use crate::capacity::cap_vec;
         self.n = new_n;
-        self.contact_radius = vec![0.0; new_n];
-        self.bp_x = vec![0.0; new_n];
-        self.bp_y = vec![0.0; new_n];
-        self.bp_sweep = vec![0.0; new_n];
-        self.mark = vec![0; new_n];
-        self.toi = vec![0.0; new_n];
-        self.ccd_parent = vec![0; new_n];
-        self.isl_m = vec![0.0; new_n];
-        self.isl_x = vec![0.0; new_n];
-        self.isl_y = vec![0.0; new_n];
-        self.frc_x = vec![0.0; new_n];
-        self.frc_y = vec![0.0; new_n];
-        self.frc_w = vec![0.0; new_n];
-        self.frc_s = vec![0.0; new_n];
-        self.frc_z = vec![0; new_n];
-        self.frc_stamp = vec![-1; new_n];
+        self.contact_radius = cap_vec(0.0, new_n);
+        self.bp_x = cap_vec(0.0, new_n);
+        self.bp_y = cap_vec(0.0, new_n);
+        self.bp_sweep = cap_vec(0.0, new_n);
+        self.mark = cap_vec(0, new_n);
+        self.toi = cap_vec(0.0, new_n);
+        self.ccd_parent = cap_vec(0, new_n);
+        self.isl_m = cap_vec(0.0, new_n);
+        self.isl_x = cap_vec(0.0, new_n);
+        self.isl_y = cap_vec(0.0, new_n);
+        self.frc_x = cap_vec(0.0, new_n);
+        self.frc_y = cap_vec(0.0, new_n);
+        self.frc_w = cap_vec(0.0, new_n);
+        self.frc_s = cap_vec(0.0, new_n);
+        self.frc_z = cap_vec(0, new_n);
+        self.frc_stamp = cap_vec(-1, new_n);
         self.damage = ContactDamageCandidates::new(new_n);
         self.start_deep = ContactDamageCandidates::new(new_n);
-        self.on_bound = vec![false; new_n];
-        self.vert_slot = vec![-1; new_n];
-        self.verts = vec![0; new_n];
-        self.prev_radius = vec![0.0; new_n];
-        self.prev_bound = vec![false; new_n];
-        self.prev_deg = vec![0; new_n];
+        self.on_bound = cap_vec(false, new_n);
+        self.vert_slot = cap_vec(-1, new_n);
+        self.verts = cap_vec(0, new_n);
+        self.prev_radius = cap_vec(0.0, new_n);
+        self.prev_bound = cap_vec(false, new_n);
+        self.prev_deg = cap_vec(0, new_n);
         self.cfg_deg = vec![0; new_n + 1];
-        self.moved_mark = vec![0; new_n];
+        self.moved_mark = cap_vec(0, new_n);
         self.radius_minimum = ContactRadiusMinimum::new(new_n);
         self.shards = (0..self.shards.len()).map(|_| AnchoredContactGrid::new(new_n)).collect();
         self.lam.clear();

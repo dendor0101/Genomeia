@@ -31,6 +31,10 @@ fun main(args: Array<String>) {
     val workers = args.getOrNull(2)?.toIntOrNull() ?: 1
     val engine = args.getOrNull(3) ?: "kotlin"
     require(engine == "kotlin" || engine == "rust") { "движок: kotlin или rust, а не $engine" }
+    // Порядок круга: old — удаление, уплотнение, потом новое тело (как было до 29.11, числа RUST_PORT.md 28.11);
+    // mid — новое тело посреди разрывов круга, до удаления и уплотнения (как EventCostBench основной сессии с 29.11:
+    // так в игре — рождение организма, пока в списках лежат записи погибших; уплотнение перед ним — редкость).
+    val midAppend = when (val o = args.getOrNull(4) ?: "old") { "old" -> false; "mid" -> true; else -> error("порядок: old или mid, а не $o") }
     require(bodies.size >= 3) { "нужно хотя бы три тела: растущее, удаляемое и прочие" }
     RustEngine.preferRust = engine == "rust"
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
@@ -91,11 +95,23 @@ fun main(args: Array<String>) {
         callNs[4][r] = timeOf { if (drop >= 0) world.removeFree(drop) }; afterNs[4][r] = timeOf { world.step() }
 
         val kr = pickBody(r, 1, grow, bodies.size)
-        callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
-        callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
-        callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }
-        if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
-        afterNs[7][r] = timeOf { world.step() }
+        if (midAppend) {
+            // Копия тела kr — пока в списках записи погибших этого круга; потом прежний экземпляр удаляется, и мир
+            // уплотняется, если набралось.
+            var fresh = -1
+            callNs[7][r] = timeOf { fresh = world.addBody(bodies[kr]) }
+            if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
+            afterNs[7][r] = timeOf { world.step() }
+            callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
+            ids[kr] = fresh
+            callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
+        } else {
+            callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
+            callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
+            callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }
+            if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
+            afterNs[7][r] = timeOf { world.step() }
+        }
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
     }
@@ -103,7 +119,7 @@ fun main(args: Array<String>) {
     fun med(a: LongArray) = a.copyOfRange(from, a.size).sorted().let { it[it.size / 2] } / 1e6
     fun worst(a: LongArray) = a.copyOfRange(from, a.size).max() / 1e6
     val quiet = med(quietNs)
-    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds шаг без событий: медиана %.2f мс".format(quiet))
+    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds порядок=${if (midAppend) "mid" else "old"} шаг без событий: медиана %.2f мс".format(quiet))
     for (k in names.indices) {
         println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
             names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))

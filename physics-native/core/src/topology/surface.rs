@@ -47,21 +47,23 @@ impl LocalSurface {
         probes_enabled: bool,
     ) -> LocalSurface {
         let adj_len = topology.vert_other.len();
+        // С запасом ёмкости (crate::capacity): поверхность нового тела дописывается без копии всей.
+        use crate::capacity::cap_vec;
         LocalSurface {
             scale,
             seal,
             angle_eps,
             probes_enabled,
-            adj: vec![0; adj_len],
-            adj_end: vec![0; n],
-            boundary: vec![0; adj_len],
-            opposite: vec![0; adj_len],
-            boundary_end: vec![0; n],
-            radius: vec![0.0; n],
-            active: vec![false; n],
+            adj: cap_vec(0, adj_len),
+            adj_end: cap_vec(0, n),
+            boundary: cap_vec(0, adj_len),
+            opposite: cap_vec(0, adj_len),
+            boundary_end: cap_vec(0, n),
+            radius: cap_vec(0.0, n),
+            active: cap_vec(false, n),
             active_changed: vec![0; 16],
             active_changed_n: 0,
-            active_changed_mark: vec![false; n],
+            active_changed_mark: cap_vec(false, n),
         }
     }
 

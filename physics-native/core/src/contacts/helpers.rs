@@ -44,7 +44,7 @@ impl AnchoredContactGrid {
             ent_count: 0,
             free_head: -1,
             live: 0,
-            foot_head: vec![-1; n],
+            foot_head: crate::capacity::cap_vec(-1, n),
         }
     }
 
