@@ -20,6 +20,8 @@ import io.github.some_example_name.physics.deviceTickSink
 import io.github.some_example_name.physics.exportJoints
 import io.github.some_example_name.physics.exportTickInput
 import io.github.some_example_name.physics.finishDeviceTick
+import io.github.some_example_name.physics.importDeviceBroadphase
+import io.github.some_example_name.physics.importDeviceBroadphaseMidTick
 import io.github.some_example_name.physics.sleepStamp
 import io.github.some_example_name.physics.structureStamp
 import io.github.some_example_name.physics.velocityFastNow
@@ -84,7 +86,11 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val st = world.state
         st.deviceTickBegin()
         val r = st.deviceTickRefusal()
-        if (r != DEVICE_TAKES) { refusals[r]++; stale = true; staleWhy = UPLOAD_REFUSED; return false }
+        if (r != DEVICE_TAKES) {
+            // Тик считает Kotlin: широкая фаза — с карты, как после её прошлого тика (кусок 29).
+            gpu?.let { g -> st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false) }
+            refusals[r]++; stale = true; staleWhy = UPLOAD_REFUSED; return false
+        }
         val g = open()
         val c = chain!!
         val tStart = System.nanoTime() // время — только для отчёта (timeReport), на логику не влияет
@@ -105,6 +111,9 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         if (upWhy >= 0) {
             uploadWhy[upWhy]++
             val t = System.nanoTime()
+            // Выгрузка берёт широкую фазу у Kotlin: если её вела карта — сперва с карты (кусок 29), тогда заливка идёт без
+            // полной перестройки, как продолжил бы Kotlin без карты.
+            st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
             c.start(st); uploads++
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
             constantsStamp = constants
@@ -143,6 +152,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
                 val from = s - s % 2
                 if (from > 0 && midTick(st, g, c, input, joints, fast, from)) { timeMid += System.nanoTime() - tAfter; return true }
             }
+            // Тик целиком считает Kotlin от начала тика: широкая фаза — из снимка карты на начало тика (кусок 29).
+            st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
             dropped++; lastDrop = why; stale = true; staleWhy = UPLOAD_DROPPED; return false
         }
         accept(st, g)
@@ -216,6 +227,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
                         fast: Boolean, s: Int): Boolean {
         val t0 = System.nanoTime()
+        // Заливка от начала тика: широкая фаза — из снимка карты на начало тика (кусок 29), как её держал бы Kotlin.
+        st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
         c.start(st); uploads++; uploadWhy[UPLOAD_MID_START]++
         stale = true; staleWhy = UPLOAD_MID
         val t1 = System.nanoTime()
@@ -224,6 +237,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val t2 = System.nanoTime()
         accept(st, g)
         acceptMomentum(st, g)
+        // Kotlin продолжает с подшага s: широкая фаза — с карты на этом подшаге (карта уже обновляла пары в этом тике).
+        st.importDeviceBroadphaseMidTick { g.broadphase.state(fromSnapshot = false) }
         val t3 = System.nanoTime()
         st.resumeDeviceTick(s, c.sweepBackwards)
         val t4 = System.nanoTime()

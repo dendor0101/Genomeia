@@ -107,6 +107,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     /** Тик без входов: всё, что после заливки входов тика (это и записывает граф). */
     private fun body(fastAllowed: Boolean) {
+        // Широкая фаза на начало тика — в снимок (кусок 29): отброшенный тик Kotlin считает от неё, а не с полной перестройкой.
+        if (contacts) gpu.broadphase.snapshot()
         gpu.chainTickBegin()
         gpu.tickBegin()
         gpu.momentumBegin()

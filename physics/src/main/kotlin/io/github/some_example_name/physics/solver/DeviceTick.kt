@@ -142,8 +142,9 @@ fun BodyState.finishDeviceTick(backwards: Boolean) {
         // Стадия касаний каждого подшага сверяет контур и снимает «касания устарели» (prepareContactStage, finishContactStage).
         contactsVersion = structureVersion
         contactsStale = false
-        // Привязки широкой фазы Kotlin остались от его последнего тика: при ближайшем подшаге Kotlin — полная перестройка.
-        contacts!!.invalidateBroadphase()
+        // Широкую фазу этого тика вела карта: она годна там, а данные Kotlin — до переноса (importDeviceBroadphase, кусок
+        // 29). Прежде здесь был полный сброс — и биты на тиках после событий расходились с Kotlin без карты (CUDA_PORT.md).
+        contacts!!.broadphaseOnDevice()
     }
     // --- конец solveTick ---
     refreshSurface()
@@ -170,9 +171,8 @@ fun BodyState.resumeDeviceTick(fromStep: Int, backwards: Boolean) {
     islandsLastTick = 0
     islandCellsLastTick = 0
     sweepBackwards = backwards
-    // Привязки широкой фазы Kotlin — от его последнего тика: на подшаге fromStep — полная перестройка (как у тика целиком
-    // за Kotlin после тиков устройства, finishDeviceTick).
-    if (contacts != null && contactsOn) contacts!!.invalidateBroadphase()
+    // Широкая фаза — с карты на подшаге fromStep (устройство перенесло её до вызова, importDeviceBroadphase с valid, кусок
+    // 29): Kotlin продолжает обновлением по месту, как без карты.
     solveSubsteps(DT / SUBSTEPS, null, fromStep)
     refreshSurface()
     applyPlasticity(DT)
@@ -192,6 +192,51 @@ fun BodyState.acceptDeviceMomentum(root: IntArray, tx: DoubleArray, ty: DoubleAr
 
 /** Счётчик засыпаний и пробуждений: сменился — устройство заливает мир заново (как и по structureStamp, deviceVersion). */
 fun BodyState.sleepStamp(): Int = sleep.version
+
+/**
+ * Широкая фаза на устройстве (кусок 29): то, что Kotlin держит после обновления пар, — привязки [n] частиц, подвижные
+ * вершины, записи подвижной и неподвижной сеток (ключ ячейки, вершина), список пар в каноническом порядке.
+ */
+class DeviceBroadphaseState(
+    val n: Int, val bpX: FloatArray, val bpY: FloatArray, val bpSweep: FloatArray, val movers: IntArray,
+    val gridKey: LongArray, val gridV: IntArray, val staticKey: LongArray, val staticV: IntArray,
+    val pairA: IntArray, val pairB: IntArray,
+)
+
+/**
+ * Данные широкой фазы мира — на устройстве (после его тика, finishDeviceTick): прежде чем считать самому (отказ,
+ * отброшенный тик, продолжение посреди тика) или выгружать мир, Kotlin забирает их ([importDeviceBroadphase]).
+ */
+fun BodyState.broadphaseOnDevice(): Boolean = contacts?.heldByDevice == true
+
+/**
+ * Перенести широкую фазу с устройства [s] (кусок 29). [valid] — устройство уже обновляло пары в этом тике (продолжение
+ * посреди тика): признаки годности ставятся; иначе — как есть, их сбрасывают события Kotlin между тиками. Если обе части
+ * всё равно перестраиваются целиком (признаки сброшены) или мир сменил число частиц (новое тело, уплотнение — тогда они
+ * сброшены), данные не нужны и не переносятся.
+ */
+fun BodyState.importDeviceBroadphase(s: () -> DeviceBroadphaseState, valid: Boolean) {
+    val ct = contacts ?: return
+    if (!ct.heldByDevice) return
+    if (!valid && !ct.bpValid && !ct.staticValid) { ct.dropDeviceBroadphase(); return }
+    val x = s()
+    if (x.n != n) {
+        check(!ct.bpValid && !ct.staticValid) { "широкая фаза с карты на ${x.n} частиц, а в мире $n, и она годна" }
+        ct.dropDeviceBroadphase(); return
+    }
+    ct.importBroadphase(n, x.bpX, x.bpY, x.bpSweep, x.movers, x.gridKey, x.gridV, x.staticKey, x.staticV, x.pairA, x.pairB, valid)
+}
+
+/**
+ * Событие посреди тика (кусок 29): устройство посчитало подшаги до него, обновляя пары, — его широкая фаза на этом
+ * подшаге годна; Kotlin берёт её и продолжает тик ([resumeDeviceTick]) обновлением по месту, как без устройства.
+ */
+fun BodyState.importDeviceBroadphaseMidTick(s: () -> DeviceBroadphaseState) {
+    val ct = contacts ?: return
+    if (!contactsOn) return
+    ct.broadphaseOnDevice()
+    importDeviceBroadphase(s, valid = true)
+}
 
 /**
  * Отпечаток постоянных мира, которые устройство берёт только при заливке: признаки (множители клеток, мягкость, волокна,

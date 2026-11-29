@@ -187,6 +187,23 @@ extern "C" __global__ void bp_room(int phase) {
 // (its first update may be full) went launch by launch. A launch is in the graph.
 extern "C" __global__ void bp_set_full(int full) { if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_FULL] = full; }
 
+// The state of the broad phase at the start of a tick (piece 29), copied aside: the anchors, the movers, the entries of
+// both grids, the list of pairs and all the counts. A tick the host drops after the card has run it (an event on substeps
+// 0-1, a joint, a bone at the frame) is counted by Kotlin from the start of the tick - and Kotlin takes this state, as it
+// would have it after its own previous tick, instead of a full rebuild (a full rebuild finds other pairs: other bits).
+// Between updates the list of pairs is oldA/oldB (BP_OLD): an upload puts Kotlin's list there and pairA/pairB stay empty
+// until the first update; after an update bp_roll makes the two the same.
+extern "C" __global__ void bp_snapshot(float* sx, float* sy, float* sSweep, unsigned long long* sMovers,
+                                       unsigned long long* sGKey, int* sGV, unsigned long long* sSKey, int* sSV,
+                                       int* sPairA, int* sPairB, int* sCount) {
+    GRID_EACH(i, P.n) { sx[i] = P.bpX[i]; sy[i] = P.bpY[i]; sSweep[i] = P.bpSweep[i]; }
+    GRID_EACH(i, P.count[BP_MOVERS]) sMovers[i] = P.moverKey[i];
+    GRID_EACH(i, P.count[BP_GRID]) { sGKey[i] = P.gKey[i]; sGV[i] = P.gV[i]; }
+    GRID_EACH(i, P.count[BP_STATIC]) { sSKey[i] = P.sKey[i]; sSV[i] = P.sV[i]; }
+    GRID_EACH(i, P.count[BP_OLD]) { sPairA[i] = P.oldA[i]; sPairB[i] = P.oldB[i]; }
+    if (blockIdx.x == 0 && threadIdx.x < BP_COUNTS) sCount[threadIdx.x] = P.count[threadIdx.x];
+}
+
 // A full rebuild: the moved flags of all contour cells cleared, the movable ones flagged (movers, sorted next).
 extern "C" __global__ void bp_begin() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;

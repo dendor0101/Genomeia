@@ -119,7 +119,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         dNV2 = iz(roomEntries)
         dSKey = l(x.staticKey, roomStatic); dSV = iRoom(x.staticV, roomStatic); dSKey2 = lz(roomStatic)
         dSV2 = iz(roomStatic)
-        iRoom(x.pairA, oldCap); iRoom(x.pairB, oldCap); dPFlag = iz(oldCap); dPStart = iz(oldCap)
+        dOldA = iRoom(x.pairA, oldCap); dOldB = iRoom(x.pairB, oldCap); dPFlag = iz(oldCap); dPStart = iz(oldCap)
         lz(oldCap)
         dQNew = iz(v1); dQLow = iz(v1); dQNewStart = iz(v1); dQLowStart = iz(v1)
         lz(roomPairs); dLowKey = lz(roomPairs); dLowKey2 = lz(roomPairs)
@@ -132,6 +132,12 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         // Сканы — по месту самого длинного сканируемого массива (вершины, записи сетки, старые пары), плитками по 4096.
         scanTiles = maxOf(1, (maxOf(v1, roomEntries, oldCap) + GSCAN_TILE - 1) / GSCAN_TILE)
         dScanPart = pool.take(4L * scanTiles) // не поле PairWorld: мимо списка указателей мира
+        // Снимок состояния на начало тика (кусок 29) — тоже мимо списка указателей: привязки, подвижные, записи сеток, пары,
+        // счётчики (место — как у самих массивов).
+        snapX = pool.take(4L * n); snapY = pool.take(4L * n); snapSweep = pool.take(4L * n); snapMovers = pool.take(8L * v1)
+        snapGKey = pool.take(8L * roomEntries); snapGV = pool.take(4L * roomEntries)
+        snapSKey = pool.take(8L * roomStatic); snapSV = pool.take(4L * roomStatic)
+        snapPairA = pool.take(4L * roomPairs); snapPairB = pool.take(4L * roomPairs); snapCount = pool.take(4L * COUNTS)
         val ints = intArrayOf(n, verts, (x.cellGroup != null).i(), x.restTouchOn.i(), roomEntries, roomStatic, roomPairs)
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
         pool.flush()
@@ -276,6 +282,42 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
 
     private var oldCap = 0
     private val setFullKernel = fn("bp_set_full")
+    private val snapshotKernel = fn("bp_snapshot")
+    private var snapX = 0L; private var snapY = 0L; private var snapSweep = 0L; private var snapMovers = 0L
+    private var snapGKey = 0L; private var snapGV = 0L; private var snapSKey = 0L; private var snapSV = 0L
+    private var snapPairA = 0L; private var snapPairB = 0L; private var snapCount = 0L
+    /** Список пар между обновлениями (oldA/oldB, счётчик OLD): заливка кладёт сюда список Kotlin, bp_roll — новый. */
+    private var dOldA = 0L; private var dOldB = 0L
+
+    /**
+     * Состояние широкой фазы на начало тика — в снимок (кусок 29, bp_snapshot): тик, который карта посчитала, а хост
+     * отбросил, Kotlin считает от начала тика с этим состоянием, а не с полной перестройкой. Запуск — в графе тика.
+     */
+    fun snapshot() = MemoryStack.stackPush().use { stack ->
+        val room = maxOf(n, roomEntries, roomStatic, roomPairs, 1)
+        cu.launch(snapshotKernel, minOf((room + THREADS - 1) / THREADS, CudaSubstep.GRID_CAP), THREADS, 0,
+            KernelArgs(stack, 11).ptr(snapX).ptr(snapY).ptr(snapSweep).ptr(snapMovers).ptr(snapGKey).ptr(snapGV)
+                .ptr(snapSKey).ptr(snapSV).ptr(snapPairA).ptr(snapPairB).ptr(snapCount).done())
+    }
+
+    /**
+     * Состояние широкой фазы на карте — нынешнее или снимок на начало тика ([fromSnapshot]): то, что Kotlin держит после
+     * обновления пар (BodyState.importDeviceBroadphase, кусок 29).
+     */
+    fun state(fromSnapshot: Boolean): io.github.some_example_name.physics.DeviceBroadphaseState {
+        val c = IntArray(COUNTS); cu.readInts(if (fromSnapshot) snapCount else dCount, c)
+        fun f(live: Long, snap: Long, count: Int) = FloatArray(count).also { if (count > 0) cu.readFloats(if (fromSnapshot) snap else live, it, count) }
+        fun i(live: Long, snap: Long, count: Int) = IntArray(count).also { if (count > 0) cu.readInts(if (fromSnapshot) snap else live, it, count) }
+        fun l(live: Long, snap: Long, count: Int) = LongArray(count).also { if (count > 0) cu.readLongs(if (fromSnapshot) snap else live, it, count) }
+        val movers = l(dMoverKey, snapMovers, c[MOVERS])
+        return io.github.some_example_name.physics.DeviceBroadphaseState(
+            n = n, bpX = f(dBpX, snapX, n), bpY = f(dBpY, snapY, n), bpSweep = f(dBpSweep, snapSweep, n),
+            movers = IntArray(movers.size) { movers[it].toInt() },
+            gridKey = l(dGKey, snapGKey, c[GRID]), gridV = i(dGV, snapGV, c[GRID]),
+            staticKey = l(dSKey, snapSKey, c[STATIC]), staticV = i(dSV, snapSV, c[STATIC]),
+            pairA = i(dOldA, snapPairA, c[OLD]), pairB = i(dOldB, snapPairB, c[OLD]),
+        )
+    }
 
     /**
      * Обновление над тем, что уже на карте (залито [upload] с resident = true): [full] и [staticRebuild] — как решил бы

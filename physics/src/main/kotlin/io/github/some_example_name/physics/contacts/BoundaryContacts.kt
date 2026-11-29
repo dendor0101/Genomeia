@@ -1539,6 +1539,52 @@ class BoundaryContacts(
     fun invalidateStatic() { staticValid = false }
 
     /**
+     * Широкую фазу ведёт карта (CUDA, кусок 29): тик посчитан там, её состояние годно, а здесь данные прежние, пока их не
+     * перенесут ([importBroadphase]). Признаки годности ставятся, как поставило бы обновление пар этого тика здесь; события
+     * между тиками сбрасывают их как обычно. Прежде после каждого тика карты широкая фаза сбрасывалась целиком — и следующее
+     * обновление (у карты или у Kotlin) перестраивало её полностью: другие пары, чем у обновления по месту без карты.
+     */
+    internal fun broadphaseOnDevice() { bpValid = true; staticValid = true; heldByDevice = true }
+
+    /** Данные широкой фазы — на карте ([broadphaseOnDevice]), здесь — прежние до [importBroadphase]. */
+    internal var heldByDevice = false; private set
+
+    /**
+     * Широкая фаза с карты (кусок 29): привязки ([n] частиц), подвижные вершины, записи подвижной и неподвижной сеток и
+     * список пар — как после обновления здесь. Карта ведёт ту же широкую фазу тем же законом (сцены сверки — побитово),
+     * поэтому дальше обновление по месту здесь даёт то же, что дало бы без карты. Порядок записей в ячейке на пары не влияет
+     * (список пар каноничен); слот записи покоя пары — «ещё не искали» (−2): ленивый поиск по той же таблице даёт тот же.
+     * [valid] — признаки годны (продолжение посреди тика: карта уже обновляла пары); иначе — как есть (их сбрасывают события).
+     */
+    internal fun importBroadphase(n: Int, ax: FloatArray, ay: FloatArray, sweep: FloatArray, moverList: IntArray,
+                                  gridKey: LongArray, gridV: IntArray, staticKey: LongArray, staticV: IntArray,
+                                  pa: IntArray, pb: IntArray, valid: Boolean) {
+        if (bpX.size < n) { bpX = FloatArray(n); bpY = FloatArray(n); bpSweep = FloatArray(n) }
+        System.arraycopy(ax, 0, bpX, 0, n); System.arraycopy(ay, 0, bpY, 0, n); System.arraycopy(sweep, 0, bpSweep, 0, n)
+        if (movers.size < moverList.size) movers = IntArray(moverList.size)
+        System.arraycopy(moverList, 0, movers, 0, moverList.size); moverCount = moverList.size
+        for (g in shards) g.clear()
+        for (k in gridKey.indices) shards[shardOf(gridKey[k])].insert(gridV[k], gridKey[k])
+        // Неподвижная сетка: вершины — отметками, их число — до записей (под него таблица сетки).
+        if (inStatic.size != this.n) inStatic = BooleanArray(this.n) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        var verts = 0
+        for (v in staticV) if (!inStatic[v]) { inStatic[v] = true; verts++ }
+        staticCount = verts; inStaticAny = verts > 0
+        staticGrid.begin(verts)
+        for (k in staticKey.indices) staticGrid.insert(staticKey[k], staticV[k])
+        if (pairA.size < pa.size) { pairA = IntArray(pa.size); pairB = IntArray(pa.size) }
+        System.arraycopy(pa, 0, pairA, 0, pa.size); System.arraycopy(pb, 0, pairB, 0, pb.size); pairN = pa.size
+        if (nearRestSlot.size < pairN) nearRestSlot = nearRestSlot.copyOf(pairN * 2)
+        java.util.Arrays.fill(nearRestSlot, 0, pairN, -2)
+        ensureNearCapacity()
+        if (valid) { bpValid = true; staticValid = true }
+        heldByDevice = false
+    }
+
+    /** Данные широкой фазы карты не переносятся (здесь всё равно полная перестройка): ведёт снова Kotlin. */
+    internal fun dropDeviceBroadphase() { heldByDevice = false }
+
+    /**
      * НЕПОДВИЖНАЯ СЕТКА: вершины контура с invMass = 0 (спящие тела, мёртвые клетки).
      * Сдвинуться они не могут, поэтому раскладываются по ячейкам один раз, а не при
      * каждой перестройке кандидатов. Сбрасывается вместе с любым изменением массы или
