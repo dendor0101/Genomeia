@@ -15,10 +15,21 @@ package io.github.some_example_name.physics
  * и без выделений памяти при массовом разрушении.
  */
 internal class ContactDamageCandidates(capacity: Int) {
-    val ids = IntArray(capacity)
-    private val marked = BooleanArray(capacity)
+    var ids = IntArray(capacity); private set
+    private var marked = BooleanArray(capacity)
     var count = 0
         private set
+
+    /**
+     * Мир дописал частицы до [n] (BoundaryContacts.grow): список пуст, как новый (прежде он и заводился новым), а место
+     * под частицы растёт с запасом (Capacity.kt) — без выделения на весь мир при каждом новом теле.
+     */
+    fun grow(n: Int) {
+        clear()
+        if (marked.size >= n) return
+        val cap = grownCapacity(marked.size, n)
+        ids = IntArray(cap); marked = BooleanArray(cap)
+    }
 
     fun add(v: Int) {
         if (marked[v]) return

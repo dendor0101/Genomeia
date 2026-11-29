@@ -137,9 +137,9 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         triEdge = IntArray(tc * 3)
         for (t in 0 until tc) {
             val a = body.triA[t]; val b = body.triB[t]; val c = body.triC[t]
-            triEdge[3 * t] = edgeIndex(edgeKeys, a, b)
-            triEdge[3 * t + 1] = edgeIndex(edgeKeys, b, c)
-            triEdge[3 * t + 2] = edgeIndex(edgeKeys, c, a)
+            triEdge[3 * t] = edgeIndex(edgeKeys, m, a, b)
+            triEdge[3 * t + 1] = edgeIndex(edgeKeys, m, b, c)
+            triEdge[3 * t + 2] = edgeIndex(edgeKeys, m, c, a)
         }
         useInit = IntArray(m)
         for (e in triEdge) if (e >= 0) useInit[e]++
@@ -213,77 +213,86 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         for (k in uniq.indices) if (k == 0 || uniq[k] != uniq[k - 1]) uniq[m1++] = uniq[k]
         val m0 = edgeCount; val m = m0 + m1
         check(m1 == 0 || m0 == 0 || uniq[0] > edgeKeys[m0 - 1]) { "новое тело обязано идти после прежних" }
-        edgeKeys = edgeKeys.copyOf(m); System.arraycopy(uniq, 0, edgeKeys, m0, m1)
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026): прежде каждый массив копировался точно под новый размер, а начала строк
+        // (edgeTriStart, vertStart, vertexTriStart) — ещё раз целиком под счётчики заполнения: проход по миру на каждое
+        // новое тело (16 из 88 мс вызова на S24 при 100k). Теперь массивы растут в полтора раза и изредка, места нового
+        // тела пишутся явно, счётчики заполнения — только по его рёбрам и частицам (у треугольников и связей нового тела
+        // лишь новые частицы и рёбра). Живые длины — edgeCount, число частиц и треугольников описания; поиск ребра —
+        // в [0, edgeCount). Признаки нерождённого (edgeUnborn, triUnborn) — точно по длине, как прежде: их размер —
+        // признак «заведён» (isUnborn, снимок).
+        fun cap(have: Int, need: Int) = grownCapacity(have, need)
+        edgeKeys = edgeKeys.atLeast(cap(edgeKeys.size, m)); System.arraycopy(uniq, 0, edgeKeys, m0, m1)
         edgeCount = m
-        linkEdge = linkEdge.copyOf(lc)
+        linkEdge = linkEdge.atLeast(cap(linkEdge.size, lc))
         for (k in l0 until lc) linkEdge[k] = m0 + java.util.Arrays.binarySearch(uniq, 0, m1, keys[k - l0])
 
-        triEdge = triEdge.copyOf(tc * 3)
+        triEdge = triEdge.atLeast(cap(triEdge.size, tc * 3))
         for (t in t0 until tc) {
             val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
-            triEdge[3 * t] = edgeIndex(edgeKeys, a, b)
-            triEdge[3 * t + 1] = edgeIndex(edgeKeys, b, c)
-            triEdge[3 * t + 2] = edgeIndex(edgeKeys, c, a)
+            triEdge[3 * t] = edgeIndex(edgeKeys, m, a, b)
+            triEdge[3 * t + 1] = edgeIndex(edgeKeys, m, b, c)
+            triEdge[3 * t + 2] = edgeIndex(edgeKeys, m, c, a)
         }
-        useInit = useInit.copyOf(m)
+        useInit = useInit.atLeast(cap(useInit.size, m)); java.util.Arrays.fill(useInit, m0, m, 0)
         for (q in 3 * t0 until 3 * tc) { val e = triEdge[q]; if (e >= 0) useInit[e]++ }
-        edgeTriStart = edgeTriStart.copyOf(m + 1)
+        edgeTriStart = edgeTriStart.atLeast(cap(edgeTriStart.size, m + 1))
         for (e in m0 until m) edgeTriStart[e + 1] = edgeTriStart[e] + useInit[e]
-        edgeTris = edgeTris.copyOf(edgeTriStart[m])
+        edgeTris = edgeTris.atLeast(cap(edgeTris.size, edgeTriStart[m]))
         run {
-            val fill = edgeTriStart.copyOf()
+            val fill = edgeTriStart.copyOfRange(m0, m + 1)
             for (q in 3 * t0 until 3 * tc) {
                 val e = triEdge[q]
-                if (e >= 0) edgeTris[fill[e]++] = q / 3
+                if (e >= 0) edgeTris[fill[e - m0]++] = q / 3
             }
         }
 
         val deg = IntArray(n - n0)
         for (e in m0 until m) { deg[(edgeKeys[e] ushr 32).toInt() - n0]++; deg[edgeKeys[e].toInt() - n0]++ }
-        vertStart = vertStart.copyOf(n + 1)
+        vertStart = vertStart.atLeast(cap(vertStart.size, n + 1))
         for (i in n0 until n) vertStart[i + 1] = vertStart[i] + deg[i - n0]
-        vertOther = vertOther.copyOf(vertStart[n]); vertEdge = vertEdge.copyOf(vertStart[n])
+        vertOther = vertOther.atLeast(cap(vertOther.size, vertStart[n])); vertEdge = vertEdge.atLeast(cap(vertEdge.size, vertStart[n]))
         run {
-            val fill = vertStart.copyOf()
+            val fill = vertStart.copyOfRange(n0, n + 1)
             for (e in m0 until m) {
                 val u = (edgeKeys[e] ushr 32).toInt(); val v = edgeKeys[e].toInt()
-                vertOther[fill[u]] = v; vertEdge[fill[u]++] = e
-                vertOther[fill[v]] = u; vertEdge[fill[v]++] = e
+                vertOther[fill[u - n0]] = v; vertEdge[fill[u - n0]++] = e
+                vertOther[fill[v - n0]] = u; vertEdge[fill[v - n0]++] = e
             }
         }
 
-        vertexTriStart = vertexTriStart.copyOf(n + 1)
+        vertexTriStart = vertexTriStart.atLeast(cap(vertexTriStart.size, n + 1))
+        java.util.Arrays.fill(vertexTriStart, n0 + 1, n + 1, 0)
         for (t in t0 until tc) {
             vertexTriStart[combined.triA[t] + 1]++
             vertexTriStart[combined.triB[t] + 1]++
             vertexTriStart[combined.triC[t] + 1]++
         }
         for (v in n0 until n) vertexTriStart[v + 1] += vertexTriStart[v]
-        vertexTriangles = vertexTriangles.copyOf(tc * 3)
-        restAngles = restAngles.copyOf(tc * 3)
+        vertexTriangles = vertexTriangles.atLeast(cap(vertexTriangles.size, tc * 3))
+        restAngles = restAngles.atLeast(cap(restAngles.size, tc * 3))
         run {
-            val fillTri = vertexTriStart.copyOf()
+            val fillTri = vertexTriStart.copyOfRange(n0, n + 1)
             for (t in t0 until tc) {
                 val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
-                vertexTriangles[fillTri[a]++] = 3 * t
-                vertexTriangles[fillTri[b]++] = 3 * t + 1
-                vertexTriangles[fillTri[c]++] = 3 * t + 2
+                vertexTriangles[fillTri[a - n0]++] = 3 * t
+                vertexTriangles[fillTri[b - n0]++] = 3 * t + 1
+                vertexTriangles[fillTri[c - n0]++] = 3 * t + 2
                 restAngles[3 * t] = angle(a, b, c)
                 restAngles[3 * t + 1] = angle(b, a, c)
                 restAngles[3 * t + 2] = angle(c, a, b)
             }
         }
 
-        edgeDead = edgeDead.copyOf(m)
+        edgeDead = edgeDead.atLeast(cap(edgeDead.size, m)); java.util.Arrays.fill(edgeDead, m0, m, false)
         edgeUnborn = edgeUnborn.copyOf(m)
         triUnborn = triUnborn.copyOf(tc)
-        triAlive = triAlive.copyOf(tc).also { java.util.Arrays.fill(it, t0, tc, true) }
-        invertedTicks = invertedTicks.copyOf(tc)
+        triAlive = triAlive.atLeast(cap(triAlive.size, tc)); java.util.Arrays.fill(triAlive, t0, tc, true)
+        invertedTicks = invertedTicks.atLeast(cap(invertedTicks.size, tc)); java.util.Arrays.fill(invertedTicks, t0, tc, 0)
         liveTriangleCount += tc - t0
-        triUse = triUse.copyOf(m)
+        triUse = triUse.atLeast(cap(triUse.size, m))
         for (e in m0 until m) { triUse[e] = useInit[e]; if (triUse[e] == 0) bareEdges++ }
-        dirtyVertices = dirtyVertices.copyOf(n)
-        dirty = dirty.copyOf(n)
+        dirtyVertices = dirtyVertices.atLeast(cap(dirtyVertices.size, n))
+        dirty = dirty.atLeast(cap(dirty.size, n)); java.util.Arrays.fill(dirty, n0, n, false)
     }
 
     /**
@@ -302,9 +311,13 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         var m = 0
         for (e in 0 until old.edgeCount) if (eNew[e] >= 0) m++
         edgeCount = m
-        edgeKeys = LongArray(m); useInit = IntArray(m); triUse = IntArray(m); edgeDead = BooleanArray(m)
+        // ЁМКОСТЬ ПРЕЖНЕЙ ТОПОЛОГИИ (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы все
+        // массивы заново. Живые длины те же; признаки нерождённого — точно, как прежде (их размер — признак «заведён»).
+        fun cap(old: Int, need: Int) = maxOf(old, need)
+        edgeKeys = LongArray(cap(old.edgeKeys.size, m)); useInit = IntArray(cap(old.useInit.size, m))
+        triUse = IntArray(cap(old.triUse.size, m)); edgeDead = BooleanArray(cap(old.edgeDead.size, m))
         edgeUnborn = BooleanArray(if (old.edgeUnborn.size >= old.edgeCount) m else 0)
-        edgeTriStart = IntArray(m + 1)
+        edgeTriStart = IntArray(cap(old.edgeTriStart.size, m + 1))
         for (e in 0 until old.edgeCount) {
             val k = eNew[e]
             if (k < 0) continue
@@ -313,17 +326,17 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             if (edgeUnborn.isNotEmpty()) edgeUnborn[k] = old.edgeUnborn[e]
             edgeTriStart[k + 1] = edgeTriStart[k] + (old.edgeTriStart[e + 1] - old.edgeTriStart[e])
         }
-        edgeTris = IntArray(edgeTriStart[m])
+        edgeTris = IntArray(cap(old.edgeTris.size, edgeTriStart[m]))
         for (e in 0 until old.edgeCount) {
             val k = eNew[e]
             if (k < 0) continue
             var w = edgeTriStart[k]
             for (s in old.edgeTriStart[e] until old.edgeTriStart[e + 1]) edgeTris[w++] = tNew[old.edgeTris[s]]
         }
-        linkEdge = IntArray(body.linkCount)
+        linkEdge = IntArray(cap(old.linkEdge.size, body.linkCount))
         run { var l = 0; for (o in linkKept.indices) if (linkKept[o]) linkEdge[l++] = eNew[old.linkEdge[o]] }
-        triEdge = IntArray(tc * 3); restAngles = FloatArray(tc * 3)
-        triAlive = BooleanArray(tc); invertedTicks = ByteArray(tc)
+        triEdge = IntArray(cap(old.triEdge.size, tc * 3)); restAngles = FloatArray(cap(old.restAngles.size, tc * 3))
+        triAlive = BooleanArray(cap(old.triAlive.size, tc)); invertedTicks = ByteArray(cap(old.invertedTicks.size, tc))
         triUnborn = BooleanArray(if (old.triUnborn.size >= old.body.triCount) tc else 0)
         for (t in 0 until old.body.triCount) {
             val k = tNew[t]
@@ -336,14 +349,15 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             triAlive[k] = old.triAlive[t]; invertedTicks[k] = old.invertedTicks[t]
             if (triUnborn.isNotEmpty()) triUnborn[k] = old.triUnborn[t]
         }
-        vertStart = IntArray(n + 1); vertexTriStart = IntArray(n + 1)
+        vertStart = IntArray(cap(old.vertStart.size, n + 1)); vertexTriStart = IntArray(cap(old.vertexTriStart.size, n + 1))
         for (i in 0 until old.body.count) {
             val j = pNew[i]
             if (j < 0) continue
             vertStart[j + 1] = vertStart[j] + (old.vertStart[i + 1] - old.vertStart[i])
             vertexTriStart[j + 1] = vertexTriStart[j] + (old.vertexTriStart[i + 1] - old.vertexTriStart[i])
         }
-        vertOther = IntArray(vertStart[n]); vertEdge = IntArray(vertStart[n]); vertexTriangles = IntArray(vertexTriStart[n])
+        vertOther = IntArray(cap(old.vertOther.size, vertStart[n])); vertEdge = IntArray(cap(old.vertEdge.size, vertStart[n]))
+        vertexTriangles = IntArray(cap(old.vertexTriangles.size, vertexTriStart[n]))
         for (i in 0 until old.body.count) {
             val j = pNew[i]
             if (j < 0) continue
@@ -361,7 +375,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         for (k in 0 until tc) if (triAlive[k]) liveTriangleCount++
         bareEdges = 0
         for (k in 0 until m) if (!edgeDead[k] && triUse[k] == 0) bareEdges++
-        dirtyVertices = IntArray(n); dirty = BooleanArray(n); dirtyCount = 0
+        dirtyVertices = IntArray(cap(old.dirtyVertices.size, n)); dirty = BooleanArray(cap(old.dirty.size, n)); dirtyCount = 0
     }
 
     /** Изменяемое состояние в снимок мира (WorldSnapshot): структура выводится из описания. */
@@ -435,16 +449,18 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     /** Топология снова целая. */
     fun restore() {
         clearDirty()
-        edgeDead.fill(false)
+        // Живые длины — edgeCount и число треугольников описания: массивы с запасом ёмкости (Capacity.kt).
+        val tc = body.triCount
+        java.util.Arrays.fill(edgeDead, 0, edgeCount, false)
         edgeUnborn.fill(false); triUnborn.fill(false)
-        triAlive.fill(true)
+        java.util.Arrays.fill(triAlive, 0, tc, true)
         triangleRevision++
-        invertedTicks.fill(0)
-        liveTriangleCount = body.triCount
+        java.util.Arrays.fill(invertedTicks, 0, tc, 0)
+        liveTriangleCount = tc
         trianglesGone = 0
-        useInit.copyInto(triUse)
+        useInit.copyInto(triUse, 0, 0, edgeCount)
         bareEdges = 0
-        for (e in triUse.indices) if (triUse[e] == 0) bareEdges++
+        for (e in 0 until edgeCount) if (triUse[e] == 0) bareEdges++
     }
 
     /**
@@ -515,9 +531,10 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     private companion object {
         fun key(a: Int, b: Int): Long = (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
 
-        fun edgeIndex(edgeKeys: LongArray, a: Int, b: Int): Int {
+        /** Ребро пары ([a], [b]) среди первых [count] ключей (массив ключей — с запасом ёмкости), −1 — нет такого. */
+        fun edgeIndex(edgeKeys: LongArray, count: Int, a: Int, b: Int): Int {
             if (a == b) return -1
-            val i = java.util.Arrays.binarySearch(edgeKeys, key(a, b))
+            val i = java.util.Arrays.binarySearch(edgeKeys, 0, count, key(a, b))
             return if (i >= 0) i else -1
         }
     }

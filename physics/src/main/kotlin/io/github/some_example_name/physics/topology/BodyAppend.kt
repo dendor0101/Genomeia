@@ -110,36 +110,42 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // разрывов списки уплотняются, а блоки решателя индексируют треугольник постоянным
     // номером (triId). Урезанная ёмкость падала за границу массива на первом же
     // дописывании после разрыва (RuntimeWorldCheck 25.10).
+    // ЁМКОСТЬ С ЗАПАСОМ (Capacity.kt, 29.11.2026): прежде списки копировались точно под число связей и треугольников
+    // описания на каждом новом теле. Нужно — не меньше этого числа (по номеру треугольника описания живёт его место в
+    // блоках), растёт — в полтора раза. Массивы по номеру записи, чья ДЛИНА важна поведению (conGrowTarget, conGrowAge,
+    // conFiberC2: окно коротких массивов, DeferredPacking.auxListsShort), растут по числу связей описания, как прежде, а
+    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело либо пишет само, либо наследует
+    // как прежде (хвост — DeferredPacking.recordTail*); за прежней точной длиной они нули, как у копии.
     val addLinks = lc - l0
-    val lnkCap = lnkA.size + addLinks
-    lnkA = lnkA.copyOf(lnkCap); lnkB = lnkB.copyOf(lnkCap); lnkEdge = lnkEdge.copyOf(lnkCap)
+    val lnkCap = grownCapacity(lnkA.size, lc)
+    lnkA = lnkA.atLeast(lnkCap); lnkB = lnkB.atLeast(lnkCap); lnkEdge = lnkEdge.atLeast(lnkCap)
     for (k in 0 until addLinks) {
         lnkA[lnk0 + k] = body.linkA[l0 + k]; lnkB[lnk0 + k] = body.linkB[l0 + k]
         lnkEdge[lnk0 + k] = baked.linkEdge[l0 + k]
     }
     lnkCount = lnk0 + addLinks
     val addTris = tc - t0
-    val triCap = triA.size + addTris
-    triA = triA.copyOf(triCap); triB = triB.copyOf(triCap); triC = triC.copyOf(triCap)
-    triRestArea2 = triRestArea2.copyOf(triCap); triId = triId.copyOf(triCap)
-    triMuscle = triMuscle.copyOf(triCap); triInverted = triInverted.copyOf(triCap)
-    triCellScale = triCellScale.copyOf(triCap).also { java.util.Arrays.fill(it, tri0, triCap, 1f) }
-    triSoftness = triSoftness.copyOf(triCap).also { java.util.Arrays.fill(it, tri0, triCap, 1f) }
-    if (triHold.isNotEmpty()) triHold = triHold.copyOf(maxOf(triHold.size, triCap))
+    val triCap = grownCapacity(triA.size, tc)
+    triA = triA.atLeast(triCap); triB = triB.atLeast(triCap); triC = triC.atLeast(triCap)
+    triRestArea2 = triRestArea2.atLeast(triCap); triId = triId.atLeast(triCap)
+    triMuscle = triMuscle.atLeast(triCap); triInverted = triInverted.atLeast(triCap)
+    triCellScale = triCellScale.atLeast(triCap); triSoftness = triSoftness.atLeast(triCap)
+    if (triHold.isNotEmpty()) triHold = triHold.atLeast(triCap)
     for (k in 0 until addTris) {
         val t = tri0 + k
         triA[t] = body.triA[t0 + k]; triB[t] = body.triB[t0 + k]; triC[t] = body.triC[t0 + k]
         triRestArea2[t] = body.triRestArea2[t0 + k]; triId[t] = t0 + k
         triMuscle[t] = muscleOfTri(triA[t], triB[t], triC[t])
+        // Множители 1, как прежде; инверсии нет — у прежней раскладки хвост погашен (compactTriangles).
+        triCellScale[t] = 1f; triSoftness[t] = 1f; triInverted[t] = false
     }
     triCount = tri0 + addTris
 
     // --- связи решателя: внутрикостные не создаются, как в fillConstraints ---
-    val conCap = conA.size + addLinks
-    conA = conA.copyOf(conCap); conB = conB.copyOf(conCap); conRest = conRest.copyOf(conCap)
-    conMuscle = conMuscle.copyOf(conCap); conEdge = conEdge.copyOf(conCap)
-    conCellScale = conCellScale.copyOf(conCap).also { java.util.Arrays.fill(it, con0, conCap, 1f) }
-    conSoftness = conSoftness.copyOf(conCap).also { java.util.Arrays.fill(it, con0, conCap, 1f) }
+    val conCap = grownCapacity(conA.size, lc)
+    conA = conA.atLeast(conCap); conB = conB.atLeast(conCap); conRest = conRest.atLeast(conCap)
+    conMuscle = conMuscle.atLeast(conCap); conEdge = conEdge.atLeast(conCap)
+    conCellScale = conCellScale.atLeast(conCap); conSoftness = conSoftness.atLeast(conCap)
     var c = con0
     for (k in lnk0 until lnkCount) {
         val i = lnkA[k]; val j = lnkB[k]
@@ -152,12 +158,13 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         c++
     }
     conCount = c
-    linkTorn = linkTorn.copyOf(conCap); conDead = conDead.copyOf(conCap)
-    conBoundary = conBoundary.copyOf(conCap); conTendon = conTendon.copyOf(conCap)
-    if (conHold.isNotEmpty()) conHold = conHold.copyOf(maxOf(conHold.size, conCap))
+    java.util.Arrays.fill(conCellScale, con0, conCount, 1f); java.util.Arrays.fill(conSoftness, con0, conCount, 1f)
+    linkTorn = linkTorn.atLeast(conCap); conDead = conDead.atLeast(conCap)
+    conBoundary = conBoundary.atLeast(conCap); conTendon = conTendon.atLeast(conCap)
+    if (conHold.isNotEmpty()) conHold = conHold.atLeast(conCap)
     val oldEdges = conOfEdge.size
     conOfEdge = conOfEdge.copyOf(baked.edgeCount).also { java.util.Arrays.fill(it, oldEdges, baked.edgeCount, -1) }
-    conNextForEdge = conNextForEdge.copyOf(conCap)
+    conNextForEdge = conNextForEdge.atLeast(conCap)
     val use = baked.triUse
     boundaryLinkLimits.grow(conCap)
     for (k in con0 until conCount) {
@@ -194,7 +201,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // --- пары покоя нового тела: только внутри тела, в его номерах ---
     // Временные связи роста в пары касаний не идут: касания тела — как у взрослого (TempLinks.kt).
     val addN = n - n0
-    val tempEdge = tempEdgeMask()
+    // Признак временного ребра — прежний из указателя и рёбра нового тела (без прохода по всем связям мира).
+    val tempEdge = tempEdgeMaskAfterAppend(l0)
     var permanent = 0
     for (k in 0 until addLinks) if (!body.isTempLink(l0 + k)) permanent++
     val localA = IntArray(permanent); val localB = IntArray(permanent)
@@ -212,7 +220,7 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         BoundaryContacts.maxContactRadius(addN, localA, localB, permanent, localR, CONTACT_SCALE,
             localX, localY, config.contacts.CONTACT_SEAL), localX, localY, localLinked)
     // Связанные пары мира — в общих номерах (линейный ключ пары, как в linkedPairs).
-    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount))
+    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount, tempEdge))
     lap(7)
 
     // --- контур: поверхность и ограничения контура по новым вершинам ---

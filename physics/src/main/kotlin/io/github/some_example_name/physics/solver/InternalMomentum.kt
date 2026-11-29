@@ -47,7 +47,7 @@ package io.github.some_example_name.physics
  * частицы инерция — квадрат ошибки округления центра масс, и поворот по ней — шум, делённый на шум (22.11,
  * физика во float). Суммы по группам — в double: их мало, а частица от этого дороже не становится.
  */
-class InternalMomentum(n: Int, minSpinArm: Float) {
+class InternalMomentum(n: Int, val minSpinArm: Float) {
     /** Частиц мира. Растёт дописыванием тела ([resize]); черновики подшага — с запасом ёмкости. */
     var n = n; private set
     private val minArm2 = minSpinArm.toDouble() * minSpinArm

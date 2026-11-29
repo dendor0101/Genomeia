@@ -1046,6 +1046,8 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     internal var tailTriN = 0
     internal var tailTriEnd = 0
     internal var tailTriHold = ByteArray(0)
+    /** Черновик перенумерации связей (relabelPackDeferred): новый номер записи; с запасом ёмкости, не состояние мира. */
+    internal var relabelIndex = IntArray(0)
     /** Только для оракула упаковки (PackingTailOracleTest): каждая упаковка — полная, как до 28.11.2026. */
     internal var forceFullPacking = false
 

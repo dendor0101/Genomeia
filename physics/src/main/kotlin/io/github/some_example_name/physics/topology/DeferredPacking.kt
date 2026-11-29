@@ -143,7 +143,8 @@ internal fun BodyState.relabelPackDeferred() {
     }
     // 3. Связи решателя: номер c → newIndex[c]; пометки, граница и сухожилие едут значениями.
     if (deferredDeadCons > 0) {
-        val newIndex = IntArray(conCount)
+        if (relabelIndex.size < conCount) relabelIndex = IntArray(grownCapacity(relabelIndex.size, conCount))
+        val newIndex = relabelIndex
         var m = 0
         for (c in 0 until conCount) {
             val e = conEdge[c]
@@ -157,6 +158,12 @@ internal fun BodyState.relabelPackDeferred() {
                 if (conGrowTarget.size > c) conGrowTarget[m] = conGrowTarget[c]
                 if (conGrowAge.size > c) conGrowAge[m] = conGrowAge[c]
                 linkTorn[m] = linkTorn[c]; conBoundary[m] = conBoundary[c]; conTendon[m] = conTendon[c]
+                // Цепочка ребра — те же связи в том же порядке, с новыми номерами (29.11.2026): голова — старшая связь
+                // ребра, ссылка — на предыдущую. Ребро гибнет целиком, поэтому у живой связи вся цепочка живая, а
+                // предыдущая уже перенумерована (номер меньше). Прежде — полная сборка цепочек по всем связям мира.
+                val nx = conNextForEdge[c]
+                conNextForEdge[m] = if (nx < 0) -1 else newIndex[nx]
+                if (conOfEdge[e] == c) conOfEdge[e] = m
             }
             newIndex[c] = m
             m++
@@ -166,9 +173,7 @@ internal fun BodyState.relabelPackDeferred() {
         conCount = m
         restoreTailCons()
         constraintBlocks?.links?.packDirty()
-        // Цепочки связей ребра — в порядке номеров, как строит их полная упаковка (тот же порядок, новые номера).
-        conOfEdge.fill(-1)
-        for (c in 0 until conCount) { conNextForEdge[c] = conOfEdge[conEdge[c]]; conOfEdge[conEdge[c]] = c }
+        // Цепочки связей ребра уже в том виде, что строит полная упаковка: в порядке номеров, новые номера (выше).
         boundaryLinkLimits.remap(newIndex)
         var q = 0
         for (k in 0 until tornMarkN) { val c = newIndex[tornMarks[k]]; if (c >= 0) tornMarks[q++] = c }
