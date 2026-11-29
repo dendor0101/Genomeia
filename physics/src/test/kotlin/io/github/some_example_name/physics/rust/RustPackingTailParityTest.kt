@@ -116,7 +116,8 @@ class RustPackingTailParityTest {
             repeat(3) { p.step("начало") }
             var shortSeen = 0
             for (round in 0 until 6) {
-                if (st.conGrowTarget.size < st.conA.size) st.conGrowTarget = st.conGrowTarget.copyOf(st.conA.size)
+                // Как startLinkGrowth: длина — по числу связей описания (рабочие списки Kotlin — с запасом ёмкости).
+                if (st.conGrowTarget.size < st.body.linkCount) st.conGrowTarget = st.conGrowTarget.copyOf(st.body.linkCount)
                 val size = st.conGrowTarget.size
                 // Та же длина у Rust (от неё зависит окно): запись своего же значения на место 0.
                 p.r.setConGrowTarget(0, size, st.conGrowTarget[0])

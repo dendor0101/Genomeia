@@ -79,7 +79,7 @@ class PackingTailOracleTest {
                     if (!st.baked.edgeDead[e] && u >= first && u < first + count) break
                     e = (e + 1) % ec
                 }
-                if (!st.baked.edgeDead[e]) st.killEdgeNow(e)
+                if (!st.baked.edgeDead[e]) w.killEdge(e)
                 w.step()
                 stamp(st, round)
                 w.step()
@@ -150,7 +150,7 @@ class PackingTailOracleTest {
                 var killed = 0
                 for (guard in 0 until ec) {
                     val u = st.baked.edgeU(e)
-                    if (!st.baked.edgeDead[e] && u >= first && u < first + count) { st.killEdgeNow(e); if (++killed == 24) break }
+                    if (!st.baked.edgeDead[e] && u >= first && u < first + count) { w.killEdge(e); if (++killed == 24) break }
                     e = (e + 7) % ec
                 }
                 w.step()
