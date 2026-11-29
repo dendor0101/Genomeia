@@ -19,6 +19,8 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     if (!deviceTwins("поезд в спящий рельеф, 0.5 связи за тик") { wallWorld(pool, speed = 0.5).first.also { sleepFixed(it.world) } }) return false
     // Рост: рождения раз в GROW_PERIOD тиков (заливка заново), между ними — дорастание (метки, мягкий старт касаний).
     if (!deviceTwins("рост тел геномов") { growthWorld(pool)!!.first }) return false
+    // События игры между тиками (29.11, заливка по кускам): по одному перед каждым тиком обоим мирам.
+    if (!deviceEventTwins(pool)) return false
     // Удар в спящего: у каждой пары второе тело спит с начала, первое летит в него — пока не коснулось, тики со спящими
     // подвижными на карте; удар будит (флаг 2048) — тик за Kotlin.
     if (!deviceTwins("удар в спящих, 0.5 связи за тик") { sleepyTargets(contactWorld(pool, speed = 0.5)) }) return false
@@ -79,6 +81,129 @@ private fun deviceSwitchTwins(scene: String, off: Int = 15, on: Int = 25, build:
         "${second.deviceTicks}; широкая фаза осталась на карте при заливке ${first.bpKept + second.bpKept} раз), между ними Kotlin — " +
         "побитово с миром Kotlin: хэш физики каждый тик, снимок мира в конце")
     return true
+}
+
+/** Тиков сцены «события между тиками»: восемь событий по кругу, шесть кругов. */
+private const val EVENT_TICKS = 48
+
+/**
+ * СОБЫТИЯ ИГРЫ МЕЖДУ ТИКАМИ (29.11, заливка по кускам, CUDA_PORT.md): столкновение тел геномов и растущее тело рядом; перед
+ * каждым тиком обоим мирам — одно событие по кругу, как у стенда событий (CudaEventBench): гибель клетки, разрыв связи,
+ * рождение клетки, свободная частица (добавить и убрать), новое тело, удаление тела, уплотнение. Хэш физики каждый тик и
+ * снимок мира в конце — побитово с миром Kotlin: и заливка по кускам, и то, что ещё идёт целиком. Без заливок по кускам
+ * сцена не проверила бы своё — тогда она красная.
+ */
+private fun deviceEventTwins(pool: PhysicsWorkers?): Boolean {
+    val scene = "события между тиками"
+    val a = EventScene(pool); val b = EventScene(pool)
+    val device = CudaTickDevice()
+    a.sw.world.tickDevice = device
+    try {
+        for (t in 0 until EVENT_TICKS) {
+            a.event(t); b.event(t)
+            a.sw.step(); b.sw.step()
+            val sa = a.sw.world.state; val sb = b.sw.world.state
+            val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
+            val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
+            if (ha != hb || sa.n != sb.n) {
+                println("CUDA_SUBSTEP устройство ($scene), тик ${t + 1} (событие «${EventScene.NAMES[t % EventScene.NAMES.size]}»): " +
+                    "хэш физики — с картой $ha, Kotlin $hb; ${device.report()}")
+                whereDiffers(sa, sb)
+                return false
+            }
+        }
+        val wa = snapshot(a.sw.world); val wb = snapshot(b.sw.world)
+        if (!wa.contentEquals(wb)) {
+            val at = (0 until minOf(wa.size, wb.size)).firstOrNull { wa[it] != wb[it] } ?: minOf(wa.size, wb.size)
+            println("CUDA_SUBSTEP устройство ($scene): снимок мира расходится с байта $at (длина ${wa.size} и ${wb.size}); ${device.report()}")
+            whereDiffers(a.sw.world.state, b.sw.world.state)
+            return false
+        }
+    } finally {
+        a.sw.world.tickDevice = null
+        device.close()
+    }
+    if (device.deviceTicks == 0L || device.patches == 0L) {
+        println("CUDA_SUBSTEP устройство ($scene): тиков на карте ${device.deviceTicks}, заливок по кускам ${device.patches} — " +
+            "не проверено; ${device.report()}")
+        return false
+    }
+    println("CUDA_SUBSTEP устройство ($scene): $EVENT_TICKS тиков, событий ${a.done} (${EventScene.NAMES.joinToString(", ")}), " +
+        "${device.report()} — побитово с миром Kotlin: хэш физики каждый тик, снимок мира в конце")
+    return true
+}
+
+/** Мир сцены «события между тиками» и его события: два одинаково построенных мира получают одни и те же события. */
+private class EventScene(pool: PhysicsWorkers?) {
+    val sw: StandWorld
+    private val live: MutableList<io.github.some_example_name.physics.lab.stands.StandBody>
+    private val grower: io.github.some_example_name.physics.lab.stands.StandBody
+    private val order: IntArray
+    private var nextBirth = 0
+    private val fresh = io.github.some_example_name.physics.lab.stands.GenomeBodies.entries.filter { it.cells in 80..200 }
+        .sortedBy { it.slug }.take(4).map { io.github.some_example_name.physics.lab.stands.GenomeBodies.shape(it.slug) }
+    private val box: DoubleArray
+    private var freshX: Double
+    private var lastFree = -1
+    /** Событий, которые случились (а не пропущены: убивать или рождать было некого). */
+    var done = 0; private set
+
+    init {
+        val (w, bodies) = contactWorld(pool, speed = 0.5)
+        sw = w; live = bodies.toMutableList()
+        box = sw.contentBox()
+        val shapes = io.github.some_example_name.physics.lab.stands.GenomeBodies
+        val growEntry = shapes.entries.filter { it.cells in 200..400 }.minBy { it.slug }
+        grower = sw.growing(shapes.shape(growEntry.slug), box[2] + 40.0, (box[1] + box[3]) / 2, seed = 0)
+        order = grower.growth!!.order.order
+        grower.growth = null // рождения ведёт сцена, а не StandWorld
+        val st = sw.world.state
+        while (nextBirth < order.size / 2) { val c = grower.particle(order[nextBirth++]); if (st.cellUnborn[c]) sw.world.activate(c) }
+        freshX = box[2] + 40.0
+    }
+
+    fun event(t: Int) {
+        val world = sw.world; val st = world.state
+        val r = t / NAMES.size
+        when (t % NAMES.size) {
+            0 -> {
+                val kd = live[(r * 7919) % live.size]
+                var cell = kd.first + (r * 31) % kd.count
+                for (guard in 0 until kd.count) { if (!st.cellDead[cell]) break; cell = kd.first + (cell - kd.first + 1) % kd.count }
+                if (!st.cellDead[cell]) { world.kill(cell); done++ }
+            }
+            1 -> {
+                val ec = world.edgeCount
+                var e = ((r.toLong() * 104729L + 11L) % ec).toInt()
+                for (guard in 0 until ec) { if (!world.isEdgeDead(e)) break; e = (e + 1) % ec }
+                if (!world.isEdgeDead(e)) { world.killEdge(e); done++ }
+            }
+            2 -> {
+                while (nextBirth < order.size && !st.cellUnborn[grower.particle(order[nextBirth])]) nextBirth++
+                if (nextBirth < order.size) { world.activate(grower.particle(order[nextBirth++])); done++ }
+            }
+            3 -> {
+                val fx = (box[0] + (box[2] - box[0]) * ((r * 37) % 100) / 100.0) * PER_GAME
+                val fy = (box[3] + 10.0) * PER_GAME
+                lastFree = world.addFree(fx.toFloat(), fy.toFloat(), st.radius[0]); done++
+            }
+            4 -> if (lastFree >= 0) { world.removeFree(lastFree); lastFree = -1; done++ }
+            5 -> {
+                val shape = fresh[r % fresh.size]
+                live += sw.body(shape, freshX, box[1] - 40.0)
+                freshX += 2 * shape.lx.maxOf { kotlin.math.abs(it) } + 8.0
+                done++
+            }
+            6 -> if (live.size > 2) { world.removeBody(live.removeAt((r * 4099 + 17) % live.size).bodyId); done++ }
+            else -> if (world.removedParticles > 0) { world.compact(); done++ }
+        }
+    }
+
+    companion object {
+        val NAMES = arrayOf("гибель клетки", "разрыв связи", "рождение клетки", "свободная +", "свободная −", "новое тело",
+            "удаление тела", "уплотнение")
+        private val PER_GAME = io.github.some_example_name.physics.lab.stands.PHYSICS_PER_GAME
+    }
 }
 
 /** Тиков сцены «тела засыпают в покое»: засыпание — через SLEEP_TICKS (60) тиков покоя, дальше мир со спящими. */
