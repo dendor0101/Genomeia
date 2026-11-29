@@ -308,7 +308,7 @@ fun BodyState.burstByPressure() {
         when { byPressure -> pressureBurstCount++; byCrush -> crushBurstCount++; byTrap -> trapKillCount++; else -> foldKillCount++ }
         // Заморозка, а не остановка. Причина та же, см. applyKills.
         vx[i] = 0.0f; vy[i] = 0.0f; invMass[i] = 0.0f
-        contacts?.invalidateStatic()
+        contacts?.markPending(i)
         killIncidentEdges(i)
         any = true
     }

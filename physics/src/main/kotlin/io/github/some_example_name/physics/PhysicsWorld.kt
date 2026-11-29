@@ -909,13 +909,13 @@ class PhysicsWorld(
     /**
      * Группа касаний частицы [cell] ([group], 0 — без группы): частицы одной ненулевой группы не
      * сталкиваются (BodyState.cellGroup; террейн — плитки одной группы, их держат швы). Цена смены —
-     * пересборка широкой фазы при ближайшем подшаге.
+     * пары одной этой частицы при ближайшем подшаге (BoundaryContacts.markPending; до 29.11.2026 — вся широкая фаза).
      */
     fun setContactGroup(cell: Int, group: Int) = mirrored({ it.setContactGroup(cell, group) }, PULL_NONE) {
         val st = state
         if (st.cellGroup[cell] == group) return@mirrored
         st.cellGroup[cell] = group
-        st.contacts?.invalidateBroadphase()
+        st.contacts?.run { markPending(cell); noteVerticesChanged() }
     }
 
     // --- временные связи между телами (липучка, Joints.kt) ---

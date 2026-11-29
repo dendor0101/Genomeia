@@ -435,6 +435,7 @@ internal fun BodyState.updateSleep() {
 private fun BodyState.sleepOrganism(o: Int) {
     val awake = constraintBlocks?.awake
     val block = constraintBlocks?.particleBlock
+    val ct = contacts
     for (i in sleep.first[o]..sleep.last[o]) {
         if (organismOf[i] != o) continue
         invMass[i] = 0.0f
@@ -444,18 +445,20 @@ private fun BodyState.sleepOrganism(o: Int) {
         // обнуляли бы каждый подшаг, обнуляется здесь один раз.
         inContact[i] = false
         if (awake != null) awake[block!![i]]--
+        // Спящий — в неподвижную сетку, его пары со спящими соседями больше не нужны (BoundaryContacts.pending).
+        ct?.markPending(i)
     }
     // Запас среды — скорость увлечённой воды; у стоящего тела ей не с чего быть.
     flowVX[o] = 0.0f; flowVY[o] = 0.0f
     sleep.setAsleep(o, true)
     parkBoundaryLimits(o, park = true)
-    // Пары спящего со спящими соседями больше не нужны: см. BoundaryContacts.broadphase.
-    contacts?.invalidateBroadphase()
+    ct?.noteVerticesChanged()
 }
 
 private fun BodyState.wakeOrganism(o: Int) {
     val awake = constraintBlocks?.awake
     val block = constraintBlocks?.particleBlock
+    val ct = contacts
     for (i in sleep.first[o]..sleep.last[o]) {
         if (organismOf[i] != o) continue
         invMass[i] = if (cellDead[i]) 0.0f else restInvMass[i]
@@ -463,11 +466,12 @@ private fun BodyState.wakeOrganism(o: Int) {
         if (tickJitterX.size == n) { tickJitterX[i] = px[i]; tickJitterY[i] = py[i] }
         if (cancelSpinOn) tickMomentum.admitFrozen(i)
         if (awake != null) awake[block!![i]]++
+        // Пар проснувшегося со спящими соседями в списке кандидатов нет: он ищет их сам (BoundaryContacts.pending).
+        ct?.markPending(i)
     }
     sleep.setAsleep(o, false)
     parkBoundaryLimits(o, park = false)
-    // Пары проснувшегося со спящими соседями в списке кандидатов отсутствуют.
-    contacts?.invalidateBroadphase()
+    ct?.noteVerticesChanged()
 }
 
 /**
