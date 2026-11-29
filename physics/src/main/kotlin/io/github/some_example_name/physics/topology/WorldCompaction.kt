@@ -256,8 +256,11 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     applyNoContact()
     lap(6)
     // Множители связей и треугольников — по нынешним множителям клеток (списки новые).
-    conCellScale = FloatArray(conA.size) { 1f }; triCellScale = FloatArray(triA.size) { 1f }
-    conSoftness = FloatArray(conA.size) { 1f }; triSoftness = FloatArray(triA.size) { 1f }
+    // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само.
+    fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
+        if (a.size >= need) a.also { java.util.Arrays.fill(it, 0, live, 1f) } else FloatArray(need) { 1f }
+    conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
+    conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
     recomputeCellScales()
     internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
     planSweepLazily()

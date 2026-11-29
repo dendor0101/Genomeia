@@ -50,8 +50,11 @@ private fun BodyState.bakedBodies(): IntArray {
 
 internal fun BodyState.initializeConstraintBlocks() {
     if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
+    // Ёмкость наборов — по числу связей и треугольников описания (до 29.11 это и были длины conA и triA; теперь списки —
+    // с запасом, Capacity.kt, и сборка по ёмкости выделяла бы лишнее на весь мир). Номера связей меньше числа связей
+    // описания, места треугольников — по номеру треугольника описания; дописывание растит наборы само (growItems).
     val layout = constraintBlocks ?: ConstraintBlocks(n, bakedBodies(), CONSTRAINT_BLOCK_SIZE,
-        conA.size, triA.size, rigidBones.size).also { constraintBlocks = it }
+        maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size).also { constraintBlocks = it }
     layout.links.clear(); layout.limits.clear(); layout.areas.clear(); layout.bones.clear()
     layout.bends.clear(); layout.flaps.clear(); layout.edges.clear(); layout.triangleSlot.fill(-1)
     for (c in 0 until conCount) {
