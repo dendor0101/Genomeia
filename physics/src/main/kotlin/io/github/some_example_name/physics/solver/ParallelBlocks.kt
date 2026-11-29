@@ -812,9 +812,14 @@ private fun BodyState.limitViolationParallel(c: Int, len2: Float, crushed: Boole
  */
 internal fun BodyState.computeSerialBlocks(layout: ConstraintBlocks) {
     val unsafe = BooleanArray(layout.bodyRuns)
-    for (i in 0 until n) {
-        val run = layout.bodyRunOf[layout.particleBlock[i]]
-        if (!unsafe[run] && reachesFarBlock(i, layout.particleBlock)) unsafe[run] = true
+    val narrow = narrowRuns(layout, 0)
+    // По блокам, а не по частицам: частицы блока — [firstParticle[b], firstParticle[b + 1]), порядок тот же, что у прохода
+    // по частицам, а узкие прогоны не трогаются вовсе (29.11.2026).
+    val first = layout.firstParticle
+    for (b in 0 until layout.blockCount) {
+        val run = layout.bodyRunOf[b]
+        if (unsafe[run] || narrow[run]) continue
+        for (i in first[b] until first[b + 1]) if (reachesFarBlock(i, layout.particleBlock)) { unsafe[run] = true; break }
     }
     var serial = 0
     for (b in 0 until layout.blockCount) {
@@ -832,10 +837,13 @@ internal fun BodyState.computeSerialBlocksFrom(layout: ConstraintBlocks, firstBl
     if (firstBlock >= layout.blockCount) return
     val runBase = layout.bodyRunOf[firstBlock]
     val unsafe = BooleanArray(layout.bodyRuns - runBase)
-    for (i in n0 until n) {
-        val run = layout.bodyRunOf[layout.particleBlock[i]]
-        if (run < runBase) continue     // одиночка, продолжившая последний прежний блок
-        if (!unsafe[run - runBase] && reachesFarBlock(i, layout.particleBlock)) unsafe[run - runBase] = true
+    val narrow = narrowRuns(layout, runBase)
+    // По новым блокам (одиночки, продолжившие последний прежний блок, — в прежнем блоке, его прогон прежний).
+    val first = layout.firstParticle
+    for (b in firstBlock until layout.blockCount) {
+        val run = layout.bodyRunOf[b] - runBase
+        if (run < 0 || unsafe[run] || narrow[run]) continue
+        for (i in maxOf(first[b], n0) until first[b + 1]) if (reachesFarBlock(i, layout.particleBlock)) { unsafe[run] = true; break }
     }
     var serial = 0
     for (b in firstBlock until layout.blockCount) {
@@ -843,6 +851,26 @@ internal fun BodyState.computeSerialBlocksFrom(layout: ConstraintBlocks, firstBl
         if (layout.serialBlock[b]) serial++
     }
     layout.serialBlocks += serial
+}
+
+/**
+ * Прогоны тел (с номера [runBase]), чьи блоки лежат в пределах двух соседних номеров: дальних соседей у их частиц нет,
+ * просматривать их незачем (29.11.2026). Всё, до чего частица дотягивается за две связи, — того же куска bakedBodies
+ * (связная часть по всем рёбрам), а блоки куска — только его: тело из нескольких клеток всегда начинает свой блок, а
+ * одиночки, которые делят блок, связей не имеют. Значит, блок соседа — в пределах [наименьший, наибольший] блок прогона,
+ * и при разнице ≤ 1 reachesFarBlock ложна у каждой его частицы. Итог тот же, что у полного просмотра; на Galaxy A21s
+ * (30k частиц, тела по одному блоку) проверка стоила 12 мс на каждую полную сборку блоков (уплотнение мира).
+ */
+private fun narrowRuns(layout: ConstraintBlocks, runBase: Int): BooleanArray {
+    val runs = layout.bodyRuns - runBase
+    val lo = IntArray(runs) { Int.MAX_VALUE }; val hi = IntArray(runs) { -1 }
+    for (b in 0 until layout.blockCount) {
+        val r = layout.bodyRunOf[b] - runBase
+        if (r < 0) continue
+        if (b < lo[r]) lo[r] = b
+        if (b > hi[r]) hi[r] = b
+    }
+    return BooleanArray(runs) { hi[it] - lo[it] <= 1 }
 }
 
 private fun BodyState.reachesFarBlock(i: Int, block: IntArray): Boolean {
