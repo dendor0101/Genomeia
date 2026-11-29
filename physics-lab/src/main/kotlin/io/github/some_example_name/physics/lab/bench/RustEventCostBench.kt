@@ -59,6 +59,8 @@ fun main(args: Array<String>) {
     val afterNs = Array(names.size) { LongArray(rounds) }
     val quietNs = LongArray(rounds)
     val from = rounds / 4
+    // Куда уходит вызов дописывания (части DBG_APPEND_PARTS, у Rust — те же места): сумма по кругам после прогрева.
+    val appendParts = LongArray(io.github.some_example_name.physics.DBG_APPEND_PARTS.size)
     var hash = CrowdScene.HASH_SEED
     repeat(5) { world.step() }
     for (r in 0 until rounds) {
@@ -91,7 +93,9 @@ fun main(args: Array<String>) {
         val kr = pickBody(r, 1, grow, bodies.size)
         callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
         callNs[6][r] = timeOf { if (world.removedParticles > 0) world.compact() }; afterNs[6][r] = timeOf { world.step() }
-        callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }; afterNs[7][r] = timeOf { world.step() }
+        callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }
+        if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
+        afterNs[7][r] = timeOf { world.step() }
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
     }
@@ -104,6 +108,9 @@ fun main(args: Array<String>) {
         println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
             names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))
     }
+    val parts = io.github.some_example_name.physics.DBG_APPEND_PARTS
+    val measured = rounds - from
+    println("EVENT_PARTS дописывание " + parts.indices.joinToString("; ") { "%s %.2f".format(parts[it], appendParts[it] / 1e6 / measured) })
     println("EVENT_HASH %016x".format(hash))
 }
 

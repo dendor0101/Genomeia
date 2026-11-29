@@ -1133,6 +1133,9 @@ class PhysicsWorld(
     val edgeCount: Int get() = engine?.edgeCount ?: state.baked.edgeCount
     fun isEdgeDead(e: Int): Boolean = engine?.isEdgeDead(e) ?: state.baked.edgeDead[e]
 
+    /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS): стенд цены событий, оба движка. */
+    fun appendPartNs(k: Int): Long = engine?.appendPartNs(k) ?: state.dbgAppendNs[k]
+
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 

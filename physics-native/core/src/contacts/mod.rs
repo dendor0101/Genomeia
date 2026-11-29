@@ -1055,8 +1055,12 @@ impl BoundaryContacts {
         self.frc_s.resize(new_n, 0.0);
         self.frc_z.resize(new_n, 0);
         self.frc_stamp.resize(new_n, -1);
-        self.damage = ContactDamageCandidates::new(new_n);
-        self.start_deep = ContactDamageCandidates::new(new_n);
+        // Без новых массивов на весь мир (задача «без пересборок мира», 29.11.2026; `grow` в BoundaryContacts.kt):
+        // кандидаты повреждений между тиками пусты (grow их чистит), черновик степеней (cfg_deg) обнуляется перед
+        // каждым чтением, дерево радиуса уже держит радиусы прежних частиц (у новых он 0), сетки очищает ближайшая
+        // полная перестройка (bp_valid = false ниже).
+        self.damage.grow(new_n);
+        self.start_deep.grow(new_n);
         self.on_bound.resize(new_n, false);
         self.vert_slot.resize(new_n, -1);
         if self.verts.len() < new_n {
@@ -1065,11 +1069,14 @@ impl BoundaryContacts {
         self.prev_radius.resize(new_n, 0.0);
         self.prev_bound.resize(new_n, false);
         self.prev_deg.resize(new_n, 0);
-        self.cfg_deg = vec![0; new_n + 1];
+        if self.cfg_deg.len() < new_n + 1 {
+            self.cfg_deg.resize(new_n + 1, 0);
+        }
         self.moved_mark.resize(new_n, 0);
-        self.radius_minimum = ContactRadiusMinimum::new(new_n);
-        self.radius_minimum.reset(&self.contact_radius);
-        self.shards = (0..self.shards.len()).map(|_| AnchoredContactGrid::new(new_n)).collect();
+        self.radius_minimum.grow(new_n, &self.contact_radius);
+        for g in self.shards.iter_mut() {
+            g.grow_feet(new_n);
+        }
         self.bp_valid = false;
         self.static_valid = false;
         let _ = old;
@@ -1112,38 +1119,34 @@ impl BoundaryContacts {
     }
 
     /// `appendRestPairs`: пары покоя нового тела ([add] — в номерах тела, первая частица [n0]) — к прежним.
+    /// Дописывание на месте (задача «без пересборок мира», 29.11.2026; запас ёмкости пар покоя в Kotlin — fd1c23f7): если
+    /// пары покоя держит только касания (вызывающий отпустил свою ссылку), массивы растут без копии всех пар мира; иначе
+    /// `Arc::make_mut` сделает копию, как прежде. Содержимое то же.
     pub fn append_rest_pairs(&mut self, add: &RestPairs, n0: usize) -> Arc<RestPairs> {
-        let rp = self.rest.clone();
+        let rp = Arc::make_mut(&mut self.rest);
         let m0 = rp.other.len();
         let add_n = add.start.len() - 1;
-        let mut start = vec![0i32; n0 + add_n + 1];
-        let copy = rp.start.len().min(n0 + 1);
-        start[..copy].copy_from_slice(&rp.start[..copy]);
-        for i in rp.start.len()..=n0 {
-            start[i] = m0 as i32;
+        // start: прежние места [0, n0] — как были (короче — дополняются концом прежних пар), затем места нового тела.
+        rp.start.truncate(n0 + 1);
+        while rp.start.len() < n0 + 1 {
+            rp.start.push(m0 as i32);
         }
         for i in 1..=add_n {
-            start[n0 + i] = m0 as i32 + add.start[i];
+            rp.start.push(m0 as i32 + add.start[i]);
         }
         let total = m0 + add.other.len();
-        let mut other = rp.other.clone();
-        other.resize(total, 0);
-        let mut mirror = rp.mirror.clone();
-        mirror.resize(total, 0);
-        let mut d2 = rp.d2.clone();
-        d2.resize(total, 0.0);
-        let mut dist = rp.dist.clone();
-        dist.resize(total, 0.0);
-        let mut ever = rp.ever.clone();
-        ever.resize(total, false);
+        rp.other.reserve(add.other.len());
+        rp.mirror.reserve(add.other.len());
+        rp.d2.reserve(add.other.len());
+        rp.dist.reserve(add.other.len());
+        rp.ever.reserve(add.other.len());
         for s in 0..add.other.len() {
-            other[m0 + s] = add.other[s] + n0 as i32;
-            mirror[m0 + s] = add.mirror[s] + m0 as i32;
-            d2[m0 + s] = add.d2[s];
-            dist[m0 + s] = add.dist[s];
-            ever[m0 + s] = add.ever[s];
+            rp.other.push(add.other[s] + n0 as i32);
+            rp.mirror.push(add.mirror[s] + m0 as i32);
+            rp.d2.push(add.d2[s]);
+            rp.dist.push(add.dist[s]);
+            rp.ever.push(add.ever[s]);
         }
-        self.rest = Arc::new(RestPairs { start, other, mirror, d2, dist, ever });
         self.rest_state.resize(total, 0);
         self.rest.clone()
     }
@@ -1160,6 +1163,31 @@ impl BoundaryContacts {
         self.bnd_opp = surface.opposite.clone();
         self.bnd_end = surface.boundary_end.clone();
         self.surface_attached = true;
+    }
+
+    /// [attach_surface] после нового тела (вершины [n0, n)): прежние строки копии уже совпадают с поверхностью (каждый
+    /// её пересчёт идёт вместе с [update_surface]), поэтому дописываются только строки нового тела — без копии всей
+    /// поверхности мира (задача «без пересборок мира», 29.11.2026). Читаются строки только до их конца (adj_end,
+    /// boundary_end), так что запас за концом строк на касания не влияет. Не подключена или длины не те — полная копия.
+    pub fn attach_surface_grow(&mut self, surface: &LocalSurface, start: &[i32], n0: usize) {
+        let n = start.len() - 1;
+        if !self.surface_attached || self.adj_start.len() != n0 + 1 || self.adj_end.len() != n0 || n < n0 {
+            self.attach_surface(surface, start);
+            return;
+        }
+        let from = start[n0] as usize;
+        self.adj_start.extend_from_slice(&start[n0 + 1..]);
+        self.bnd_start.truncate(n0 + 1);
+        self.bnd_start.extend_from_slice(&start[n0 + 1..]);
+        self.adj.truncate(from.min(self.adj.len()));
+        self.adj.extend_from_slice(&surface.adj[self.adj.len()..]);
+        self.bnd_other.truncate(from.min(self.bnd_other.len()));
+        self.bnd_other.extend_from_slice(&surface.boundary[self.bnd_other.len()..]);
+        self.bnd_opp.truncate(from.min(self.bnd_opp.len()));
+        self.bnd_opp.extend_from_slice(&surface.opposite[self.bnd_opp.len()..]);
+        self.adj_end.extend_from_slice(&surface.adj_end[n0..]);
+        self.bnd_end.truncate(n0);
+        self.bnd_end.extend_from_slice(&surface.boundary_end[n0..]);
     }
 
     /// Строка вершины [v] — из поверхности (см. [attach_surface]).

@@ -688,6 +688,9 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
             }
             g[iu] = af;
         }
+        // Разбор дописывания тела по частям (PhysicsWorld.appendPartNs, стенд цены событий): наносекунды части i
+        // последнего вызова — те же 12 частей, что DBG_APPEND_PARTS Kotlin.
+        156 => return w.state.dbg_append_ns[iu] as f64,
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0

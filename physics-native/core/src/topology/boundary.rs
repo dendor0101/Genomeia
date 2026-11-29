@@ -192,7 +192,10 @@ impl LocalBoundaryConstraints {
         self.slot_of.resize(m, -1);
         self.bend.grow(n);
         self.flap.grow(n);
-        self.neighbors = vec![0; n];
+        // Черновик соседей вершины: заполняется перед каждым чтением — растёт без нового массива на весь мир.
+        if self.neighbors.len() < n {
+            self.neighbors.resize(n, 0);
+        }
     }
 
     pub fn detach_blocks(&mut self) {

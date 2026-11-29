@@ -21,9 +21,19 @@ impl BodyState {
     /// [bone_on] — какие кости включены (мутация в кость).
     pub fn append_body(&mut self, def: &BodyDefinition, born: Option<&[bool]>, bone_on: Option<&[bool]>) {
         assert!(self.n > 0, "первое тело загружается load, дописывается — следующее");
+        // Разбор времени по частям (dbg_append_ns, части DBG_APPEND_PARTS Kotlin) — только время, на логику не влияет.
+        let mut lap_t = std::time::Instant::now();
+        macro_rules! lap {
+            ($k:expr) => {{
+                let now = std::time::Instant::now();
+                self.dbg_append_ns[$k] = now.duration_since(lap_t).as_nanos() as u64;
+                lap_t = now;
+            }};
+        }
         // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
         // полная упаковка выбросила их на своём тике (topology/deferred.rs).
         self.relabel_pack_deferred();
+        lap!(0);
         let n0 = self.n;
         let l0 = self.body.link_count();
         let t0 = self.body.tri_count();
@@ -32,12 +42,13 @@ impl BodyState {
         let lnk0 = self.lnk_count;
         let tri0 = self.tri_count;
         let con0 = self.con_count;
-        let combined = self.body.concat(def);
-        self.body = combined;
+        // Описание мира — дописыванием на месте (append_def), без копии всего описания на каждое тело.
+        self.body.append_def(def);
         self.n = self.body.count();
         let n = self.n;
         let lc = self.body.link_count();
         let tc = self.body.tri_count();
+        lap!(1);
 
         // --- частицы ---
         self.grow_particle_arrays(n0);
@@ -69,6 +80,7 @@ impl BodyState {
                 }
             }
         }
+        lap!(2);
 
         // --- кости ---
         let mut new_bones: Vec<Vec<i32>> = Vec::new();
@@ -132,10 +144,12 @@ impl BodyState {
         if self.muscle_activation_prev.len() == m0 {
             self.muscle_activation_prev.resize(mc, 0.0);
         }
+        lap!(3);
 
         // --- топология ---
         self.baked.append(&self.body, n0, l0, t0);
         self.fracture = FractureOrientation::new(self.body.tri_count());
+        lap!(4);
         let add_links = lc - l0;
         let lnk_cap = self.lnk_a.len() + add_links;
         self.lnk_a.resize(lnk_cap, 0);
@@ -228,6 +242,7 @@ impl BodyState {
                 self.boundary_link_limits.add(k as i32);
             }
         }
+        lap!(5);
 
         // --- организмы и сон ---
         let org0 = self.organism_count;
@@ -261,10 +276,12 @@ impl BodyState {
         for i in n0..n {
             self.probe[i] = self.is_free[i] || (self.probe_angle[i] as f64) < full;
         }
+        lap!(6);
 
         // --- пары покоя нового тела (в номерах тела) ---
         let add_n = n - n0;
-        let temp_edge = self.temp_edge_mask();
+        // Признак временного ребра — прежний из указателя и рёбра нового тела (без прохода по всем связям мира).
+        let masked = self.temp_edge_mask_after_append(l0);
         let mut permanent = 0usize;
         for k in 0..add_links {
             if !self.body.is_temp_link(l0 + k) {
@@ -290,10 +307,8 @@ impl BodyState {
         let mut local_con_a = vec![0i32; self.con_count - con0];
         let mut local_con_b = vec![0i32; self.con_count - con0];
         for k in con0..self.con_count {
-            if let Some(te) = temp_edge.as_ref() {
-                if te[self.con_edge[k] as usize] {
-                    continue;
-                }
+            if masked && self.temp_edge[self.con_edge[k] as usize] {
+                continue;
             }
             local_con_a[lcount] = self.con_a[k] - n0 as i32;
             local_con_b[lcount] = self.con_b[k] - n0 as i32;
@@ -313,10 +328,10 @@ impl BodyState {
         );
         let add_pairs = bake_rest_pairs(add_n, &max_r, &local_x, &local_y, &local_linked);
         if self.ever_linked.is_some() {
-            let add = self.permanent_linked_pairs(con0, self.con_count);
-            let merged = self.ever_linked.as_ref().unwrap().plus(&add);
-            self.ever_linked = Some(merged);
+            let add = self.permanent_linked_pairs_masked(con0, self.con_count, masked);
+            self.ever_linked.as_mut().unwrap().append(&add);
         }
+        lap!(7);
 
         // --- поверхность и контур: только новые вершины ---
         // Где начинаются изгибы, створки и места контура нового тела (дописывание блоков, append_constraint_blocks).
@@ -331,10 +346,14 @@ impl BodyState {
         if born.is_some() {
             self.baked.clear_dirty();
         }
-        self.local_components = LocalComponents::new(n, self.organism_count as i32);
+        lap!(8);
+        self.local_components.grow(n, self.organism_count as i32);
+        lap!(9);
 
         // --- касания ---
         {
+            // Своя ссылка на пары покоя — отпустить: тогда касания дописывают их на месте, без копии всех пар мира.
+            self.rest_pairs = None;
             let ct = self.contacts.as_mut().expect("касания мира");
             ct.grow(n);
             let rest = ct.append_rest_pairs(&add_pairs, n0);
@@ -342,7 +361,7 @@ impl BodyState {
         }
         {
             let ct = self.contacts.as_mut().unwrap();
-            ct.attach_surface(&self.local_surface, &self.baked.vert_start);
+            ct.attach_surface_grow(&self.local_surface, &self.baked.vert_start, n0);
         }
         let fresh: Vec<i32> = (n0..n).map(|v| v as i32).collect();
         if let Some(ct) = self.contacts.as_mut() {
@@ -355,6 +374,7 @@ impl BodyState {
         if self.contact_pressure_n.len() != n {
             self.contact_pressure_n = vec![0; n];
         }
+        lap!(10);
 
         // --- блоки решателя: по новому телу (append_constraint_blocks); полной сборкой — только если в списках есть
         // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. blocks_hold_dead) ---
@@ -373,6 +393,8 @@ impl BodyState {
             self.blocks_hold_dead = true;
         }
         self.structure_version = self.structure_version.wrapping_add(1);
+        lap!(11);
+        let _ = lap_t;
     }
 
     /// `growParticleArrays`: массивы на частицу — с копированием прежних (copyOf(n)).
@@ -429,7 +451,10 @@ impl BodyState {
             self.org_sleep_drift2.resize(n, 0.0);
         }
         self.organism_of.resize(n, 0);
-        self.org_queue = vec![0; n];
+        // Очередь обхода организмов — черновик (пишется перед чтением): растёт без нового массива на весь мир.
+        if self.org_queue.len() < n {
+            self.org_queue.resize(n, 0);
+        }
         if self.org_prev.len() >= n0 {
             self.org_prev.resize(n, 0);
             self.org_seed.resize(n, 0);

@@ -289,13 +289,16 @@ impl BakedTopology {
             self.edge_tri_start[e + 1] = self.edge_tri_start[e] + self.use_init[e];
         }
         self.edge_tris.resize(self.edge_tri_start[m] as usize, 0);
+        // Курсоры раскладки — только по рёбрам нового тела [m0, m): треугольники тела лежат только на них (задача «без
+        // пересборок мира», 29.11.2026; раньше — копия курсоров всего мира на каждое тело).
         {
-            let mut fill = self.edge_tri_start.clone();
+            let mut fill = self.edge_tri_start[m0..m].to_vec();
             for q in 3 * t0..3 * tc {
                 let e = self.tri_edge[q];
                 if e >= 0 {
-                    self.edge_tris[fill[e as usize] as usize] = (q / 3) as i32;
-                    fill[e as usize] += 1;
+                    let f = &mut fill[e as usize - m0];
+                    self.edge_tris[*f as usize] = (q / 3) as i32;
+                    *f += 1;
                 }
             }
         }
@@ -311,17 +314,20 @@ impl BakedTopology {
         }
         self.vert_other.resize(self.vert_start[n] as usize, 0);
         self.vert_edge.resize(self.vert_start[n] as usize, 0);
+        // Курсоры — только по вершинам нового тела [n0, n): его рёбра соединяют только их.
         {
-            let mut fill = self.vert_start.clone();
+            let mut fill = self.vert_start[n0..n].to_vec();
             for e in m0..m {
                 let u = (self.edge_keys[e] as u64 >> 32) as usize;
                 let v = self.edge_keys[e] as i32 as usize;
-                self.vert_other[fill[u] as usize] = v as i32;
-                self.vert_edge[fill[u] as usize] = e as i32;
-                fill[u] += 1;
-                self.vert_other[fill[v] as usize] = u as i32;
-                self.vert_edge[fill[v] as usize] = e as i32;
-                fill[v] += 1;
+                let fu = fill[u - n0] as usize;
+                self.vert_other[fu] = v as i32;
+                self.vert_edge[fu] = e as i32;
+                fill[u - n0] += 1;
+                let fv = fill[v - n0] as usize;
+                self.vert_other[fv] = u as i32;
+                self.vert_edge[fv] = e as i32;
+                fill[v - n0] += 1;
             }
         }
 
@@ -336,18 +342,20 @@ impl BakedTopology {
         }
         self.vertex_triangles.resize(tc * 3, 0);
         self.rest_angles.resize(tc * 3, 0.0);
+        // Курсоры — только по вершинам нового тела: его треугольники — только на них.
         {
-            let mut fill_tri = self.vertex_tri_start.clone();
+            let mut fill_tri = self.vertex_tri_start[n0..n].to_vec();
             for t in t0..tc {
-                let a = combined.tri_a[t];
-                let b = combined.tri_b[t];
-                let c = combined.tri_c[t];
-                self.vertex_triangles[fill_tri[a as usize] as usize] = (3 * t) as i32;
-                fill_tri[a as usize] += 1;
-                self.vertex_triangles[fill_tri[b as usize] as usize] = (3 * t + 1) as i32;
-                fill_tri[b as usize] += 1;
-                self.vertex_triangles[fill_tri[c as usize] as usize] = (3 * t + 2) as i32;
-                fill_tri[c as usize] += 1;
+                let a = combined.tri_a[t] as usize - n0;
+                let b = combined.tri_b[t] as usize - n0;
+                let c = combined.tri_c[t] as usize - n0;
+                self.vertex_triangles[fill_tri[a] as usize] = (3 * t) as i32;
+                fill_tri[a] += 1;
+                self.vertex_triangles[fill_tri[b] as usize] = (3 * t + 1) as i32;
+                fill_tri[b] += 1;
+                self.vertex_triangles[fill_tri[c] as usize] = (3 * t + 2) as i32;
+                fill_tri[c] += 1;
+                let (a, b, c) = (combined.tri_a[t], combined.tri_b[t], combined.tri_c[t]);
                 self.rest_angles[3 * t] = angle(combined, a, b, c);
                 self.rest_angles[3 * t + 1] = angle(combined, b, a, c);
                 self.rest_angles[3 * t + 2] = angle(combined, c, a, b);

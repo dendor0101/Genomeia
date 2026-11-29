@@ -238,6 +238,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun setTriHold(t: Int, value: Int) { call(154, t, value) }
     fun setConGrowTarget(c: Int, size: Int, value: Float) { call(155, c, size, value.toDouble()) }
 
+    /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS; PhysicsWorld.appendPartNs). */
+    fun appendPartNs(k: Int): Long = call(156, k).toLong()
+
     companion object {
         /**
          * Разобранные параметры решателя в порядке `Config::from_slice` (physics-native/core/src/config.rs). Длина и

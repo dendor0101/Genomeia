@@ -311,6 +311,9 @@ pub struct BodyState {
     pub tail_tri_hold: Vec<i8>,
     /// Только для оракулов упаковки (`forceFullPacking`): каждая упаковка — полная, как до 28.11.2026.
     pub force_full_packing: bool,
+    /// Разбор дописывания тела (`dbgAppendNs`, части — `DBG_APPEND_PARTS` в BodyAppend.kt), наносекунды последнего
+    /// вызова: какой проход по миру ещё стоит на рождении организма (стенд цены событий). Только время, на логику не влияет.
+    pub dbg_append_ns: [u64; 12],
 
     // --- временные связи роста (TempLinks.kt) ---
     pub temp_retire_start: Vec<i32>,
@@ -626,6 +629,7 @@ impl BodyState {
             tail_tri_end: 0,
             tail_tri_hold: Vec::new(),
             force_full_packing: false,
+            dbg_append_ns: [0; 12],
             temp_retire_start: Vec::new(),
             temp_retire_edge: Vec::new(),
             temp_retire_other: Vec::new(),

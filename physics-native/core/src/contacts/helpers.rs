@@ -73,6 +73,15 @@ impl AnchoredContactGrid {
         }
     }
 
+    /// `growFeet`: мир дописал частицы до [n] — следы новых вершин пусты (задача «без пересборок мира», 29.11.2026).
+    /// Прежде сетка заводилась новой; её записи всё равно снимает ближайшая полная перестройка (clear), а порядок записей
+    /// в ячейке на пары не влияет (список пар потом упорядочивается канонически).
+    pub fn grow_feet(&mut self, n: usize) {
+        if self.foot_head.len() < n {
+            self.foot_head.resize(n, -1);
+        }
+    }
+
     pub fn clear(&mut self) {
         self.used.fill(false);
         self.occupied = 0;
@@ -557,6 +566,17 @@ impl ContactRadiusMinimum {
         }
     }
 
+    /// `grow`: мир дописал частицы до [new_n] (их радиус касания пока 0 — вне дерева). Пока листьев хватает, дерево то
+    /// же: листья новых пусты с постройки, у прежних — их радиусы (update ведёт их на каждом изменении). Иначе — дерево
+    /// вдвое шире заново по [radius], как прежде на каждом новом теле (задача «без пересборок мира», 29.11.2026).
+    pub fn grow(&mut self, new_n: usize, radius: &[f32]) {
+        if new_n <= self.base {
+            return;
+        }
+        *self = ContactRadiusMinimum::new(new_n);
+        self.reset(&radius[..new_n.min(radius.len())]);
+    }
+
     pub fn update(&mut self, v: usize, radius: f32) {
         let mut i = self.base + v;
         let value = if radius > 0.0 { radius } else { f32::INFINITY };
@@ -586,6 +606,16 @@ pub struct ContactDamageCandidates {
 impl ContactDamageCandidates {
     pub fn new(capacity: usize) -> ContactDamageCandidates {
         ContactDamageCandidates { ids: vec![0; capacity], marked: vec![false; capacity], count: 0 }
+    }
+
+    /// `grow`: мир дописал частицы до [n] (BoundaryContacts::grow) — список пуст, как новый (прежде он и заводился
+    /// новым), а место растёт без нового выделения на весь мир при каждом теле.
+    pub fn grow(&mut self, n: usize) {
+        self.clear();
+        if self.marked.len() < n {
+            self.ids.resize(n, 0);
+            self.marked.resize(n, false);
+        }
     }
 
     #[inline]

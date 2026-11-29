@@ -13,6 +13,23 @@ impl LinkedPairs {
     }
 
     /// Склейка без сжатия повторов, как в Kotlin (`plus`).
+    /// [plus] на месте (новое тело; задача «без пересборок мира», 29.11.2026; Kotlin — b58f1549): ключи нового тела
+    /// больше всех прежних (его клетки — в конце мира), поэтому они дописываются в конец без копии и сортировки всех
+    /// ключей мира. Если вдруг не больше — прежний путь: слить и отсортировать. Набор ключей тот же.
+    pub fn append(&mut self, other: &LinkedPairs) {
+        if other.keys.is_empty() {
+            return;
+        }
+        let ordered = match (self.keys.last(), other.keys.first()) {
+            (Some(&last), Some(&first)) => first > last,
+            _ => true,
+        };
+        self.keys.extend_from_slice(&other.keys);
+        if !ordered {
+            self.keys.sort_unstable();
+        }
+    }
+
     pub fn plus(&self, other: &LinkedPairs) -> LinkedPairs {
         let mut merged = Vec::with_capacity(self.keys.len() + other.keys.len());
         merged.extend_from_slice(&self.keys);
