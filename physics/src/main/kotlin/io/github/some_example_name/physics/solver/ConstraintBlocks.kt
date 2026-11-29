@@ -180,6 +180,36 @@ class BlockIndex(capacity: Int, blocks: Int) {
         }
     }
 
+    /**
+     * [move] номеров [from, from + len) на [to, to + len) по возрастанию — перенумерация списков без смены порядка
+     * (BodyState.relabelPackDeferred, 29.11.2026). Те же действия в том же порядке, что поштучные вызовы; массивы — в
+     * локальных до цикла (ArrayHeaders.kt). Место t пусто (remove — как у move), поэтому соседи f — не t.
+     */
+    fun moveRun(from: Int, to: Int, len: Int) {
+        if (from == to) return
+        val owner = owner; val prev = prev; val next = next; val head = head; val tail = tail
+        val denseDirty = denseDirty; val colorStale = colorStale; val bucketVersion = bucketVersion
+        lengthsBeforeLoop(owner.size or prev.size or next.size or head.size or tail.size or denseDirty.size or
+            colorStale.size or bucketVersion.size)
+        for (j in 0 until len) {
+            val f = from + j; val t = to + j
+            if (t < owner.size && owner[t] >= 0) remove(t)
+            val block = owner[f]
+            if (block < 0) continue
+            denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
+            val p = prev[f]; val q = next[f]
+            owner[t] = block; prev[t] = p; next[t] = q
+            if (p < 0) head[block] = t else next[p] = t
+            if (q < 0) tail[block] = t else prev[q] = t
+            owner[f] = -1
+            if (((p >= 0 && p > t) || (q >= 0 && q < t)) && !unsorted[block]) {
+                unsorted[block] = true
+                if (unsortedN == unsortedList.size) unsortedList = unsortedList.copyOf(unsortedN * 2)
+                unsortedList[unsortedN++] = block
+            }
+        }
+    }
+
     private fun grow(need: Int) {
         val old = owner.size
         val size = maxOf(need, maxOf(16, old * 2))
@@ -666,5 +696,22 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
 
     fun moveConstraint(from: Int, to: Int) {
         links.move(from, to); limits.move(from, to)
+    }
+
+    /**
+     * Перенумерация куском (BodyState.relabelPackDeferred): [moveTriangle] для мест [from, from + len) → [to, to + len)
+     * по возрастанию; [ids] — номера описания, уже на новых местах. Индекс площадей и место треугольника — разные
+     * структуры, поэтому порядок «сначала все переносы, потом все места» итог не меняет.
+     */
+    fun moveTriangleRun(from: Int, to: Int, len: Int, ids: IntArray) {
+        areas.moveRun(from, to, len)
+        val slot = triangleSlot
+        lengthsBeforeLoop(slot.size or ids.size)
+        for (j in 0 until len) slot[ids[to + j]] = to + j
+    }
+
+    /** То же для связей: [moveConstraint] куском (связи и пределы — разные индексы). */
+    fun moveConstraintRun(from: Int, to: Int, len: Int) {
+        links.moveRun(from, to, len); limits.moveRun(from, to, len)
     }
 }
