@@ -2,12 +2,29 @@
 // LWJGL (nvcuda.dll ставится вместе с драйвером), ядра — файлы src/main/cuda/*.cu, собранные nvcc в PTX; PTX лежит в
 // ресурсах, поэтому запуск тулкита не требует — он нужен только задаче compileCudaKernels. Игра, :core и :physics о
 // модуле не знают; эталон — Kotlin (:physics), сверка побитовая.
+//
+// Проверки и стенды карты (cudaSubstepCheck и соседи) — в своём наборе исходников verification: им нужны стенды
+// (:physics-lab), а игра (:lwjgl3 через DesktopPhysics) берёт только main — устройство тика, драйвер и PTX. Прежде
+// :physics-lab был зависимостью main, и код стендов с их ресурсами (11 МБ) попадал в jar игры (замечание сессии слияния,
+// 29.11).
+sourceSets {
+  verification {
+    compileClasspath += sourceSets.main.output
+    runtimeClasspath += sourceSets.main.output
+  }
+}
+configurations {
+  verificationImplementation.extendsFrom implementation
+  verificationRuntimeOnly.extendsFrom runtimeOnly
+}
+// Проверки — в том же пакете, что код карты, и пользуются его internal: та же область видимости, что у main.
+kotlin.target.compilations.verification.associateWith(kotlin.target.compilations.main)
 dependencies {
   implementation project(':physics')
-  // Мир из тел настоящих геномов (StandWorld, GenomeBodies) — как у genomeBench.
-  implementation project(':physics-lab')
   implementation "org.lwjgl:lwjgl:$lwjgl3Version"
   runtimeOnly "org.lwjgl:lwjgl:$lwjgl3Version:natives-windows"
+  // Мир из тел настоящих геномов (StandWorld, GenomeBodies) — как у genomeBench; только проверкам.
+  verificationImplementation project(':physics-lab')
   testImplementation "junit:junit:4.13.2"
 }
 
@@ -20,7 +37,7 @@ def cudaJvmArgs = ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr
 tasks.register('cudaSmoke', JavaExec) {
   group = 'verification'
   description = 'CUDA: имя карты и драйвер, запуск ядра из PTX, побитовая сверка умножения, сложения, корня и деления с JVM'
-  classpath = sourceSets.main.runtimeClasspath
+  classpath = sourceSets.verification.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaSmokeKt'
   workingDir = rootProject.projectDir
   jvmArgs cudaJvmArgs
@@ -31,7 +48,7 @@ tasks.register('cudaSmoke', JavaExec) {
 tasks.register('cudaLinkBench', JavaExec) {
   group = 'verification'
   description = 'CUDA: проход связей блоков на GPU против Kotlin (один поток и воркеры) — биты и время'
-  classpath = sourceSets.main.runtimeClasspath
+  classpath = sourceSets.verification.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaLinkBenchKt'
   workingDir = rootProject.projectDir
   jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
@@ -49,7 +66,7 @@ tasks.register('cudaLinkBench', JavaExec) {
 tasks.register('cudaKernelCheck', JavaExec) {
   group = 'verification'
   description = 'CUDA: все варианты ядра связей links.cu против Kotlin побитово, в порядке по цветам и по номерам'
-  classpath = sourceSets.main.runtimeClasspath
+  classpath = sourceSets.verification.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaKernelCheckKt'
   workingDir = rootProject.projectDir
   jvmArgs cudaJvmArgs
@@ -62,7 +79,7 @@ tasks.register('cudaKernelCheck', JavaExec) {
 tasks.register('cudaSubstepCheck', JavaExec) {
   group = 'verification'
   description = 'CUDA: подшаг без касаний (обход блоков, скорости, сопротивление среды, учёт импульса, мышцы и рост по подшагам) против Kotlin — биты и время'
-  classpath = sourceSets.main.runtimeClasspath
+  classpath = sourceSets.verification.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaSubstepCheckKt'
   workingDir = rootProject.projectDir
   jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
@@ -91,9 +108,9 @@ tasks.register('writeCudaClasspath') {
   group = 'build'
   description = 'Пишет путь классов :physics-cuda в build/cuda/classpath.txt'
   def out = layout.buildDirectory.file('cuda/classpath.txt')
-  inputs.files sourceSets.main.runtimeClasspath
+  inputs.files sourceSets.verification.runtimeClasspath
   outputs.file out
-  doLast { out.get().asFile.text = sourceSets.main.runtimeClasspath.asPath }
+  doLast { out.get().asFile.text = sourceSets.verification.runtimeClasspath.asPath }
 }
 
 // СБОРКА ЯДЕР: nvcc → PTX в ресурсы. Нужен CUDA Toolkit (CUDA_PATH) и компилятор C++ из Visual Studio Build Tools.
