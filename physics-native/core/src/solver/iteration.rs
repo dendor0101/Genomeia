@@ -116,4 +116,120 @@ impl BodyState {
         // Черновики воркеров — по размерам этой топологии: собрать заново.
         self.parallel = crate::solver::parallel::ParallelState::default();
     }
+
+    /// `appendConstraintBlocks`: ДОПИСАТЬ ТЕЛО В БЛОКИ (задача «без пересборок мира», 28.11.2026) — то же, что
+    /// [initialize_constraint_blocks] на мире с дописанным телом, но по самому телу. Тело — частицы [n0, n), связи
+    /// [con0, con_count), треугольники [tri0, tri_count), кости [bones0, …), изгибы [bend0, …), створки [flap0, …),
+    /// места контура [edge0, …): все его записи — в новых блоках и наборах швов, прежние наборы не меняются. Отличие
+    /// полной сборки, которое приходится повторить: она кладёт списки всех наборов по возрастанию номеров, а по ходу
+    /// тика края контура, изгибы и кости дописываются в хвост, — такие наборы выравниваются (`sort_unsorted`).
+    /// Раскраска прежних наборов остаётся: она зависит только от состава набора, а он тот же.
+    ///
+    /// Только когда в списках нет погибших с прошлой упаковки: полная сборка положила бы их записи в блоки снова
+    /// (`blocks_hold_dead`) — тогда дописывание идёт полной сборкой.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_constraint_blocks(&mut self, n0: usize, con0: usize, tri0: usize, bones0: usize, bend0: usize, flap0: usize, edge0: usize) {
+        if self.wall_hits.capacity != self.rigid_bones.len() {
+            self.wall_hits = BoneWallHits::new(self.rigid_bones.len());
+        }
+        let mut layout = self.constraint_blocks.take().expect("раскладка блоков мира");
+        // Куски (bakedBodies) дописанных частиц: обход запечённого графа внутри тела, номера после прежних.
+        let n = self.n;
+        let count = n - n0;
+        let mut label = vec![-1i32; count];
+        let mut queue = vec![0i32; count];
+        let mut next = layout.body_labels;
+        {
+            let start = &self.baked.vert_start;
+            let other = &self.baked.vert_other;
+            for s in n0..n {
+                if label[s - n0] >= 0 {
+                    continue;
+                }
+                let (mut head, mut tail) = (0usize, 0usize);
+                label[s - n0] = next;
+                queue[tail] = s as i32;
+                tail += 1;
+                while head < tail {
+                    let v = queue[head] as usize;
+                    head += 1;
+                    for k in start[v]..start[v + 1] {
+                        let u = other[k as usize] as usize;
+                        if label[u - n0] < 0 {
+                            label[u - n0] = next;
+                            queue[tail] = u as i32;
+                            tail += 1;
+                        }
+                    }
+                }
+                next += 1;
+            }
+        }
+        let old_blocks = layout.append_particles(n0, n, &label, next);
+        let seam_from = layout.appended_seam_from;
+        layout.links.grow_items(self.con_a.len());
+        layout.areas.grow_items(self.tri_a.len());
+        layout.grow_triangle_slots(self.tri_a.len());
+        for c in con0..self.con_count {
+            let block = layout.block_of(self.con_a[c], self.con_b[c]);
+            layout.links.add(c as i32, block);
+            if self.con_boundary[c] && !self.con_dead[c] {
+                layout.add_limit(c as i32, self.con_a[c], self.con_b[c]);
+            }
+        }
+        for t in tri0..self.tri_count {
+            let block = layout.block_of3(self.tri_a[t], self.tri_b[t], self.tri_c[t]);
+            layout.areas.add(t as i32, block);
+            layout.triangle_slot[self.tri_id[t] as usize] = t as i32;
+        }
+        let (block_count, buckets) = (layout.block_count, layout.buckets);
+        layout.links.append_segments(con0, self.con_count, old_blocks, block_count, seam_from, buckets);
+        layout.areas.append_segments(tri0, self.tri_count, old_blocks, block_count, seam_from, buckets);
+        // Списки у порога новых наборов пусты, как после сборки (add_limit складывает туда новые края).
+        for b in (old_blocks..block_count).chain(seam_from..buckets) {
+            layout.clear_near(b);
+        }
+        for b in bones0..self.rigid_bones.len() {
+            self.place_bone_in_blocks(b, &mut layout);
+        }
+        let bend = &self.local_boundary.bend;
+        for c in bend0..bend.count {
+            let block = layout.block_of(bend.a[c], bend.b[c]);
+            layout.bends.add(c as i32, block);
+        }
+        let flap = &self.local_boundary.flap;
+        for c in flap0..flap.count {
+            let block = layout.block_of3(flap.a[c], flap.b[c], flap.owner[c]);
+            layout.flaps.add(c as i32, block);
+        }
+        for k in edge0..self.local_boundary.count {
+            let block = self.local_boundary.block_of_slot(k, &layout.particle_block, &layout.seam_bucket);
+            layout.edges.add(k as i32, block);
+        }
+        self.local_boundary.attached = true;
+        // Списки прежних наборов, куда по ходу дописывали не по порядку, — по возрастанию, как кладёт их полная сборка.
+        layout.limits.sort_unsorted();
+        layout.bones.sort_unsorted();
+        layout.bends.sort_unsorted();
+        layout.flaps.sort_unsorted();
+        layout.edges.sort_unsorted();
+        for i in n0..n {
+            if !self.sleep.is_asleep(self.organism_of[i]) {
+                let b = layout.particle_block[i] as usize;
+                layout.awake[b] += 1;
+            }
+        }
+        self.constraint_blocks = Some(layout);
+        self.compute_serial_blocks_from(old_blocks, n0);
+        let layout = self.constraint_blocks.as_mut().unwrap();
+        layout.build_dispatch_order();
+        // Порядок по цветам включили после сборки — место под раскраску заводится, как при сборке (красится лениво).
+        if self.cfg.color_order_on {
+            if layout.color_mask.is_empty() || !layout.links.colors_on || !layout.areas.colors_on {
+                layout.enable_colors(n);
+            } else {
+                layout.grow_color_mask(n);
+            }
+        }
+    }
 }

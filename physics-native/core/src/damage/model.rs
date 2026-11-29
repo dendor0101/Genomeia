@@ -124,7 +124,7 @@ impl BodyState {
                 continue;
             }
             let c = c as usize;
-            self.link_torn[c] = true;
+            self.mark_link_torn(c);
             self.con_dead[c] = true;
             self.tears_pending = true;
             self.kill_edge_now(e);

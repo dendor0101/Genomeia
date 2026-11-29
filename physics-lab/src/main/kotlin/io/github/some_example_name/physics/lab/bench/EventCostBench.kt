@@ -2,6 +2,7 @@ package io.github.some_example_name.physics.lab.bench
 
 import io.github.some_example_name.physics.BodyDefinition
 import io.github.some_example_name.physics.DBG_APPEND_PARTS
+import io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS
 import io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
 import io.github.some_example_name.physics.PhysicsConfig
 import io.github.some_example_name.physics.PhysicsWorkers
@@ -72,6 +73,9 @@ fun main(args: Array<String>) {
     // Мельче внутри уплотнения (dbgCompactSubNs, 29.11) — тоже только у новых сборок.
     val subOn = try { st.dbgCompactSubNs.size; DBG_COMPACT_SUBPARTS.size; true } catch (_: LinkageError) { false }
     val compactSub = LongArray(if (subOn) st.dbgCompactSubNs.size else 0)
+    // Части полной сборки блоков при уплотнении (dbgBlockBuildNs, 29.11) — тоже только у новых сборок.
+    val blockOn = try { st.dbgBlockBuildNs.size; DBG_BLOCK_BUILD_PARTS.size; true } catch (_: LinkageError) { false }
+    val blockParts = LongArray(if (blockOn) st.dbgBlockBuildNs.size else 0)
     var deep = CrowdScene.HASH_SEED
     var round = 0
     // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
@@ -168,6 +172,7 @@ fun main(args: Array<String>) {
         // Части уплотнения есть и у сборок до 28.11 (dbgCompactNs) — их печатают обе стороны пары.
         if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
         if (r >= from && subOn) for (k in compactSub.indices) compactSub[k] += st.dbgCompactSubNs[k]
+        if (r >= from && blockOn) for (k in blockParts.indices) blockParts[k] += st.dbgBlockBuildNs[k]
         afterNs[6][r] = stepInto(afterStage[6])
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
@@ -199,6 +204,7 @@ fun main(args: Array<String>) {
     println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
     if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
     if (subOn) println("EVENT_SUBPARTS уплотнение " + DBG_COMPACT_SUBPARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_COMPACT_SUBPARTS[it], compactSub[it] / 1e6 / measured) })
+    if (blockOn) println("EVENT_BLOCKPARTS уплотнение " + DBG_BLOCK_BUILD_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_BUILD_PARTS[it], blockParts[it] / 1e6 / measured) })
     // Память и сборщик мусора за весь прогон (29.11): запас ёмкости держит кучу полнее — сборщик чаще? На телефоне —
     // счётчики ART (android.os.Debug), на ПК их нет. Живой объём — после System.gc(), когда замеры уже сняты.
     val gcStats = try {

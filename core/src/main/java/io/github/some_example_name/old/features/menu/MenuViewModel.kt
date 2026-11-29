@@ -223,7 +223,14 @@ class MenuViewModel(
                 navigation.performCommand(GoSimulation(world = null, genomeName = null, savedWorld = intent.slot))
             }
 
-            is MenuIntent.OpenGuide -> navigation.performCommand(GoGuide)
+            // Из гайда открывается обучение — редактор генома с палитрой из DIGenomeEditorContainer.
+            // Без сброса после уровня там оставались только его клетки (отчёт 29.11,
+            // genomeia-20261129-000840: после «Формулы: плавные волны» — leaf, tail, neuron, muscle),
+            // и шаг «Мутация: 2 Leaf в Fat» нельзя было пройти.
+            is MenuIntent.OpenGuide -> {
+                resetLevelState()
+                navigation.performCommand(GoGuide)
+            }
 
             is MenuIntent.OpenSettings -> navigation.performCommand(GoSettings)
 

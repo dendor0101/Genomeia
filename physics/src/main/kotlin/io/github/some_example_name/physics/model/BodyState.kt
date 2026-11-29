@@ -1112,6 +1112,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     val dbgCompactSubNs = LongArray(DBG_COMPACT_SUBPARTS.size)
     internal var dbgCompactSubT = 0L
 
+    /** Части последней полной сборки блоков решателя — по [DBG_BLOCK_BUILD_PARTS] (initializeConstraintBlocks). */
+    val dbgBlockBuildNs = LongArray(DBG_BLOCK_BUILD_PARTS.size)
+
     /**
      * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без
      * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).

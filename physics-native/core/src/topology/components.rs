@@ -28,7 +28,6 @@ impl LocalComponents {
     pub fn new(n: usize, count: i32) -> LocalComponents {
         LocalComponents { seen: vec![0; n], front_a: vec![0; n], front_b: vec![0; n], stamp: 0, count }
     }
-
     pub fn add_cell(v: usize, of: &[i32], size: &mut [i32], mass: &mut [f32], rest_inv_mass: &[f32]) {
         let o = of[v] as usize;
         size[o] += 1;

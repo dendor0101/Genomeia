@@ -12,6 +12,10 @@ use crate::topology::boundary::{BoundaryInputs, LocalBoundaryConstraints};
 use crate::topology::components::{LocalComponents, OrgArrays};
 use crate::topology::surface::{LocalSurface, SurfaceCells};
 
+/// Полная упаковка — когда мёртвых записей, оставленных упаковкой по месту, набралось 1/8 списка (`DEFERRED_DEAD_SHARE`):
+/// тогда списки сдвигаются, и номера связей и треугольников снова те же, что дала бы упаковка на каждом тике.
+const DEFERRED_DEAD_SHARE: usize = 8;
+
 /// Массивы хозяина для касаний (`ContactCtx`) — из полей состояния, не занимая `contacts`.
 #[macro_export]
 macro_rules! contact_ctx {
@@ -419,10 +423,64 @@ impl BodyState {
         m
     }
 
-    /// `compactionDue`: уплотнять, когда мёртвых накопилось 1/64.
+    /// `compactionDue`: уплотнять, когда мёртвых накопилось 1/64. Длины списков — какими их оставила бы полная упаковка на
+    /// каждом своём тике (упаковка по месту записей не выбрасывает, см. `deferred_dead_cons`): порог и тики те же.
     pub fn compaction_due(&self) -> bool {
-        self.tear_queue_n * 64 >= self.con_count
-            || (self.tri_count as i64 - self.baked.live_triangle_count as i64) * 64 >= self.tri_count as i64
+        let cons = self.con_count - self.deferred_dead_cons;
+        let tris = self.tri_count as i64 - self.deferred_dead_tris as i64;
+        self.tear_queue_n * 64 >= cons || (tris - self.baked.live_triangle_count as i64) * 64 >= tris
+    }
+
+    /// `markLinkTorn`: поднять `link_torn` у связи [c] — с записью в `torn_marks` (упаковка тика снимает пометку по
+    /// списку, а не проходом по всем связям мира).
+    pub fn mark_link_torn(&mut self, c: usize) {
+        if self.link_torn[c] {
+            return;
+        }
+        self.link_torn[c] = true;
+        if self.torn_mark_n == self.torn_marks.len() {
+            let cap = (self.torn_mark_n * 2).max(16);
+            self.torn_marks.resize(cap, 0);
+        }
+        self.torn_marks[self.torn_mark_n] = c as i32;
+        self.torn_mark_n += 1;
+    }
+
+    /// `collectTornMarks`: списки пометок упаковки по месту — по самим пометкам (уплотнение мира, чтение снимка).
+    pub fn collect_torn_marks(&mut self) {
+        self.torn_mark_n = 0;
+        for c in 0..self.con_count {
+            if self.link_torn[c] {
+                if self.torn_mark_n == self.torn_marks.len() {
+                    let cap = (self.torn_mark_n * 2).max(16);
+                    self.torn_marks.resize(cap, 0);
+                }
+                self.torn_marks[self.torn_mark_n] = c as i32;
+                self.torn_mark_n += 1;
+            }
+        }
+        self.tri_inverted_any = self.tri_inverted[..self.tri_count].iter().any(|&v| v);
+    }
+
+    /// Списки собраны заново (загрузка, сброс): мёртвых записей упаковки по месту и пометок нет.
+    pub fn clear_deferred_packing(&mut self) {
+        self.deferred_dead_cons = 0;
+        self.deferred_dead_tris = 0;
+        self.torn_mark_n = 0;
+        self.tri_inverted_any = false;
+        self.edge_settled = Vec::new();
+        self.tri_settled = Vec::new();
+        self.blocks_hold_dead = false;
+    }
+
+    /// `keptEdge`: остаётся ли запись ребра [e] в рабочих списках после упаковки — живое или нерождённое.
+    pub fn kept_edge(&self, e: usize) -> bool {
+        !self.baked.edge_dead[e] || self.baked.is_unborn(e)
+    }
+
+    /// `keptTriangle`: то же у треугольника [id] (номер описания).
+    pub fn kept_triangle(&self, id: usize) -> bool {
+        self.baked.tri_alive[id] || self.baked.is_tri_unborn(id)
     }
 
     pub fn rebuild_timed(&mut self) {
@@ -540,6 +598,8 @@ impl BodyState {
         self.tear_queue_n = 0;
         self.tear_queue_quiet = 0;
         self.torn_total = 0;
+        // Списки заново из описания: мёртвых записей и пометок нет (упаковка по месту, rebuild_after_tear).
+        self.clear_deferred_packing();
         self.con_hold.fill(0);
         self.tri_hold.fill(0);
         if self.con_cell_scale.len() < self.con_a.len() {
@@ -560,13 +620,109 @@ impl BodyState {
         self.initialize_constraint_blocks();
         self.rebuild_temp_retire();
         if self.retire_all_temp_edges() {
-            self.rebuild_after_tear();
+            self.pack_working_lists();
             self.rebuild_temp_retire();
         }
     }
 
-    /// `rebuildAfterTear`: упаковка рабочих списков после разрывов тика, в прежнем порядке.
+    /// УПАКОВКА ТИКА ПО МЕСТУ (`rebuildAfterTear`, задача «без пересборок мира», 28.11.2026). Полная упаковка
+    /// (`pack_working_lists`) шла на каждом тике с разрывом или гибелью (см. `compaction_due`) и стоила проход по всему
+    /// миру. Здесь — всё, что полная упаковка меняет в поведении, на тех же тиках, но по месту: `structure_version++`,
+    /// `refresh_surface`, связи погибших рёбер — вон из цепочек ребра, `link_torn` — у помеченных, `tri_inverted` — если
+    /// диагностика поднимала, плотные индексы задетых блоков, общий список пределов контура по возрастанию номера. Сдвига
+    /// списков нет: записи погибших остаются мёртвыми (решатель их пропускает). Полная — когда дописанное тело положило в
+    /// блоки погибших (`blocks_hold_dead`) или мёртвых записей набралось 1/8 списка.
     pub fn rebuild_after_tear(&mut self) {
+        // И пока массивы связей по номеру записи короче списка (после нового тела): перенос записи за их длину повторяет
+        // только полная (`aux_lists_short`, topology/deferred.rs; починка 29.11).
+        if self.force_full_packing
+            || self.blocks_hold_dead
+            || (self.tear_queue_n > 0
+                && (self.aux_lists_short()
+                    || self.deferred_dead_cons * DEFERRED_DEAD_SHARE >= self.con_count
+                    || self.deferred_dead_tris * DEFERRED_DEAD_SHARE >= self.tri_count))
+        {
+            self.pack_working_lists();
+            return;
+        }
+        self.tears_pending = false;
+        self.structure_version = self.structure_version.wrapping_add(1);
+        self.refresh_surface();
+        let nd = self.tear_queue_n;
+        self.tear_queue_n = 0;
+        if nd == 0 {
+            // Полная упаковка здесь паковала только треугольники — если в списке были не только живые.
+            if (self.tri_count - self.deferred_dead_tris) as i32 != self.baked.live_triangle_count {
+                self.settle_triangles_in_place();
+            }
+        } else {
+            self.torn_total += nd as i32 - self.tear_queue_quiet;
+            self.tear_queue_quiet = 0;
+            self.settle_triangles_in_place();
+            self.settle_constraints_in_place(nd);
+        }
+    }
+
+    /// Треугольники упаковки по месту (`settleTrianglesInPlace`): что полная (`compact_triangles`) меняет, кроме сдвига.
+    fn settle_triangles_in_place(&mut self) {
+        if let Some(cb) = self.constraint_blocks.as_mut() {
+            cb.areas.pack_dirty();
+        }
+        if self.tri_inverted_any {
+            self.tri_inverted.fill(false);
+            self.tri_inverted_any = false;
+        }
+        let gone = self.baked.triangles_gone;
+        // Хвост прежней раскладки на этот тик — до отметки погибших (topology/deferred.rs).
+        self.record_tail_tris(gone);
+        if gone > 0 {
+            let tc = self.body.tri_count();
+            if self.tri_settled.len() < tc {
+                self.tri_settled.resize(tc, false);
+            }
+            for k in 0..gone {
+                let id = self.baked.gone_triangles[k] as usize;
+                self.tri_settled[id] = true;
+            }
+        }
+        self.deferred_dead_tris += gone;
+        self.baked.triangles_gone = 0;
+    }
+
+    /// Связи упаковки по месту для рёбер очереди разрывов [nd] (`settleConstraintsInPlace`): все их связи выбыли.
+    fn settle_constraints_in_place(&mut self, nd: usize) {
+        let ec = self.baked.edge_count;
+        if self.edge_settled.len() < ec {
+            self.edge_settled.resize(ec, false);
+        }
+        let gone = self.queued_dead_cons(nd);
+        // Хвост прежней раскладки на этот тик — до отметки погибших (topology/deferred.rs).
+        self.record_tail_cons(gone);
+        for k in 0..nd {
+            let e = self.tear_queue[k] as usize;
+            self.con_of_edge[e] = -1;
+            self.edge_settled[e] = true;
+        }
+        self.deferred_dead_cons += gone;
+        for k in 0..self.torn_mark_n {
+            let c = self.torn_marks[k] as usize;
+            self.link_torn[c] = false;
+        }
+        self.torn_mark_n = 0;
+        if let Some(cb) = self.constraint_blocks.as_mut() {
+            cb.links.pack_dirty();
+        }
+        let (dead, boundary, con_a, organism_of, sleep) =
+            (&self.con_dead, &self.con_boundary, &self.con_a, &self.organism_of, &self.sleep);
+        self.boundary_link_limits.normalize(|c| {
+            let c = c as usize;
+            !dead[c] && boundary[c] && !sleep.is_asleep(organism_of[con_a[c] as usize])
+        });
+    }
+
+    /// `packWorkingLists`: полная упаковка — сдвиг рабочих списков с сохранением порядка и всё производное от номеров
+    /// заново (прежний `rebuildAfterTear`).
+    pub fn pack_working_lists(&mut self) {
         self.tears_pending = false;
         self.structure_version = self.structure_version.wrapping_add(1);
         self.refresh_surface();
@@ -574,7 +730,19 @@ impl BodyState {
         self.tear_queue_n = 0;
         if nd == 0 {
             if self.tri_count as i32 != self.baked.live_triangle_count {
+                // Отложенные записи упаковки по месту: хвост — как у прежней раскладки (topology/deferred.rs).
+                let tail = self.deferred_dead_tris > 0;
+                if tail {
+                    self.record_tail_tris(self.baked.triangles_gone);
+                }
                 self.compact_triangles();
+                if tail {
+                    self.restore_tail_tris();
+                }
+                self.deferred_dead_tris = 0;
+                self.baked.triangles_gone = 0;
+                self.tri_inverted_any = false;
+                self.blocks_hold_dead = false;
             }
             return;
         }
@@ -604,8 +772,20 @@ impl BodyState {
             self.lnk_count = m;
         }
 
+        // Умершие треугольники; с отложенными записями упаковки по месту хвост — как у прежней раскладки.
+        let tail_tris = self.deferred_dead_tris > 0;
+        if tail_tris {
+            self.record_tail_tris(self.baked.triangles_gone);
+        }
         self.compact_triangles();
+        if tail_tris {
+            self.restore_tail_tris();
+        }
 
+        let tail_cons = self.deferred_dead_cons > 0;
+        if tail_cons {
+            self.record_tail_cons(self.queued_dead_cons(nd));
+        }
         {
             let kept = |st: &BodyState, e: i32| {
                 let e = e as usize;
@@ -652,6 +832,9 @@ impl BodyState {
                 }
             }
             self.con_count = m;
+            if tail_cons {
+                self.restore_tail_cons();
+            }
             if let Some(cb) = self.constraint_blocks.as_mut() {
                 cb.links.pack_dirty();
             }
@@ -667,6 +850,14 @@ impl BodyState {
             self.con_tendon[c] = (self.muscle_of[self.con_a[c] as usize] >= 0) != (self.muscle_of[self.con_b[c] as usize] >= 0);
         }
         self.rebuild_boundary_link_limits();
+        // Списки без мёртвых записей, пометки сняты со всех оставшихся (link_torn, tri_inverted), записи погибших сдвиг из
+        // блоков снял так же, как в прежней раскладке.
+        self.deferred_dead_cons = 0;
+        self.deferred_dead_tris = 0;
+        self.baked.triangles_gone = 0;
+        self.torn_mark_n = 0;
+        self.tri_inverted_any = false;
+        self.blocks_hold_dead = false;
     }
 
     /// `refreshSurface`: местная поверхность, контур и пределы — у задетых вершин; касания — следом.

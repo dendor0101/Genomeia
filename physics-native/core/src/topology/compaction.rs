@@ -331,6 +331,10 @@ impl BodyState {
         self.compact_links(&p_new, &e_new, def.link_count());
         self.compact_constraints(&p_new, &e_new, &m_new, def.link_count());
         self.compact_triangle_list(&p_new, &t_new, &m_new, def.tri_count());
+        // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
+        // Пометки link_torn и tri_inverted переехали значениями; их списки — по ним (rebuild_after_tear).
+        self.clear_deferred_packing();
+        self.collect_torn_marks();
         if !self.tri_grow_target.is_empty() {
             let count = old.tri_count().min(self.tri_grow_target.len());
             self.tri_grow_target = pick(&self.tri_grow_target, &t_new, count, def.tri_count());
@@ -494,7 +498,8 @@ impl BodyState {
         let mut m = 0usize;
         for k in 0..self.lnk_count {
             let i = p_new[self.lnk_a[k] as usize];
-            if i < 0 {
+            // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuild_after_tear).
+            if i < 0 || !self.kept_edge(self.lnk_edge[k] as usize) {
                 continue;
             }
             a[m] = i;
@@ -522,7 +527,7 @@ impl BodyState {
         let mut m = 0usize;
         for c in 0..self.con_count {
             let i = p_new[self.con_a[c] as usize];
-            if i < 0 {
+            if i < 0 || !self.kept_edge(self.con_edge[c] as usize) {
                 continue;
             }
             a[m] = i;
@@ -570,7 +575,7 @@ impl BodyState {
         let mut m = 0usize;
         for t in 0..self.tri_count {
             let i = p_new[self.tri_a[t] as usize];
-            if i < 0 {
+            if i < 0 || !self.kept_triangle(self.tri_id[t] as usize) {
                 continue;
             }
             a[m] = i;

@@ -82,6 +82,9 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
     }
 
     companion object {
+        /** Игра уже создавалась в этом процессе — см. [restartProcessIfStale]. */
+        private var gameCreatedInProcess = false
+
         var inputCallback: ((Float) -> Unit)? = null
         lateinit var inputLayout: LinearLayout
         lateinit var editText: EditText
@@ -106,6 +109,7 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (restartProcessIfStale()) return
 
         applyDevExtras()
         configureSimulationThreads()
@@ -172,6 +176,37 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
             val keypadHeight = screenHeight - r.bottom
             inputLayout.translationY = if (keypadHeight > screenHeight * 0.15) -keypadHeight.toFloat() else 0f
         }
+    }
+
+    /**
+     * Второе окно игры в том же процессе — перезапустить процесс начисто.
+     *
+     * Состояние игры живёт в объектах процесса (VisUI, DI-контейнеры, рендер, журнал сессии),
+     * а libGDX создаёт игру заново на каждое окно. Android же уничтожает окно, не завершая
+     * его (в фоне при нехватке памяти, «не сохранять действия», автоматические прогоны APK на
+     * эмуляторах), и оставляет процесс жить; libGDX при этом dispose не зовёт. Новое окно звало
+     * create() второй раз и падало на VisUI.load: «VisUI cannot be loaded twice» (отчёт 29.11,
+     * genomeia-20261129-015954: эмулятор x86_64 на SwiftShader, выдающий себя за OnePlus 8 Pro). Пропустить загрузку VisUI мало:
+     * рендер и шейдеры остались бы от мёртвого контекста OpenGL, а контейнеры — от прошлого
+     * окна. Правка configChanges от 28.11 закрыла только пересоздание при смене настроек.
+     *
+     * Перезапуск: то же намерение (открытие карты сохраняется) в новой задаче, затем выход
+     * процесса; запуск окна система уже приняла и поднимет его в новом процессе. Мир, который
+     * шёл в уничтоженном окне, теряется — как и при смерти процесса, которую Android и так
+     * устраивает фоновой игре. Цикла нет: в новом процессе флаг снова false.
+     */
+    private fun restartProcessIfStale(): Boolean {
+        if (!gameCreatedInProcess) {
+            gameCreatedInProcess = true
+            return false
+        }
+        Log.w("AndroidLauncher", "игра уже создавалась в этом процессе — перезапуск процесса")
+        val restart = Intent(intent).setClass(this, javaClass)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        startActivity(restart)
+        finish()
+        android.os.Process.killProcess(android.os.Process.myPid())
+        return true
     }
 
     /**

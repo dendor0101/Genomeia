@@ -13,6 +13,23 @@ impl LinkedPairs {
     }
 
     /// Склейка без сжатия повторов, как в Kotlin (`plus`).
+    /// [plus] на месте (новое тело; задача «без пересборок мира», 29.11.2026; Kotlin — b58f1549): ключи нового тела
+    /// больше всех прежних (его клетки — в конце мира), поэтому они дописываются в конец без копии и сортировки всех
+    /// ключей мира. Если вдруг не больше — прежний путь: слить и отсортировать. Набор ключей тот же.
+    pub fn append(&mut self, other: &LinkedPairs) {
+        if other.keys.is_empty() {
+            return;
+        }
+        let ordered = match (self.keys.last(), other.keys.first()) {
+            (Some(&last), Some(&first)) => first > last,
+            _ => true,
+        };
+        self.keys.extend_from_slice(&other.keys);
+        if !ordered {
+            self.keys.sort_unstable();
+        }
+    }
+
     pub fn plus(&self, other: &LinkedPairs) -> LinkedPairs {
         let mut merged = Vec::with_capacity(self.keys.len() + other.keys.len());
         merged.extend_from_slice(&self.keys);
@@ -39,9 +56,65 @@ pub struct BoundaryLinkLimits {
     in_pass: bool,
     holes: bool,
     pub mod_count: i32,
+    /// `mod_count` на последней нормализации (`normalizedAt`; None — ещё не было): без правок с тех пор список уже такой,
+    /// каким его делает [Self::normalize].
+    normalized_at: Option<i32>,
 }
 
 impl BoundaryLinkLimits {
+    /// УПАКОВКА ТИКА ПО МЕСТУ (`normalize`, задача «без пересборок мира», 28.11.2026): список — ровно тот, что дала бы
+    /// пересборка `rebuild_boundary_link_limits`, но без прохода по всем связям мира: отбор по условию [keep] и
+    /// сортировка по номеру (удаление переносит последнюю связь на место удалённой, новые края — в хвост).
+    pub fn normalize(&mut self, keep: impl Fn(i32) -> bool) {
+        if self.in_pass {
+            self.end_pass();
+        }
+        if self.normalized_at == Some(self.mod_count) {
+            return;
+        }
+        let mut m = 0usize;
+        for k in 0..self.count {
+            let c = self.ids[k];
+            if keep(c) {
+                self.ids[m] = c;
+                m += 1;
+            } else {
+                self.position[c as usize] = -1;
+            }
+        }
+        self.ids[..m].sort_unstable();
+        for k in 0..m {
+            self.position[self.ids[k] as usize] = k as i32;
+        }
+        self.count = m;
+        self.mod_count += 1;
+        self.normalized_at = Some(self.mod_count);
+    }
+
+    /// Перенумерация связей без смены порядка (`remap`, `BodyState::relabel_pack_deferred`): связь c становится
+    /// `new_index[c]`; -1 — уходит, остальные смыкаются.
+    pub fn remap(&mut self, new_index: &[i32]) {
+        if self.in_pass {
+            self.end_pass();
+        }
+        for k in 0..self.count {
+            self.position[self.ids[k] as usize] = -1;
+        }
+        let mut m = 0usize;
+        for k in 0..self.count {
+            let c = new_index[self.ids[k] as usize];
+            if c < 0 {
+                continue;
+            }
+            self.ids[m] = c;
+            self.position[c as usize] = m as i32;
+            m += 1;
+        }
+        self.count = m;
+        self.mod_count += 1;
+        self.normalized_at = None;
+    }
+
     pub fn reset(&mut self, capacity: usize) {
         self.mod_count += 1;
         if self.position.len() != capacity {

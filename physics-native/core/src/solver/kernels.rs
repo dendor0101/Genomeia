@@ -699,7 +699,7 @@ impl BodyState {
         let max = link_max_length(rest_l, scale);
         let len = sqrtf(len2);
         if crushed {
-            self.link_torn[c] = true;
+            self.mark_link_torn(c);
             self.con_dead[c] = true;
             self.tears_pending = true;
             self.kill_edge_now(self.con_edge[c] as usize);
@@ -713,7 +713,7 @@ impl BodyState {
                 None => (0.0, 0.0, 0.0),
             };
             if len > ri + rj + 2.0f32 * min_r {
-                self.link_torn[c] = true;
+                self.mark_link_torn(c);
                 self.con_dead[c] = true;
                 self.tears_pending = true;
                 self.kill_edge_now(self.con_edge[c] as usize);
@@ -726,7 +726,7 @@ impl BodyState {
         }
         let tear = if self.con_tendon[c] { self.link_tear_strain * self.tendon_tear } else { self.link_tear_strain };
         if len - LINK_MAX_STRETCH * rest_l > tear * rest_l {
-            self.link_torn[c] = true;
+            self.mark_link_torn(c);
             if self.tearing_on {
                 self.con_dead[c] = true;
                 self.tears_pending = true;
@@ -734,7 +734,7 @@ impl BodyState {
             }
         }
         if self.tearing_on && self.membrane_tear_strain >= 0.0 && self.con_boundary[c] && !self.con_dead[c] && len - max > self.membrane_tear_strain * rest_l {
-            self.link_torn[c] = true;
+            self.mark_link_torn(c);
             self.con_dead[c] = true;
             self.tears_pending = true;
             self.kill_edge_now(self.con_edge[c] as usize);

@@ -89,7 +89,7 @@ class BlockAppendOracleTest {
             val ec = st.baked.edgeCount
             var e = (round * 7919) % ec
             for (guard in 0 until ec) { if (!st.baked.edgeDead[e]) break; e = (e + 1) % ec }
-            if (!st.baked.edgeDead[e]) st.killEdgeNow(e)
+            if (!st.baked.edgeDead[e]) world.killEdge(e)
             world.step()
             // Рождение: нерождённая клетка рядом с рождённой.
             for (k in grow.count / 2 until grow.count) {

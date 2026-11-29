@@ -42,6 +42,46 @@ impl BodyState {
         Some(mask)
     }
 
+    /// `tempEdgeMaskAfterAppend`: тот же признак после дописывания тела — без прохода по всем связям мира (Kotlin
+    /// 6af470da, задача «без пересборок мира»): прежние рёбра — из указателя временных связей (`temp_edge`, его строит
+    /// `rebuild_temp_retire` по всем временным связям описания), к ним — рёбра временных связей нового тела (с [l0]).
+    /// Признак — на месте в `temp_edge` (его заново построит `rebuild_temp_retire` в конце дописывания); false —
+    /// временных связей нет. Тот же ответ, что [temp_edge_mask].
+    pub fn temp_edge_mask_after_append(&mut self, l0: usize) -> bool {
+        if !self.body.has_temp_links() {
+            return false;
+        }
+        let m = self.baked.edge_count;
+        if self.temp_edge.len() < m {
+            self.temp_edge.resize(m, false);
+        }
+        for l in l0..self.body.link_count() {
+            if self.body.is_temp_link(l) {
+                let e = self.baked.link_edge[l] as usize;
+                self.temp_edge[e] = true;
+            }
+        }
+        true
+    }
+
+    /// [permanent_linked_pairs] с готовым признаком временного ребра (`temp_edge`, если [masked]).
+    pub fn permanent_linked_pairs_masked(&self, from: usize, to: usize, masked: bool) -> LinkedPairs {
+        if !masked {
+            return LinkedPairs::from(&self.con_a[from..to], &self.con_b[from..to], to - from);
+        }
+        let mask = &self.temp_edge;
+        let mut a = Vec::with_capacity(to - from);
+        let mut b = Vec::with_capacity(to - from);
+        for c in from..to {
+            if !mask[self.con_edge[c] as usize] {
+                a.push(self.con_a[c]);
+                b.push(self.con_b[c]);
+            }
+        }
+        let m = a.len();
+        LinkedPairs::from(&a, &b, m)
+    }
+
     /// `permanentLinkedPairs`: пары связей решателя [from, to) без временных.
     pub fn permanent_linked_pairs(&self, from: usize, to: usize) -> LinkedPairs {
         match self.temp_edge_mask() {
