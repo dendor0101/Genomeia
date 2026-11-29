@@ -693,7 +693,7 @@ class ReferenceSolver(private val st: BodyState, val substeps: Int = REFERENCE_S
             if (len <= max) continue
             val strain = if (st.conTendon[c]) st.linkTearStrain * st.tendonTear else st.linkTearStrain
             if (len - LINK_MAX_STRETCH * rest > strain * rest) {
-                st.linkTorn[c] = true
+                st.markLinkTorn(c)
                 if (st.tearingOn) { tear(c); tornByStretch++; tore = true; continue }
             }
             dx /= len; dy /= len
@@ -711,7 +711,7 @@ class ReferenceSolver(private val st: BodyState, val substeps: Int = REFERENCE_S
     }
 
     private fun tear(c: Int) {
-        st.linkTorn[c] = true; st.conDead[c] = true; st.tearsPending = true
+        st.markLinkTorn(c); st.conDead[c] = true; st.tearsPending = true
         st.killEdgeNow(st.conEdge[c])
     }
 

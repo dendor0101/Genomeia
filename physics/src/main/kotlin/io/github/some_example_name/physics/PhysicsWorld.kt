@@ -231,8 +231,9 @@ class PhysicsWorld(
     private var bodyStateOf = ByteArray(8)
     /** Сколько номеров тел выдано за жизнь мира. */
     var bodyIds = 0; private set
-    /** Частиц удалённых тел, которые ещё не выброшены уплотнением. */
-    var removedParticles = 0; private set
+    /** Частиц удалённых тел, которые ещё не выброшены уплотнением (с движком Rust — его счётчик). */
+    val removedParticles: Int get() = engine?.removedParticles ?: removedKotlin
+    private var removedKotlin = 0
 
     /** Загрузить набор тел целиком — одно тело с номером 0. Прежнее содержимое мира пропадает. */
     fun load(definition: BodyDefinition) = mirrored({ it.load(definition) }) {
@@ -244,7 +245,7 @@ class PhysicsWorld(
     /** Загрузка описания, уже приведённого к порядку мира (forBorn, inWaveOrder). */
     private fun loadOrdered(definition: BodyDefinition) {
         simulation.load(definition)
-        bodyIds = 0; removedParticles = 0
+        bodyIds = 0; removedKotlin = 0
         java.util.Arrays.fill(bodyStateOf, 0)
         record(0, definition.count, 0, definition.muscleClusters.size)
         freeBlockN = 0; freeSlots = 0; freeStackN = 0; freeCount = 0
@@ -320,8 +321,8 @@ class PhysicsWorld(
         checkBody(body)
         state.removeBody(bodyFirstOf[body], bodyCountOf[body])
         bodyStateOf[body] = 2
-        removedParticles += bodyCountOf[body]
-        if (removedParticles >= COMPACT_DEAD_SHARE * state.n) compact()
+        removedKotlin += bodyCountOf[body]
+        if (removedKotlin >= COMPACT_DEAD_SHARE * state.n) compact()
     }
 
     /**
@@ -343,7 +344,7 @@ class PhysicsWorld(
                 bodyStateOf[id] = 0; bodyFirstOf[id] = -1
             }
         }
-        removedParticles = 0
+        removedKotlin = 0
         compactions++
         state.clearDeathLogs()
     }
@@ -455,7 +456,7 @@ class PhysicsWorld(
      * остаются удалёнными: сначала мир уплотняется.
      */
     fun reset() = mirrored({ it.reset() }) {
-        if (removedParticles > 0) compact()
+        if (removedKotlin > 0) compact()
         simulation.reset()
         // Сброс возвращает все клетки целыми, в том числе слоты пула: снова нерождённые.
         if (freeSlots > 0) {
@@ -682,7 +683,7 @@ class PhysicsWorld(
         bodyFirstOf = input.readInts(8); bodyCountOf = input.readInts(8)
         bodyMuscleFirstOf = input.readInts(8); bodyMuscleCountOf = input.readInts(8)
         bodyStateOf = input.readBytes(8)
-        removedParticles = 0
+        removedKotlin = 0
         freeBlockN = input.readInt()
         freeBlockBody = input.readInts(4); freeBlockStart = input.readInts(4)
         freeSlots = input.readInt(); freeCount = input.readInt()
@@ -1121,6 +1122,19 @@ class PhysicsWorld(
      * делится, клетка замерзает и выходит из контактов. Зовётся между тиками.
      */
     fun kill(cell: Int) = mirrored({ it.kill(cell) }, cell) { state.killCell(cell) }
+
+    /**
+     * Разорвать ребро [e] снаружи — так же, как разрыв в шаге (`killEdgeNow`): стенд цены событий и тесты; мир игры рвёт
+     * рёбра сам, в шаге. Зеркальных массивов разрыв не трогает: ни гибели, ни рождения, ни позы.
+     */
+    fun killEdge(e: Int) = mirrored({ it.killEdgeNow(e) }, PULL_NONE) { state.killEdgeNow(e) }
+
+    /** Число рёбер топологии и «ребро мертво» — выбрать живое ребро для [killEdge], не читая топологию целиком. */
+    val edgeCount: Int get() = engine?.edgeCount ?: state.baked.edgeCount
+    fun isEdgeDead(e: Int): Boolean = engine?.isEdgeDead(e) ?: state.baked.edgeDead[e]
+
+    /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS): стенд цены событий, оба движка. */
+    fun appendPartNs(k: Int): Long = engine?.appendPartNs(k) ?: state.dbgAppendNs[k]
 
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId

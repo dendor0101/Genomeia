@@ -133,14 +133,16 @@ internal fun BodyState.activateCell(i: Int, x: Float, y: Float, vx0: Float, vy0:
  * прежняя длина покоя. Дальше её ведёт easeNewborn.
  */
 private fun BodyState.startLinkGrowth(c: Int) {
-    if (conGrowTarget.size < conA.size) conGrowTarget = conGrowTarget.copyOf(conA.size)
+    // Длина — по числу связей описания (до 29.11 это и была длина conA), а не по ёмкости списка: от неё зависит окно
+    // коротких массивов после нового тела (DeferredPacking.auxListsShort, isGrowingLink).
+    if (conGrowTarget.size < body.linkCount) conGrowTarget = conGrowTarget.copyOf(body.linkCount)
     val target = conRest[c]
     if (target <= 0.0f) return
     val dx = px[conA[c]] - px[conB[c]]; val dy = py[conA[c]] - py[conB[c]]
     val start = sqrt(dx * dx + dy * dy) / muscleLengthFactor(c, muscleScale(conMuscle[c]) * conCellScale[c]) /* волокно мышцы: MuscleFiber.kt */
     conGrowTarget[c] = target
     conRest[c] = maxOf(start, BIRTH_MIN_FRACTION * target)
-    if (conGrowAge.size < conA.size) conGrowAge = conGrowAge.copyOf(conA.size)
+    if (conGrowAge.size < body.linkCount) conGrowAge = conGrowAge.copyOf(body.linkCount)
     conGrowAge[c] = 0
 }
 

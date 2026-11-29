@@ -353,7 +353,7 @@ internal class ParallelReinsert(private val ct: BoundaryContacts, private val wo
  * Память: пометка — IntArray(n) на воркер, 400 КБ на 100k; читается по номерам
  * соседей, то есть так же случайно, как и в одном потоке.
  */
-internal class ParallelCandidates(private val ct: BoundaryContacts, workers: Int) {
+internal class ParallelCandidates(private val ct: BoundaryContacts, val workers: Int) {
     private val marks = Array(workers) { IntArray(ct.n) }
     /** Счётчики пометки, по 16 Int на воркер: разные воркеры — разные кэш-линии. */
     private val stamps = IntArray(workers * 16)
@@ -371,6 +371,14 @@ internal class ParallelCandidates(private val ct: BoundaryContacts, workers: Int
     private val job = PhysicsJob { k, worker -> query(k, worker) }
 
     fun buffer(k: Int): PairKeyBuffer = buffers[k]
+
+    /**
+     * Мир дописал частицы до [n] (BoundaryContacts.grow): пометки — с запасом (Capacity.kt). Прежде объект заводился
+     * заново (пометки по n на воркер — на весь мир); прежние пометки меньше растущего счётчика и ничего не значат.
+     */
+    fun growMarks(n: Int) {
+        for (w in marks.indices) if (marks[w].size < n) marks[w] = marks[w].copyOf(grownCapacity(marks[w].size, n))
+    }
 
     fun run(w: PhysicsWorkers, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
         this.px = px; this.py = py; this.qx = qx; this.qy = qy

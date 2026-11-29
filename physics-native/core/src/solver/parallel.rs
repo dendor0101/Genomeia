@@ -479,6 +479,54 @@ impl BodyState {
         }
         layout.serial_blocks = serial;
     }
+
+    /// `computeSerialBlocksFrom`: [compute_serial_blocks] для дописанного тела (append_constraint_blocks) — прогоны
+    /// новых блоков (с [first_block]) по их частицам (с [n0]); прогоны прежних блоков не меняются — их частицы и рёбра
+    /// те же.
+    pub fn compute_serial_blocks_from(&mut self, first_block: usize, n0: usize) {
+        let layout = self.constraint_blocks.as_mut().unwrap();
+        if first_block >= layout.block_count {
+            return;
+        }
+        let run_base = layout.body_run_of[first_block] as usize;
+        let mut unsafe_run = vec![false; layout.body_runs - run_base];
+        let start = &self.baked.vert_start;
+        let other = &self.baked.vert_other;
+        let block = &layout.particle_block;
+        for i in n0..self.n {
+            let run = layout.body_run_of[block[i] as usize] as usize;
+            // Одиночка, продолжившая последний прежний блок.
+            if run < run_base || unsafe_run[run - run_base] {
+                continue;
+            }
+            let bi = block[i];
+            let mut far = false;
+            'scan: for s in start[i]..start[i + 1] {
+                let j = other[s as usize] as usize;
+                if (block[j] - bi).abs() > 1 {
+                    far = true;
+                    break;
+                }
+                for t in start[j]..start[j + 1] {
+                    if (block[other[t as usize] as usize] - bi).abs() > 1 {
+                        far = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if far {
+                unsafe_run[run - run_base] = true;
+            }
+        }
+        let mut serial = 0;
+        for b in first_block..layout.block_count {
+            layout.serial_block[b] = unsafe_run[layout.body_run_of[b] as usize - run_base];
+            if layout.serial_block[b] {
+                serial += 1;
+            }
+        }
+        layout.serial_blocks += serial;
+    }
 }
 
 /// Поштучный проход по частям кусков без своих параметров (`flowPayment`, `removeJitter`, `restoreJitter`).

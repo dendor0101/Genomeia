@@ -132,6 +132,44 @@ impl BodyDefinition {
 
     /// Склейка тел (`BodyDefinition.concat`): номера второго сдвигаются на число клеток первого, временные связи
     /// роста — промежутки обоих описаний подряд.
+    /// То же, что [concat], но на месте (задача «без пересборок мира», 29.11.2026): массивы описания растут с запасом
+    /// (Vec), прежняя часть не копируется — новое тело пишет только своё. Содержимое побитово то же, что у [concat].
+    pub fn append_def(&mut self, other: &BodyDefinition) {
+        let off = self.count() as i32;
+        let (lc, olc) = (self.link_count(), other.link_count());
+        if self.has_temp_links() || other.has_temp_links() {
+            if !self.has_temp_links() {
+                // Прежние связи — без временных: их места в указателе пусты.
+                self.link_retire_start = vec![0i32; lc + 1];
+                self.link_retire_cells.clear();
+            }
+            self.link_retire_start.reserve(olc);
+            for l in 0..olc {
+                if other.has_temp_links() {
+                    for s in other.link_retire_start[l]..other.link_retire_start[l + 1] {
+                        let p = other.link_retire_cells[2 * s as usize + 1];
+                        self.link_retire_cells.push(other.link_retire_cells[2 * s as usize] + off);
+                        self.link_retire_cells.push(if p < 0 { p } else { p + off });
+                    }
+                }
+                self.link_retire_start.push((self.link_retire_cells.len() / 2) as i32);
+            }
+        }
+        self.x.extend_from_slice(&other.x);
+        self.y.extend_from_slice(&other.y);
+        self.radius.extend_from_slice(&other.radius);
+        self.is_bone.extend_from_slice(&other.is_bone);
+        self.is_muscle.extend_from_slice(&other.is_muscle);
+        self.link_a.extend(other.link_a.iter().map(|&k| k + off));
+        self.link_b.extend(other.link_b.iter().map(|&k| k + off));
+        self.tri_a.extend(other.tri_a.iter().map(|&k| k + off));
+        self.tri_b.extend(other.tri_b.iter().map(|&k| k + off));
+        self.tri_c.extend(other.tri_c.iter().map(|&k| k + off));
+        self.tri_rest_area2.extend_from_slice(&other.tri_rest_area2);
+        self.bone_clusters.extend(other.bone_clusters.iter().map(|c| c.iter().map(|&i| i + off).collect::<Vec<i32>>()));
+        self.muscle_clusters.extend(other.muscle_clusters.iter().map(|c| c.iter().map(|&i| i + off).collect::<Vec<i32>>()));
+    }
+
     pub fn concat(&self, other: &BodyDefinition) -> BodyDefinition {
         let off = self.count() as i32;
         fn cat<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {

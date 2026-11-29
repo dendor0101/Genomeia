@@ -157,7 +157,9 @@ object RustDigest {
                 writeInts(cb.awake, cb.awake.size)
                 writeInts(cb.links.count, cb.links.count.size); writeInts(cb.links.liveCount, cb.links.liveCount.size)
                 writeInts(cb.areas.count, cb.areas.count.size); writeInts(cb.areas.liveCount, cb.areas.liveCount.size)
-                writeInts(cb.nearCount, cb.nearCount.size); writeInts(cb.triangleSlot, cb.triangleSlot.size)
+                // Места треугольников — по номеру треугольника описания; массив с запасом ёмкости (Capacity.kt), живая
+                // длина — число треугольников описания, как у Rust.
+                writeInts(cb.nearCount, cb.nearCount.size); writeInts(cb.triangleSlot, minOf(cb.triangleSlot.size, st.body.triCount))
             }
             val ct = contacts
             if (ct != null) {
@@ -218,13 +220,15 @@ object RustDigest {
         fun fl(v: Float) = writeInt(java.lang.Float.floatToRawIntBits(v))
         val vertCount = f(ct, "vertCount") as Int
         writeInt(vertCount); writeInts(f(ct, "verts") as IntArray, vertCount)
+        // Массивы по частице — с запасом ёмкости (Capacity.kt): живая длина — частиц мира.
         val onBound = f(ct, "onBound") as BooleanArray
-        writeBooleans(onBound, onBound.size)
+        writeBooleans(onBound, minOf(onBound.size, ct.n))
         val cr = f(ct, "contactRadius") as FloatArray
-        writeDoubles(cr, cr.size)
+        writeDoubles(cr, minOf(cr.size, ct.n))
         fl(f(ct, "cellSize") as Float); fl(f(ct, "bpMargin") as Float)
+        // Состояния пар покоя — с запасом ёмкости (appendRestPairs): живая длина — restStateN.
         val rs = f(ct, "restState") as ByteArray
-        writeBytes(rs, rs.size)
+        writeBytes(rs, minOf(rs.size, f(ct, "restStateN") as Int))
         writeInt(f(ct, "restTouchN") as Int); writeInt(f(ct, "restSpacingN") as Int)
         writeBoolean(ct.ctBackwards)
         fl(ct.friction); writeInt(ct.immuneNow); writeBoolean(ct.contactRamp != null)

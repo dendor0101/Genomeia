@@ -8,15 +8,18 @@ import kotlin.math.sqrt
  * блок решателя, только если в нём все три клетки, иначе — в швы. Иначе вершину из блока той же чётности мог бы в
  * тот же миг двигать другой воркер, и итог зависел бы от числа воркеров.
  */
-class VertexPairs(n: Int, private val vertexInBlock: Boolean = false) {
+class VertexPairs(n: Int, private val vertexInBlock: Boolean = false, capacity: Int = n) {
     internal var blockLayout: ConstraintBlocks? = null
     internal var blockIndex: BlockIndex? = null
-    private var head = IntArray(n) { -1 }
+    private var head = IntArray(maxOf(capacity, n)) { -1 }
 
-    /** Мир дописал тело: новые клетки без пар. */
+    /** Клеток мира: [head] — с запасом ёмкости (Capacity.kt), живая длина — эта. */
+    private var cells = n
+
+    /** Мир дописал тело: новые клетки без пар. Массив растёт в полтора раза и изредка (29.11.2026). */
     internal fun grow(n: Int) {
-        val old = head.size
-        head = head.copyOf(n); java.util.Arrays.fill(head, old, n, -1)
+        head = head.atLeast(grownCapacity(head.size, n)); java.util.Arrays.fill(head, cells, n, -1)
+        cells = n
     }
     /** Вершина пары: у створки — клетка, при которой угол между голыми связями к a и b. */
     var owner = IntArray(maxOf(n, 16)); private set
@@ -68,22 +71,26 @@ class LocalBoundaryConstraints(
     private var body: BodyDefinition,
     private val topology: BakedTopology,
     private var boneOf: IntArray,
+    /** Ёмкость по ребру и по клетке (не меньше живых): уплотнение передаёт прежнюю, см. Capacity.kt. */
+    edgeCapacity: Int = topology.edgeCount,
+    cellCapacity: Int = body.count,
 ) {
-    var a = IntArray(topology.edgeCount); private set
-    var b = IntArray(topology.edgeCount); private set
-    var opposite = IntArray(topology.edgeCount); private set
+    private val edgeCap = maxOf(edgeCapacity, topology.edgeCount)
+    var a = IntArray(edgeCap); private set
+    var b = IntArray(edgeCap); private set
+    var opposite = IntArray(edgeCap); private set
     // 1 байт/ребро: знак стороны ткани считается при изменении топологии,
     // чтобы горячий проход не читал координаты покоя (~300 КБ на сетку 100k).
-    var orientation = ByteArray(topology.edgeCount); private set
-    private var edgeAt = IntArray(topology.edgeCount)
-    private var slotOf = IntArray(topology.edgeCount) { -1 }
+    var orientation = ByteArray(edgeCap); private set
+    private var edgeAt = IntArray(edgeCap)
+    private var slotOf = IntArray(edgeCap) { -1 }
     var count = 0; private set
     /** Те же рёбра по блокам решателя — для ориентации со спящими. См. solveBoundaryOrientationAwake. */
     internal var blockLayout: ConstraintBlocks? = null
     internal var blockIndex: BlockIndex? = null
-    val bend = VertexPairs(body.count)
-    val flap = VertexPairs(body.count, vertexInBlock = true)
-    private var neighbors = IntArray(body.count)
+    val bend = VertexPairs(body.count, capacity = cellCapacity)
+    val flap = VertexPairs(body.count, vertexInBlock = true, capacity = cellCapacity)
+    private var neighbors = IntArray(maxOf(cellCapacity, body.count))
 
     /**
      * Мир дописал тело: места рёбер — по новому числу рёбер (новые свободны), пары
@@ -94,13 +101,20 @@ class LocalBoundaryConstraints(
     internal fun grow(body: BodyDefinition, boneOf: IntArray) {
         this.body = body; this.boneOf = boneOf
         val m = topology.edgeCount
-        val old = slotOf.size
-        a = a.copyOf(m); b = b.copyOf(m); opposite = opposite.copyOf(m)
-        orientation = orientation.copyOf(m); edgeAt = edgeAt.copyOf(m)
-        slotOf = slotOf.copyOf(m); java.util.Arrays.fill(slotOf, old, m, -1)
+        // ЗАПАС ЁМКОСТИ (Capacity.kt, 29.11.2026): массивы по ребру растут в полтора раза и изредка; новые рёбра — вне
+        // контура (slotOf = −1), как у копии прежде. Места контура [0, count) не трогаются.
+        val cap = grownCapacity(slotOf.size, m)
+        a = a.atLeast(cap); b = b.atLeast(cap); opposite = opposite.atLeast(cap)
+        orientation = orientation.atLeast(cap); edgeAt = edgeAt.atLeast(cap)
+        slotOf = slotOf.atLeast(cap); java.util.Arrays.fill(slotOf, edges, m, -1)
+        edges = m
         bend.grow(body.count); flap.grow(body.count)
-        neighbors = IntArray(body.count)
+        // Черновик соседей вершины (updateVertex пишет его до чтения): прежде — заново на весь мир.
+        neighbors = neighbors.atLeast(grownCapacity(neighbors.size, body.count))
     }
+
+    /** Рёбер мира: [slotOf] — с запасом ёмкости, живая длина — эта. */
+    private var edges = topology.edgeCount
 
     /** Отключить раскладку по блокам: дописывание тела перестраивает блоки заново. */
     internal fun detachBlocks() {

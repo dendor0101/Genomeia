@@ -250,7 +250,9 @@ pub fn digest(st: &BodyState) -> Vec<u8> {
             o.ints(&cb.areas.count);
             o.ints(&cb.areas.live_count);
             o.ints(&cb.near_count);
-            o.ints(&cb.triangle_slot);
+            // Места треугольников — по номеру треугольника описания: живая длина — их число (у Kotlin массив с запасом
+            // ёмкости, Capacity.kt; у Rust он и так по описанию).
+            o.ints(take(&cb.triangle_slot, st.body.tri_count()));
         });
     }
     if let Some(ct) = st.contacts.as_ref() {
@@ -294,10 +296,12 @@ fn contact_list_digest(ct: &BoundaryContacts, o: &mut Out) {
 fn contacts_digest(ct: &BoundaryContacts, o: &mut Out) {
     o.int(ct.vert_count as i32);
     o.ints(&ct.verts[..ct.vert_count]);
-    o.booleans(&ct.on_bound);
-    o.floats_as_doubles(&ct.contact_radius);
+    // Массивы по частице: живая длина — частиц мира (у Kotlin — с запасом ёмкости, Capacity.kt).
+    o.booleans(take(&ct.on_bound, ct.n));
+    o.floats_as_doubles(take(&ct.contact_radius, ct.n));
     o.float(ct.cell_size);
     o.float(ct.bp_margin);
+    // Состояния пар покоя: у Kotlin с запасом и живой длиной restStateN, у Rust массив точный — его длина и есть живая.
     o.bytes(&ct.rest_state);
     o.int(ct.rest_touch_n);
     o.int(ct.rest_spacing_n);

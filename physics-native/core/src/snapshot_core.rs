@@ -358,6 +358,9 @@ impl BodyState {
         self.con_tendon = vec![false; lc];
         self.tears_pending = false;
         self.tear_queue_n = 0;
+        // Снимок пишется после уплотнения: мёртвых записей упаковки по месту в нём нет, пометки — по значениям.
+        self.clear_deferred_packing();
+        self.collect_torn_marks();
         let body = std::mem::take(&mut self.body);
         self.baked.read_state(input, &body);
         self.body = body;

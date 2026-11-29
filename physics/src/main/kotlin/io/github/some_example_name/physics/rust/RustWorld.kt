@@ -214,6 +214,33 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun topologyBoolsLength(which: Int): Int = call(145, which).toInt()
     val triangleRevision: Long get() = call(146).toLong()
 
+    /** Разрыв ребра [e] снаружи (`killEdgeNow` Kotlin), число рёбер и «ребро мертво» (PhysicsWorld.killEdge и соседи). */
+    fun killEdgeNow(e: Int) { call(147, e) }
+    val edgeCount: Int get() = call(148).toInt()
+    fun isEdgeDead(e: Int): Boolean = call(149, e) != 0.0
+    /** Частиц удалённых тел до уплотнения (PhysicsWorld.removedParticles). */
+    val removedParticles: Int get() = call(150).toInt()
+
+    /**
+     * Дописывание блоков = полная сборка (задача «без пересборок мира», 28.11.2026; только для тестов): совпала ли
+     * раскладка блоков, которую Rust ведёт по месту, с полной сборкой на том же состоянии. Первое расхождение Rust
+     * печатает в stderr. Черновики воркеров после проверки собираются заново, как после сборки.
+     */
+    fun blocksMatchFullBuild(): Boolean = call(151) == 0.0
+
+    /**
+     * Оракулы упаковки (только тесты; починка 29.11.2026): каждая упаковка — полная, как до 28.11 (`forceFullPacking`);
+     * выдержка пластики связи [c] и треугольника [t] по номеру записи; цель дорастания связи [c] — массив сперва ровно
+     * до [size] мест (как `conGrowTarget.copyOf(conA.size)` в тесте Kotlin: от длины зависит «окно коротких массивов»).
+     */
+    fun setForceFullPacking(on: Boolean) { call(152, a = if (on) 1.0 else 0.0) }
+    fun setConHold(c: Int, value: Int) { call(153, c, value) }
+    fun setTriHold(t: Int, value: Int) { call(154, t, value) }
+    fun setConGrowTarget(c: Int, size: Int, value: Float) { call(155, c, size, value.toDouble()) }
+
+    /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS; PhysicsWorld.appendPartNs). */
+    fun appendPartNs(k: Int): Long = call(156, k).toLong()
+
     companion object {
         /**
          * Разобранные параметры решателя в порядке `Config::from_slice` (physics-native/core/src/config.rs). Длина и

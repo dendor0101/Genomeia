@@ -8,6 +8,7 @@ pub mod bone_split;
 pub mod boundary;
 pub mod compaction;
 pub mod components;
+pub mod deferred;
 pub mod growth;
 pub mod linked;
 pub mod runtime;

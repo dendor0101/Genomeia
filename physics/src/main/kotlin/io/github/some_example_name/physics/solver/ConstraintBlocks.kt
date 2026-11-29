@@ -6,8 +6,8 @@ package io.github.some_example_name.physics
  * Порядок внутри блока соответствует исходному списку до локальных изменений.
  */
 class BlockIndex(capacity: Int, blocks: Int) {
-    val head = IntArray(blocks) { -1 }
-    val tail = IntArray(blocks) { -1 }
+    var head = IntArray(blocks) { -1 }; private set
+    var tail = IntArray(blocks) { -1 }; private set
     var next = IntArray(capacity) { -1 }; private set
     var prev = IntArray(capacity) { -1 }; private set
     var owner = IntArray(capacity) { -1 }; private set
@@ -16,15 +16,90 @@ class BlockIndex(capacity: Int, blocks: Int) {
      * Плотная копия списка блока для счётного обхода (пределы длины, четыре прохода за подшаг):
      * пересобирается только после правок блока. Блок обходит один воркер, поэтому гонки нет.
      */
-    private val denseItems = Array(blocks) { IntArray(0) }
-    private val denseDirty = BooleanArray(blocks) { true }
-    val denseCount = IntArray(blocks)
+    private var denseItems = Array(blocks) { IntArray(0) }
+    private var denseDirty = BooleanArray(blocks) { true }
+    var denseCount = IntArray(blocks); private set
 
     // ПОРЯДОК ПО ЦВЕТАМ (закон с 27.11, BodyState.colorOrderOn, ColorOrder.kt): номера блока по цветам, пересобираются лениво после
     // любой правки блока (те же места, что denseDirty). Блок обходит один воркер, поэтому гонки нет.
-    private val colorItems = Array(blocks) { IntArray(0) }
-    val colorCount = IntArray(blocks)
-    private val colorStale = BooleanArray(blocks) { true }
+    private var colorItems = Array(blocks) { IntArray(0) }
+    var colorCount = IntArray(blocks); private set
+    private var colorStale = BooleanArray(blocks) { true }
+
+    /**
+     * Набор, куда после сборки дописали номер меньше хвостового (новый край контура, изгиб, кость…): полная сборка
+     * кладёт номера по возрастанию, и дописывание тела вместо неё выравнивает такие наборы ([sortUnsorted]) —
+     * задача «без пересборок мира», 28.11.2026.
+     */
+    private var unsorted = BooleanArray(blocks)
+    private var unsortedList = IntArray(16)
+    private var unsortedN = 0
+
+    /** Версия набора — растёт на любой смене состава, порядка или номера набора (выгрузка на карту, CUDA). На счёт не влияет. */
+    var bucketVersion = IntArray(blocks); private set
+
+    /**
+     * Наборы швов [oldSeam, oldBuckets) — на [delta] номеров дальше, всего наборов [newBuckets] (дописанное тело).
+     * Владельцы элементов сдвинутых наборов переписываются.
+     */
+    fun shiftBuckets(oldSeam: Int, oldBuckets: Int, delta: Int, newBuckets: Int) {
+        val h = head.copyOf(newBuckets); val t = tail.copyOf(newBuckets)
+        java.util.Arrays.fill(h, oldBuckets, newBuckets, -1); java.util.Arrays.fill(t, oldBuckets, newBuckets, -1)
+        val di = denseItems.copyOf(newBuckets); val dd = denseDirty.copyOf(newBuckets); val dc = denseCount.copyOf(newBuckets)
+        val ci = colorItems.copyOf(newBuckets); val cc = colorCount.copyOf(newBuckets); val cs = colorStale.copyOf(newBuckets)
+        val us = unsorted.copyOf(newBuckets)
+        val ver = bucketVersion.copyOf(newBuckets)
+        for (b in oldBuckets until newBuckets) ver[b]++
+        if (delta > 0) for (b in oldBuckets - 1 downTo oldSeam) {
+            val nb = b + delta
+            h[nb] = h[b]; t[nb] = t[b]; di[nb] = di[b]; dd[nb] = dd[b]; dc[nb] = dc[b]
+            ci[nb] = ci[b]; cc[nb] = cc[b]; cs[nb] = cs[b]; us[nb] = us[b]; ver[nb] = ver[b] + 1
+            h[b] = -1; t[b] = -1; di[b] = null; dd[b] = true; dc[b] = 0; ci[b] = null; cc[b] = 0; cs[b] = true; us[b] = false
+            ver[b]++
+            var c = h[nb]
+            while (c >= 0) { owner[c] = nb; c = next[c] }
+        }
+        for (b in 0 until newBuckets) {
+            if (di[b] == null) { di[b] = IntArray(0); dd[b] = true }
+            if (ci[b] == null) { ci[b] = IntArray(0); cs[b] = true }
+        }
+        @Suppress("UNCHECKED_CAST")
+        denseItems = di as Array<IntArray>
+        @Suppress("UNCHECKED_CAST")
+        colorItems = ci as Array<IntArray>
+        head = h; tail = t; denseDirty = dd; denseCount = dc; colorCount = cc; colorStale = cs; unsorted = us; bucketVersion = ver
+        for (k in 0 until unsortedN) if (unsortedList[k] >= oldSeam) unsortedList[k] += delta
+    }
+
+    /**
+     * Списки наборов, куда дописывали не по возрастанию, — по возрастанию номеров (как их кладёт полная сборка).
+     * Плотная копия и раскраска таких наборов — заново.
+     */
+    fun sortUnsorted() {
+        var scratch = IntArray(16)
+        for (k in 0 until unsortedN) {
+            val b = unsortedList[k]
+            if (!unsorted[b]) continue
+            unsorted[b] = false
+            var size = 0
+            var c = head[b]
+            while (c >= 0) {
+                if (size == scratch.size) scratch = scratch.copyOf(size * 2)
+                scratch[size++] = c; c = next[c]
+            }
+            java.util.Arrays.sort(scratch, 0, size)
+            var p = -1
+            for (q in 0 until size) {
+                val id = scratch[q]
+                prev[id] = p
+                if (p < 0) head[b] = id else next[p] = id
+                p = id
+            }
+            if (p >= 0) { next[p] = -1; tail[b] = p }
+            denseDirty[b] = true; colorStale[b] = true; bucketVersion[b]++
+        }
+        unsortedN = 0
+    }
 
     fun colorStale(block: Int): Boolean = colorStale[block]
     fun colorItems(block: Int): IntArray = colorItems[block]
@@ -51,13 +126,23 @@ class BlockIndex(capacity: Int, blocks: Int) {
         return denseItems[block]
     }
 
-    fun clear() { head.fill(-1); tail.fill(-1); owner.fill(-1); denseDirty.fill(true); colorStale.fill(true) }
+    fun clear() {
+        head.fill(-1); tail.fill(-1); owner.fill(-1); denseDirty.fill(true); colorStale.fill(true)
+        unsorted.fill(false); unsortedN = 0
+        for (b in bucketVersion.indices) bucketVersion[b]++
+    }
 
     fun add(id: Int, block: Int) {
         if (id >= owner.size) grow(id + 1)
         if (owner[id] >= 0) return
+        val last = tail[block]
+        if (last >= 0 && id < last && !unsorted[block]) {
+            unsorted[block] = true
+            if (unsortedN == unsortedList.size) unsortedList = unsortedList.copyOf(unsortedN * 2)
+            unsortedList[unsortedN++] = block
+        }
         owner[id] = block; next[id] = -1; prev[id] = tail[block]
-        denseDirty[block] = true; colorStale[block] = true
+        denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
         if (tail[block] < 0) head[block] = id else next[tail[block]] = id
         tail[block] = id
     }
@@ -68,7 +153,7 @@ class BlockIndex(capacity: Int, blocks: Int) {
         if (id >= owner.size) return
         val block = owner[id]
         if (block < 0) return
-        denseDirty[block] = true; colorStale[block] = true
+        denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
         val p = prev[id]; val q = next[id]
         if (p < 0) head[block] = q else next[p] = q
         if (q < 0) tail[block] = p else prev[q] = p
@@ -81,11 +166,48 @@ class BlockIndex(capacity: Int, blocks: Int) {
         remove(to)
         val block = owner[from]
         if (block < 0) return
-        denseDirty[block] = true; colorStale[block] = true
+        denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
         owner[to] = block; prev[to] = prev[from]; next[to] = next[from]
         if (prev[to] < 0) head[block] = to else next[prev[to]] = to
         if (next[to] < 0) tail[block] = to else prev[next[to]] = to
         owner[from] = -1
+        // Новый номер на старом месте может встать не по возрастанию (место контура, перенесённое на удалённое).
+        val p = prev[to]; val q = next[to]
+        if (((p >= 0 && p > to) || (q >= 0 && q < to)) && !unsorted[block]) {
+            unsorted[block] = true
+            if (unsortedN == unsortedList.size) unsortedList = unsortedList.copyOf(unsortedN * 2)
+            unsortedList[unsortedN++] = block
+        }
+    }
+
+    /**
+     * [move] номеров [from, from + len) на [to, to + len) по возрастанию — перенумерация списков без смены порядка
+     * (BodyState.relabelPackDeferred, 29.11.2026). Те же действия в том же порядке, что поштучные вызовы; массивы — в
+     * локальных до цикла (ArrayHeaders.kt). Место t пусто (remove — как у move), поэтому соседи f — не t.
+     */
+    fun moveRun(from: Int, to: Int, len: Int) {
+        if (from == to) return
+        val owner = owner; val prev = prev; val next = next; val head = head; val tail = tail
+        val denseDirty = denseDirty; val colorStale = colorStale; val bucketVersion = bucketVersion
+        lengthsBeforeLoop(owner.size or prev.size or next.size or head.size or tail.size or denseDirty.size or
+            colorStale.size or bucketVersion.size)
+        for (j in 0 until len) {
+            val f = from + j; val t = to + j
+            if (t < owner.size && owner[t] >= 0) remove(t)
+            val block = owner[f]
+            if (block < 0) continue
+            denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
+            val p = prev[f]; val q = next[f]
+            owner[t] = block; prev[t] = p; next[t] = q
+            if (p < 0) head[block] = t else next[p] = t
+            if (q < 0) tail[block] = t else prev[q] = t
+            owner[f] = -1
+            if (((p >= 0 && p > t) || (q >= 0 && q < t)) && !unsorted[block]) {
+                unsorted[block] = true
+                if (unsortedN == unsortedList.size) unsortedList = unsortedList.copyOf(unsortedN * 2)
+                unsortedList[unsortedN++] = block
+            }
+        }
     }
 
     private fun grow(need: Int) {
@@ -102,23 +224,23 @@ class BlockIndex(capacity: Int, blocks: Int) {
  * 1000 клеток: px/py/invMass — 23,4 КиБ, вместе со связями/площадями больше L1,
  * но меньше обычного L2. Контактные барьеры остаются общими.
  */
-class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
+class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
                        linkCapacity: Int, triangleCapacity: Int, boneCount: Int) : Cloneable {
-    val particleBlock = IntArray(n)
+    var particleBlock = IntArray(n); private set
     /** Частицы блока b — [firstParticle[b], firstParticle[b + 1]). Шов своих частиц не имеет. */
-    val firstParticle: IntArray
-    val blockCount: Int
+    var firstParticle: IntArray; private set
+    var blockCount: Int; private set
     /** Первый набор швов; наборы швов — [seam, buckets), свой на организм из нескольких блоков. */
-    val seam: Int
+    var seam: Int; private set
     /** Всего наборов ограничений: блоки и наборы швов. */
-    val buckets: Int
+    var buckets: Int; private set
     /** Набор швов тела, которому принадлежит блок. */
-    val seamBucket: IntArray
+    var seamBucket: IntArray; private set
     /** Порядковый номер тела по блокам: блоки одного тела идут подряд. */
-    val bodyRunOf: IntArray
-    val bodyRuns: Int
+    var bodyRunOf: IntArray; private set
+    var bodyRuns: Int; private set
     /** Блоки тел, которым нельзя параллельный обход (BodyState.computeSerialBlocks): их считает один поток, остальных — воркеры. */
-    val serialBlock: BooleanArray
+    var serialBlock: BooleanArray; private set
     var serialBlocks = 0
     val links: DenseBlockIndex
     val areas: DenseBlockIndex
@@ -128,7 +250,20 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
     val flaps: BlockIndex
     /** Рёбра контура (LocalBoundaryConstraints) по блокам: ориентации со спящими. */
     val edges: BlockIndex
-    val triangleSlot = IntArray(triangleCapacity) { -1 }
+    var triangleSlot = IntArray(triangleCapacity) { -1 }; private set
+
+    // --- ПРОДОЛЖЕНИЕ РАЗБИЕНИЯ (дописывание тела, задача «без пересборок мира», 28.11.2026) ---
+    // Состояние разбиения на последней частице: appendParticles продолжает тот же цикл на дописанных частицах, и
+    // выходит то же, что дала бы полная сборка — номера кусков и блоков идут подряд, прежние частицы блоков не меняют.
+    /** Частиц в последнем блоке. */
+    private var tailSize = 0
+    /** Кусок (bakedBodies) последней частицы и одиночка ли он. */
+    private var tailBody = -1
+    private var tailSingle = false
+    /** Кусков всего: дописанные получают номера дальше. */
+    var bodyLabels = 0; private set
+    /** Наборов швов, выданных телам из нескольких блоков (первый совпадает с общим seam). */
+    private var seamSets = 0
     private var limitQueue = IntArray(linkCapacity)
     private var activeLimitBlock = -1
     private var queueSize = 0
@@ -146,6 +281,102 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
         if (colorMask.size != n) colorMask = LongArray(n)
         links.enableColors(); areas.enableColors()
     }
+
+    /**
+     * ДОПИСАТЬ ЧАСТИЦЫ [n0, n) (тело в конце мира; задача «без пересборок мира», 28.11.2026) — тем же циклом
+     * разбиения, что в init, с того места, где он остановился: блоки, их первые частицы, наборы швов и прогоны тел.
+     * [bodyOf] — куски дописанных частиц (bakedBodies) по месту i − n0, номера с [bodyLabels]; [labelsEnd] — конец
+     * номеров. Старые блоки не меняются (последний может вырасти, если и он, и новые — одиночки); наборы швов
+     * сдвигаются на число новых блоков во всех индексах. Возвращает прежнее число блоков.
+     */
+    fun appendParticles(n0: Int, n: Int, bodyOf: IntArray, labelsEnd: Int): Int {
+        layoutVersion++
+        val base = bodyLabels
+        val bodySize = IntArray(labelsEnd - base)
+        for (i in n0 until n) bodySize[bodyOf[i - n0] - base]++
+        if (particleBlock.size < n) particleBlock = particleBlock.copyOf(maxOf(n, particleBlock.size * 2))
+        val oldBlocks = blockCount; val oldSeam = seam; val oldBuckets = buckets
+        var block = blockCount - 1; var size = tailSize; var body = tailBody; var prevSingle = tailSingle
+        for (i in n0 until n) {
+            val o = bodyOf[i - n0]
+            val single = bodySize[o - base] == 1
+            if (size == blockSize || (o != body && !(single && prevSingle))) { block++; size = 0 }
+            body = o; prevSingle = single
+            particleBlock[i] = block; size++
+        }
+        tailSize = size; tailBody = body; tailSingle = prevSingle; bodyLabels = labelsEnd
+        val newBlocks = block + 1
+        val delta = newBlocks - oldBlocks
+        firstParticle = firstParticle.copyOf(newBlocks + 1)
+        for (i in n - 1 downTo n0) if (particleBlock[i] >= oldBlocks) firstParticle[particleBlock[i]] = i
+        firstParticle[newBlocks] = n
+        // Наборы швов и прогоны новых блоков; номера наборов швов старых блоков — на delta дальше.
+        val newSeam = newBlocks
+        seamBucket = seamBucket.copyOf(newBlocks); bodyRunOf = bodyRunOf.copyOf(newBlocks)
+        for (b in 0 until oldBlocks) seamBucket[b] += delta
+        val orgBlocks = IntArray(labelsEnd - base)
+        for (b in oldBlocks until newBlocks) orgBlocks[bodyOf[firstParticle[b] - n0] - base]++
+        val orgSeam = IntArray(labelsEnd - base) { -1 }
+        val orgRun = IntArray(labelsEnd - base) { -1 }
+        // Первое тело из нескольких блоков в мире получает общий набор seam (так нумерует и init): его сегмент до
+        // этого пуст, и раскладывать его можно как новый.
+        appendedSeamFrom = if (seamSets == 0) newSeam else oldBuckets + delta
+        for (b in oldBlocks until newBlocks) {
+            val o = bodyOf[firstParticle[b] - n0] - base
+            if (orgRun[o] < 0) { orgRun[o] = bodyRuns++; orgSeam[o] = if (orgBlocks[o] > 1) newSeam + seamSets++ else newSeam }
+            seamBucket[b] = orgSeam[o]; bodyRunOf[b] = orgRun[o]
+        }
+        serialBlock = serialBlock.copyOf(newBlocks)
+        val newBuckets = newSeam + maxOf(1, seamSets)
+        blockCount = newBlocks; seam = newSeam; buckets = newBuckets
+        links.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
+        areas.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
+        for (index in arrayOf(limits, bones, bends, flaps, edges)) index.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
+        // По наборам: сдвиг швов, новые — пустые.
+        fun shifted(a: IntArray, fill: Int): IntArray {
+            val r = IntArray(newBuckets) { fill }
+            a.copyInto(r, 0, 0, oldSeam)
+            a.copyInto(r, oldSeam + delta, oldSeam, oldBuckets)
+            return r
+        }
+        bucketScope = shifted(bucketScope, -1)
+        nearCount = shifted(nearCount, 0)
+        nearItems = Array(newBuckets) { b ->
+            when {
+                b < oldSeam -> nearItems[b]
+                b >= oldSeam + delta && b < oldBuckets + delta -> nearItems[b - delta]
+                else -> IntArray(0)
+            }
+        }
+        awake = awake.copyOf(newBlocks + 1)
+        for (b in oldBlocks..newBlocks) awake[b] = 0
+        return oldBlocks
+    }
+
+    /** Первый набор швов, куда могут лечь связи дописанного тела (appendParticles): дальше — только новые. */
+    var appendedSeamFrom = 0; private set
+
+    /**
+     * Версия самой раскладки (блоки, наборы, particleBlock, seamBucket): растёт на дописывании частиц. Полная сборка
+     * заводит новый объект. Для выгрузки на карту (CUDA); на счёт не влияет.
+     */
+    var layoutVersion = 0; private set
+
+    /** Порядок по цветам: маска частиц на мир из [n] частиц (дописывание; раскраска прежних наборов остаётся). */
+    fun growColorMask(n: Int) {
+        // С запасом ёмкости (Capacity.kt): маска между раскрасками — нули, прежде копировалась точно под n на каждом теле.
+        if (colorMask.isNotEmpty() && colorMask.size < n) colorMask = colorMask.copyOf(grownCapacity(colorMask.size, n))
+    }
+
+    /** Ёмкость triangleSlot по номерам треугольников описания (дописывание). */
+    fun growTriangleSlots(capacity: Int) {
+        if (triangleSlot.size >= capacity) return
+        val old = triangleSlot.size
+        triangleSlot = triangleSlot.copyOf(capacity).also { java.util.Arrays.fill(it, old, capacity, -1) }
+    }
+
+    /** Списки у порога набора [bucket] пусты, как после сборки (nearCount.fill(0) в initializeConstraintBlocks). */
+    fun clearNear(bucket: Int) { nearCount[bucket] = 0 }
 
     init {
         // Организмы из одной частицы (каждая частица стенки, свободные частицы) идут подряд
@@ -168,6 +399,7 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
             body = o; prevSingle = single
             particleBlock[i] = block; size++
         }
+        tailSize = size; tailBody = body; tailSingle = prevSingle; bodyLabels = maxBody + 1
         blockCount = block + 1; seam = blockCount
         // Блок — непрерывный диапазон индексов: номер растёт только вперёд по частицам.
         firstParticle = IntArray(blockCount + 1)
@@ -199,6 +431,7 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
             seamBucket[b] = orgSeam[o]; bodyRunOf[b] = orgRun[o]
         }
         bodyRuns = runs
+        seamSets = seams
         serialBlock = BooleanArray(blockCount)
         buckets = seam + maxOf(1, seams)
         links = DenseBlockIndex(linkCapacity, buckets)
@@ -236,14 +469,14 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
      * пропускает: все его частицы заморожены, двигать нечего. Ведёт BodySleep при
      * засыпании и пробуждении организма; шов не считается и не пропускается.
      */
-    val awake = IntArray(blockCount + 1)
+    var awake = IntArray(blockCount + 1); private set
 
     /**
      * ОБЛАСТЬ ТИКА (острова, docs/physics/islands.md): номер области набора — -1 мир, k ≥ 0 остров k; и область,
      * которую сейчас обходят стадии ([scope]; [SCOPE_ALL] — все наборы, как без островов). Наборы чужой области
      * стадии пропускают, как спящий блок. Без островов все наборы в мире и обход прежний.
      */
-    val bucketScope = IntArray(buckets) { -1 }
+    var bucketScope = IntArray(buckets) { -1 }; private set
     var scope = -1
 
     /** Обходит ли текущая область набор [b]: блок — бодрствующий и своей области, шов — своей области. */
@@ -378,8 +611,8 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
      * один раз в конце прохода: соседние блоки одной чётности лежат в одной кэш-линии. Объём: ~6 тыс. связей
      * на 100k клеток — 25 КБ на весь мир.
      */
-    val nearItems = Array(buckets) { IntArray(0) }
-    val nearCount = IntArray(buckets)
+    var nearItems = Array(buckets) { IntArray(0) }; private set
+    var nearCount = IntArray(buckets); private set
 
     /** Вдвое больше места в списке у порога набора [bucket]; первые [n] записей переносятся. */
     fun growNear(bucket: Int, n: Int): IntArray {
@@ -424,7 +657,8 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
     }
 
     fun addLimit(c: Int, a: Int, b: Int) {
-        if (limits.owner[c] >= 0) return
+        // Связь дописанного тела может быть за прежней ёмкостью индекса: add её нарастит.
+        if (c < limits.owner.size && limits.owner[c] >= 0) return
         val block = blockOf(a, b)
         limits.add(c, block)
         if (limitPassOn) notePassAdded(c)
@@ -462,5 +696,22 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, blockSize: Int,
 
     fun moveConstraint(from: Int, to: Int) {
         links.move(from, to); limits.move(from, to)
+    }
+
+    /**
+     * Перенумерация куском (BodyState.relabelPackDeferred): [moveTriangle] для мест [from, from + len) → [to, to + len)
+     * по возрастанию; [ids] — номера описания, уже на новых местах. Индекс площадей и место треугольника — разные
+     * структуры, поэтому порядок «сначала все переносы, потом все места» итог не меняет.
+     */
+    fun moveTriangleRun(from: Int, to: Int, len: Int, ids: IntArray) {
+        areas.moveRun(from, to, len)
+        val slot = triangleSlot
+        lengthsBeforeLoop(slot.size or ids.size)
+        for (j in 0 until len) slot[ids[to + j]] = to + j
+    }
+
+    /** То же для связей: [moveConstraint] куском (связи и пределы — разные индексы). */
+    fun moveConstraintRun(from: Int, to: Int, len: Int) {
+        links.moveRun(from, to, len); limits.moveRun(from, to, len)
     }
 }
