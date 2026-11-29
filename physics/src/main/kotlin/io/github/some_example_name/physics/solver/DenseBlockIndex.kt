@@ -34,8 +34,16 @@ class DenseBlockIndex(capacity: Int, blocks: Int) {
     var colorCount = IntArray(blocks); private set
     private var colorStale = BooleanArray(blocks) { true }
 
+    /**
+     * Порядок по цветам включён ([enableColors]) — отдельным признаком, а не непустым [colorItems]: у набора без единого
+     * элемента (первое тело мира — верёвка, треугольников нет) массив пуст и при включённом порядке, и тело с
+     * треугольниками, дописанное потом, оставалось без места под раскраску — решатель падал в coloredAreas на первом тике
+     * (стенды prim/rope12-vs-disc6, xgeo/thin/rope20; 29.11.2026). Полная сборка заводила место заново на каждом теле.
+     */
+    var colorsOn = false; private set
+
     /** Место под порядок по цветам. Только при сборке раскладки, в одном потоке. */
-    fun enableColors() { if (colorItems.size != items.size) colorItems = IntArray(items.size); colorStale.fill(true) }
+    fun enableColors() { colorsOn = true; if (colorItems.size != items.size) colorItems = IntArray(items.size); colorStale.fill(true) }
     fun colorStale(block: Int): Boolean = colorStale[block]
     fun colorDone(block: Int, live: Int) { colorCount[block] = live; colorStale[block] = false }
 
@@ -95,10 +103,8 @@ class DenseBlockIndex(capacity: Int, blocks: Int) {
         val old = owner.size
         owner = owner.copyOf(capacity).also { java.util.Arrays.fill(it, old, capacity, -1) }
         position = position.copyOf(capacity).also { java.util.Arrays.fill(it, old, capacity, -1) }
-        if (items.size < capacity) {
-            items = items.copyOf(capacity)
-            if (colorItems.isNotEmpty()) colorItems = colorItems.copyOf(capacity)
-        }
+        if (items.size < capacity) items = items.copyOf(capacity)
+        if (colorsOn && colorItems.size < items.size) colorItems = colorItems.copyOf(items.size)
     }
 
     /**
@@ -111,10 +117,8 @@ class DenseBlockIndex(capacity: Int, blocks: Int) {
         var offset = itemsEnd
         for (b in blockFrom until blockTo) { start[b] = offset; offset += count[b]; count[b] = 0 }
         for (b in seamFrom until seamTo) { start[b] = offset; offset += count[b]; count[b] = 0 }
-        if (offset > items.size) {
-            items = items.copyOf(maxOf(offset, items.size * 2))
-            if (colorItems.isNotEmpty()) colorItems = colorItems.copyOf(items.size)
-        }
+        if (offset > items.size) items = items.copyOf(maxOf(offset, items.size * 2))
+        if (colorsOn && colorItems.size < items.size) colorItems = colorItems.copyOf(items.size)
         itemsEnd = offset
         for (id in fromId until toId) {
             val b = owner[id]
