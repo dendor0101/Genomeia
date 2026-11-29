@@ -263,30 +263,84 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
     val fa = flapA; val fb = flapB; val fv = flapV
     val flaps = stepsOver(layout, sc) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
         .build(fa, fb, fv, cache?.flaps?.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
+    // Пределы длины по наборам — плотные списки (тот же порядок, что у очереди раннего прохода и у общего прохода).
+    val limStart = IntArray(buckets + 1)
+    for (b in 0 until buckets) { layout.limits.dense(b); limStart[b + 1] = limStart[b] + layout.limits.denseCount[b] }
+    val limItems = IntArray(limStart[buckets])
+    for (b in 0 until buckets) layout.limits.dense(b).copyInto(limItems, limStart[b], 0, layout.limits.denseCount[b])
+    // Вязкость идёт по тому же списку связей набора (в порядке списка, без цветов) — та же версия набора.
+    val visc = stepsOver(layout, sc) { b -> viscOrder(layout, b) }.build(ca, cb, null,
+        cache?.viscosity?.also { it.prepare(layout.links, lv, false, buckets) }, layout.links.bucketVersion)
+    // Рёбра контура по наборам: среда — два конца ребра, ориентация — ещё и внутренняя вершина.
+    val ea = boundA; val eb = boundB; val eo = boundOpp
+    val edges = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
+        .build(ea, eb, null, cache?.edges?.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+    val orient = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }
+        .build(ea, eb, eo, cache?.orient?.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+    val e = assembleSubstep(h, layout, null, links, areas, bends, flaps, limStart, limItems, visc, edges, orient, cache?.dragPairs, null)
+    // Значения по частицам, связям, треугольникам и местам — теми же функциями, что у заливки по кускам (DeviceRefresh.kt).
+    prepareAwakeSpans()
+    fillParticles(e, 0, n); fillLinks(e, 0, conCount); fillTriangles(e, 0, triCount)
+    fillTriangleIds(e, 0, maxOf(e.triAliveById.size, e.triFiberById.size))
+    fillBendSlots(e, 0, e.bendA.size); fillFlapSlots(e, 0, e.flapA.size); fillEdgeSlots(e, 0, e.drag.boundA.size)
+    return e
+}
+
+/**
+ * Выгрузка для ЗАЛИВКИ ПО КУСКАМ (29.11): большие массивы — те же объекты, что у [prev], и в них заново только отрезки [r]
+ * (частицы, связи, треугольники, номера треугольников, места изгибов, створок и рёбер контура задетых тел и наборов); малое
+ * (кости, организмы, пары среды, куски сумм, наборы и их признаки) и числа — заново целиком. Планы шагов стадий и пределы
+ * длины здесь — прежние: на карте их держат места по наборам (PlanPool), и набор с новой версией берёт план из [stagePlan].
+ * Звать, только если число частиц, связей, треугольников и раскладка те же, что у [prev], а изгибов, створок и рёбер
+ * контура не больше мест в его массивах.
+ */
+fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges, cache: SubstepExportCache? = null): SubstepExport {
+    val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
+    prepareAwakeSpans()
+    r.particles.forEach { a, b -> fillParticles(prev, a, b) }
+    r.links.forEach { a, b -> fillLinks(prev, a, b) }
+    r.triangles.forEach { a, b -> fillTriangles(prev, a, b) }
+    r.triangleIds.forEach { a, b -> fillTriangleIds(prev, a, b) }
+    r.bends.forEach { a, b -> fillBendSlots(prev, a, b) }
+    r.flaps.forEach { a, b -> fillFlapSlots(prev, a, b) }
+    r.edges.forEach { a, b -> fillEdgeSlots(prev, a, b) }
+    return assembleSubstep(h, layout, prev, prev.links, prev.areas, prev.bends, prev.flaps, prev.limStart, prev.limItems,
+        prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles)
+}
+
+/**
+ * Выгрузка из частей: планы и пределы — данные, большие массивы — у [prev] (заливка по кускам) или новые пустые (их заполняет
+ * вызывающий: fillParticles и соседи), малое и числа — заново.
+ */
+private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: SubstepExport?,
+                                      links: StageSteps, areas: StageSteps, bends: StageSteps, flaps: StageSteps,
+                                      limStart: IntArray, limItems: IntArray,
+                                      visc: StageSteps, edges: StageSteps, orient: StageSteps,
+                                      pairs: DragPairsCache?, dirty: IndexRuns?): SubstepExport {
+    val buckets = layout.buckets
+    val hs = h * SLOW_CONSTRAINT_PERIOD
     // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
     val boneStart = IntArray(buckets + 1)
-    val boneList = ArrayList<Int>()
+    var boneList = IntArray(16); var boneN = 0
     for (b in 0 until buckets) {
-        boneStart[b] = boneList.size
+        boneStart[b] = boneN
         if (!bonesRigid) continue
         var bone = layout.bones.head[b]
         while (bone >= 0) {
-            if (!sleep.isAsleep(organismOf[rigidBones[bone][0]])) boneList.add(bone)
+            if (!sleep.isAsleep(organismOf[rigidBones[bone][0]])) {
+                if (boneN == boneList.size) boneList = boneList.copyOf(2 * boneN)
+                boneList[boneN++] = bone
+            }
             bone = layout.bones.next[bone]
         }
     }
-    boneStart[buckets] = boneList.size
+    boneStart[buckets] = boneN
     val memberStart = IntArray(rigidBones.size + 1)
     for (b in rigidBones.indices) memberStart[b + 1] = memberStart[b] + rigidBones[b].size
     val members = IntArray(memberStart[rigidBones.size]); val qx = FloatArray(members.size); val qy = FloatArray(members.size)
     for (b in rigidBones.indices) {
         rigidBones[b].copyInto(members, memberStart[b]); boneRestQx[b].copyInto(qx, memberStart[b]); boneRestQy[b].copyInto(qy, memberStart[b])
     }
-    // Пределы длины по наборам — плотные списки (тот же порядок, что у очереди раннего прохода и у общего прохода).
-    val limStart = IntArray(buckets + 1)
-    for (b in 0 until buckets) { layout.limits.dense(b); limStart[b + 1] = limStart[b] + layout.limits.denseCount[b] }
-    val limItems = IntArray(limStart[buckets])
-    for (b in 0 until buckets) layout.limits.dense(b).copyInto(limItems, limStart[b], 0, layout.limits.denseCount[b])
     // Вариант ядра связей — тот же выбор, что в solveBlockLinks.
     val kind = when {
         cellScalesOn && muscleScaleOf.isEmpty() -> if (softnessOn) LinkPassExport.KIND_SOFT_CELLS else LinkPassExport.KIND_CELLS
@@ -296,34 +350,36 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
     }
     val m = conCount
     val t = triCount
-    val alive = baked.triAlive
     val bendCompliance = bendCompliance()
-    val cr = contacts
     return SubstepExport(
         n = n, blockCount = layout.blockCount, seam = layout.seam, bucketCount = buckets,
         firstParticle = layout.firstParticle.copyOf(), active = ByteArray(buckets) { if (layout.active(it)) 1 else 0 },
-        px = px.copyOf(n), py = py.copyOf(n), prevX = prevX.copyOf(n), prevY = prevY.copyOf(n), vx = vx.copyOf(n), vy = vy.copyOf(n),
-        invMass = invMass.copyOf(n), radius = radius.copyOf(n), inContact = ByteArray(n) { if (inContact[it]) 1 else 0 },
-        boneOf = boneOf.copyOf(n), contactRadius = FloatArray(n) { cr?.contactRadiusOf(it) ?: 0.0f },
-        conA = conA.copyOf(m), conB = conB.copyOf(m), conRest = conRest.copyOf(m), conMuscle = conMuscle.copyOf(m),
-        conDead = ByteArray(m) { if (conDead[it]) 1 else 0 },
-        conBoundary = ByteArray(m) { if (it < conBoundary.size && conBoundary[it]) 1 else 0 },
-        conCellScale = if (conCellScale.size >= m) conCellScale.copyOf(m) else FloatArray(m) { 1.0f },
-        conSoftness = if (conSoftness.size >= m) conSoftness.copyOf(m) else FloatArray(m) { 1.0f },
-        conFiberC2 = if (fibersOn) conFiberC2.copyOf() else FloatArray(0),
-        muscleScaleOf = muscleScaleOf.copyOf(), conGrowTarget = conGrowTarget.copyOf(),
-        conTendon = ByteArray(m) { if (it < conTendon.size && conTendon[it]) 1 else 0 },
+        px = prev?.px ?: FloatArray(n), py = prev?.py ?: FloatArray(n), prevX = prev?.prevX ?: FloatArray(n),
+        prevY = prev?.prevY ?: FloatArray(n), vx = prev?.vx ?: FloatArray(n), vy = prev?.vy ?: FloatArray(n),
+        invMass = prev?.invMass ?: FloatArray(n), radius = prev?.radius ?: FloatArray(n), inContact = prev?.inContact ?: ByteArray(n),
+        boneOf = prev?.boneOf ?: IntArray(n), contactRadius = prev?.contactRadius ?: FloatArray(n),
+        conA = prev?.conA ?: IntArray(m), conB = prev?.conB ?: IntArray(m), conRest = prev?.conRest ?: FloatArray(m),
+        conMuscle = prev?.conMuscle ?: IntArray(m), conDead = prev?.conDead ?: ByteArray(m), conBoundary = prev?.conBoundary ?: ByteArray(m),
+        conCellScale = prev?.conCellScale ?: FloatArray(m), conSoftness = prev?.conSoftness ?: FloatArray(m),
+        // Массивы по номеру записи со своей длиной (окно коротких массивов): целиком, как есть.
+        conFiberC2 = prev?.conFiberC2 ?: if (fibersOn) conFiberC2.copyOf() else FloatArray(0),
+        muscleScaleOf = muscleScaleOf.copyOf(), conGrowTarget = prev?.conGrowTarget ?: conGrowTarget.copyOf(),
+        conTendon = prev?.conTendon ?: ByteArray(m),
         links = links, areas = areas, bends = bends, flaps = flaps,
-        triA = triA.copyOf(t), triB = triB.copyOf(t), triC = triC.copyOf(t), triRest2 = triRestArea2.copyOf(t),
-        triMuscle = triMuscle.copyOf(t),
-        triCellScale = triCellScale.copyOf(maxOf(t, triCellScale.size)), triSoftness = triSoftness.copyOf(maxOf(t, triSoftness.size)),
-        triAliveById = ByteArray(alive.size) { if (alive[it]) 1 else 0 }, triId = triId.copyOf(t),
-        triFiberById = ByteArray(triFiberById.size) { if (triFiberById[it]) 1 else 0 },
-        bendA = bendA.copyOf(bendCount), bendB = bendB.copyOf(bendCount), bendRest = bendRest.copyOf(bendCount),
-        flapA = flapA.copyOf(flapCount), flapB = flapB.copyOf(flapCount), flapV = flapV.copyOf(flapCount),
-        flapRest = flapRest.copyOf(flapCount), contactRamp = contactRamp.copyOf(), bodyX = body.x.copyOf(), bodyY = body.y.copyOf(),
-        boneStart = boneStart, boneList = boneList.toIntArray(), memberStart = memberStart, members = members,
-        boneQx = qx, boneQy = qy, matchWeight = matchWeight.copyOf(n),
+        triA = prev?.triA ?: IntArray(t), triB = prev?.triB ?: IntArray(t), triC = prev?.triC ?: IntArray(t),
+        triRest2 = prev?.triRest2 ?: FloatArray(t), triMuscle = prev?.triMuscle ?: IntArray(t),
+        triCellScale = prev?.triCellScale ?: triCellScale.copyOf(maxOf(t, triCellScale.size)),
+        triSoftness = prev?.triSoftness ?: triSoftness.copyOf(maxOf(t, triSoftness.size)),
+        triAliveById = prev?.triAliveById ?: ByteArray(baked.triAlive.size), triId = prev?.triId ?: IntArray(t),
+        triFiberById = prev?.triFiberById ?: ByteArray(triFiberById.size),
+        // Изгибы, створки и рёбра контура — с запасом мест: их число меняет каждый разрыв и рождение (slotRoom).
+        bendA = prev?.bendA ?: IntArray(slotRoom(bendCount)), bendB = prev?.bendB ?: IntArray(slotRoom(bendCount)),
+        bendRest = prev?.bendRest ?: FloatArray(slotRoom(bendCount)),
+        flapA = prev?.flapA ?: IntArray(slotRoom(flapCount)), flapB = prev?.flapB ?: IntArray(slotRoom(flapCount)),
+        flapV = prev?.flapV ?: IntArray(slotRoom(flapCount)), flapRest = prev?.flapRest ?: FloatArray(slotRoom(flapCount)),
+        contactRamp = prev?.contactRamp ?: contactRamp.copyOf(), bodyX = prev?.bodyX ?: body.x.copyOf(), bodyY = prev?.bodyY ?: body.y.copyOf(),
+        boneStart = boneStart, boneList = boneList.copyOf(boneN), memberStart = memberStart, members = members,
+        boneQx = qx, boneQy = qy, matchWeight = prev?.matchWeight ?: FloatArray(n),
         limStart = limStart, limItems = limItems,
         linkKind = kind, cellScalesOn = cellScalesOn, softnessOn = softnessOn, fibersOn = fibersOn, areasOn = areasOn,
         bendOn = bendCompliance >= 0.0f, rampOn = rampN > 0, bonesRigid = bonesRigid, tearingOn = tearingOn,
@@ -336,26 +392,19 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
         tear = linkTearStrain, tendonTear = linkTearStrain * tendonTear, membraneTear = membraneTearStrain,
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
-        vel = exportVelocity(h, layout, cache?.viscosity, sc),
-        drag = exportDrag(h, layout, sc),
+        vel = exportVelocity(h, prev?.vel, visc),
+        drag = exportDrag(h, prev?.drag, edges, pairs, dirty),
         momentum = exportChunks().let { (from, to) ->
             MomentumExport(
-                outside = ByteArray(n) { if (cellDead[it]) 1 else 0 }, parent = tickMomentum.groupRoots(),
+                outside = prev?.momentum?.outside ?: ByteArray(n), parent = prev?.momentum?.parent ?: tickMomentum.groupRoots(),
                 orgFirst = tickMomentum.firstArray.copyOf(organismCount), minArm2 = tickMomentum.minArm2,
                 chunkFrom = from, chunkTo = to,
             )
         },
         tick = exportTickInput(),
-        orient = exportOrient(layout, sc),
+        orient = OrientExport(orient, prev?.orient?.boundOpp ?: IntArray(slotRoom(boundCount)),
+            prev?.orient?.orientation ?: ByteArray(slotRoom(boundCount)), bonesOn = bonesRigid, on = contacts != null && contactsOn),
     )
-}
-
-private fun BodyState.exportOrient(layout: ConstraintBlocks, sc: StepsScratch?): OrientExport {
-    val ba = boundA; val bb = boundB; val bo = boundOpp
-    val steps = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb, bo)
-    val ori = localBoundary.orientation
-    return OrientExport(steps, boundOpp.copyOf(boundCount), ByteArray(boundCount) { if (it < ori.size) ori[it] else 0 },
-        bonesOn = bonesRigid, on = contacts != null && contactsOn)
 }
 
 /** Вход тика для карты (см. TickInputExport): звать после входов тика (PhysicsWorld.stepInputs), до подшагов. */
@@ -434,7 +483,21 @@ fun BodyState.exportTickInput(): TickInputExport {
     )
 }
 
-private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks, sc: StepsScratch?): DragExport {
+/**
+ * Пары «кусок × организм» прошлой выгрузки по кускам (заливка по кускам, 29.11): кусок с теми же границами и без задетых
+ * частиц даёт те же пары — их не пересчитывают проходом по частицам куска.
+ */
+class DragPairsCache {
+    internal var count = 0
+    internal var from = IntArray(0); internal var to = IntArray(0); internal var start = IntArray(1)
+    internal var org = IntArray(0); internal var qFrom = IntArray(0); internal var qTo = IntArray(0)
+    /** Кусков, взятых из кэша и пройденных заново, с начала — для отчёта о цене. */
+    var reused = 0L; internal set
+    var scanned = 0L; internal set
+}
+
+private fun BodyState.exportDrag(h: Float, prev: DragExport?, edges: StageSteps, cache: DragPairsCache? = null,
+                                 dirty: IndexRuns? = null): DragExport {
     // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
     val pc = passChunks()
     // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
@@ -443,10 +506,30 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks, sc: StepsSc
     val seenIn = IntArray(organismCount) { -1 }
     val slotOf = IntArray(organismCount)
     var qOrg = IntArray(64); var qFrom = IntArray(64); var qTo = IntArray(64); var qN = 0
+    // Заливка по кускам ([dirty] — задетые частицы): кусок с прежними границами и без задетых частиц — пары из [cache].
+    val runs = dirtyArray(dirty)
+    var old = 0; var run = 0
+    val chunkStart = IntArray(pc.count + 1)
     for (k in 0 until pc.count) {
         check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "кусок из нескольких частей (острова): выгрузка — только мира целиком" }
+        chunkStart[k] = qN
         val p = pc.partStart[k]
-        for (i in pc.partFrom[p] until pc.partTo[p]) {
+        val from = pc.partFrom[p]; val to = pc.partTo[p]
+        if (cache != null && runs != null) {
+            while (old < cache.count && cache.from[old] < from) old++
+            while (2 * run < runs.size && runs[2 * run + 1] <= from) run++
+            val clean = 2 * run >= runs.size || runs[2 * run] >= to
+            if (clean && old < cache.count && cache.from[old] == from && cache.to[old] == to) {
+                for (q in cache.start[old] until cache.start[old + 1]) {
+                    if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
+                    qOrg[qN] = cache.org[q]; qFrom[qN] = cache.qFrom[q]; qTo[qN] = cache.qTo[q]; qN++
+                }
+                cache.reused++
+                continue
+            }
+        }
+        if (cache != null) cache.scanned++
+        for (i in from until to) {
             val o = organismOf[i]
             check(o in 0 until organismCount) { "бодрствующая частица $i без организма ($o)" }
             if (seenIn[o] == k) { qTo[slotOf[o]] = i + 1; continue }
@@ -454,6 +537,12 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks, sc: StepsSc
             seenIn[o] = k; slotOf[o] = qN
             qOrg[qN] = o; qFrom[qN] = i; qTo[qN] = i + 1; qN++
         }
+    }
+    chunkStart[pc.count] = qN
+    if (cache != null) {
+        cache.count = pc.count
+        cache.from = IntArray(pc.count) { pc.partFrom[pc.partStart[it]] }; cache.to = IntArray(pc.count) { pc.partTo[pc.partStart[it]] }
+        cache.start = chunkStart; cache.org = qOrg.copyOf(qN); cache.qFrom = qFrom.copyOf(qN); cache.qTo = qTo.copyOf(qN)
     }
     // Устойчиво по организму (у организма — в порядке кусков): раскладкой подсчётом.
     val orgPairStart = IntArray(organismCount + 1)
@@ -469,49 +558,41 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks, sc: StepsSc
     var kf = FLOW_ENTRAIN * hTick
     val limit = 0.9f / (1.0f + FLOW_MASS)
     if (kf > limit) kf = limit
-    val ba = boundA; val bb = boundB
-    val edges = stepsOver(layout, sc) { b -> layout.edges.dense(b).copyOf(layout.edges.denseCount[b]) }.build(ba, bb)
-    fun perParticle(a: FloatArray) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else 0.0f }
     val calm = sleep.calmTicks
     return DragExport(
         dragOn = !dbgDragOff, flowOn = FLOW_ENTRAIN > 0.0f && FLOW_MASS > 0.0f, calmOn = calm.isNotEmpty(),
         organismCount = organismCount,
-        organismOf = organismOf.copyOf(n), tickJitterX = perParticle(tickJitterX), tickJitterY = perParticle(tickJitterY),
-        sleepAnchorX = perParticle(sleepAnchorX), sleepAnchorY = perParticle(sleepAnchorY),
+        // По частице — у прежней выгрузки (заливка по кускам) или новые: их заполняет fillParticles.
+        organismOf = prev?.organismOf ?: IntArray(n), tickJitterX = prev?.tickJitterX ?: FloatArray(n),
+        tickJitterY = prev?.tickJitterY ?: FloatArray(n),
+        sleepAnchorX = prev?.sleepAnchorX ?: FloatArray(n), sleepAnchorY = prev?.sleepAnchorY ?: FloatArray(n),
         organismMass = organismMass.copyOf(organismCount), flowVX = flowVX.copyOf(organismCount),
         flowVY = flowVY.copyOf(organismCount),
         calmZero = ByteArray(organismCount) { if (calm.isNotEmpty() && calm[it] == 0) 1 else 0 },
         pairOrg = pairOrg, pairFrom = pairFrom, pairTo = pairTo, orgPairStart = orgPairStart,
-        edges = edges, boundA = boundA.copyOf(boundCount), boundB = boundB.copyOf(boundCount),
+        // Рёбра контура по местам с запасом — их заполняет fillEdgeSlots.
+        edges = edges, boundA = prev?.boundA ?: IntArray(slotRoom(boundCount)), boundB = prev?.boundB ?: IntArray(slotRoom(boundCount)),
         invDt = 1.0f / DT, hTick = hTick, kf = kf, kd = kd, flowMass = FLOW_MASS,
         normalDrag = environment.normalDrag, normalDragQ = environment.normalDragQuadratic, tangentDrag = tangentDrag,
     )
 }
 
-private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks, cache: StepsCache? = null, sc: StepsScratch? = null): VelocityExport {
-    prepareAwakeSpans()
-    val awake = ByteArray(n)
-    val s = sleep
-    for (k in 0 until s.spanCount) for (i in s.spanStart[k] until s.spanEnd[k]) awake[i] = 1
+private fun BodyState.exportVelocity(h: Float, prev: VelocityExport?, viscosity: StageSteps): VelocityExport {
     val gripOn = gripCountNow() > 0
-    fun perParticle(a: FloatArray, fill: Float) = if (a.size >= n) a.copyOf(n) else FloatArray(n) { if (it < a.size) a[it] else fill }
-    val tm = tickMomentum
     val hTick = h * SUBSTEPS // как в solveSubsteps: velocityPassAfter(..., h * SUBSTEPS), applyViscosity(h * SUBSTEPS)
     var keep = 1.0f - environment.mediumDrag * hTick
     if (keep < 0.0f) keep = 0.0f
     var viscK = VISCOSITY * hTick
     if (viscK > 0.5f) viscK = 0.5f
     val maxV = MAX_SPEED_CELLS_PER_TICK * linkScale / DT
-    val ca = conA; val cb = conB
     return VelocityExport(
-        awake = awake, dragScale = perParticle(dragScale, 1.0f),
-        cellGrip = perParticle(cellGrip, 0.0f), cellHomeCompliance = perParticle(cellHomeCompliance, 0.0f),
-        cellHomeX = perParticle(cellHomeX, 0.0f), cellHomeY = perParticle(cellHomeY, 0.0f),
-        beforeX = tm.beforeX.copyOf(n), beforeY = tm.beforeY.copyOf(n),
-        targetX = tm.targetX.copyOf(n), targetY = tm.targetY.copyOf(n), targetL = tm.targetL.copyOf(n),
-        // Вязкость идёт по тому же списку связей набора (в порядке списка, без цветов) — та же версия набора.
-        viscosity = stepsOver(layout, sc) { b -> viscOrder(layout, b) }.build(ca, cb, null,
-            cache?.also { it.prepare(layout.links, layout.layoutVersion, false, layout.buckets) }, layout.links.bucketVersion),
+        // По частице — у прежней выгрузки (заливка по кускам) или новые: их заполняет fillParticles.
+        awake = prev?.awake ?: ByteArray(n), dragScale = prev?.dragScale ?: FloatArray(n),
+        cellGrip = prev?.cellGrip ?: FloatArray(n), cellHomeCompliance = prev?.cellHomeCompliance ?: FloatArray(n),
+        cellHomeX = prev?.cellHomeX ?: FloatArray(n), cellHomeY = prev?.cellHomeY ?: FloatArray(n),
+        beforeX = prev?.beforeX ?: FloatArray(n), beforeY = prev?.beforeY ?: FloatArray(n),
+        targetX = prev?.targetX ?: DoubleArray(n), targetY = prev?.targetY ?: DoubleArray(n), targetL = prev?.targetL ?: DoubleArray(n),
+        viscosity = viscosity,
         gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
         invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
         keep = keep, dragHTick = environment.mediumDrag * hTick, viscK = viscK,
@@ -586,11 +667,82 @@ class StepsCache {
 /** Кэши планов шагов выгрузки по стадиям (кусок 28): держит устройство тика между выгрузками. */
 class SubstepExportCache {
     val links = StepsCache(); val areas = StepsCache(); val bends = StepsCache(); val flaps = StepsCache(); val viscosity = StepsCache()
+    /** Рёбра контура по наборам: среда (два конца ребра) и ориентация (ещё и внутренняя вершина) — заливка по кускам, 29.11. */
+    val edges = StepsCache(); val orient = StepsCache()
+    /** Пары «кусок × организм» среды прошлой выгрузки по кускам (заливка по кускам пересчитывает только задетые куски). */
+    val dragPairs = DragPairsCache()
     /** Рабочие массивы построителя шагов — одни на все стадии и выгрузки (StepsScratch). */
     internal val scratch = StepsScratch()
     /** Наборов из кэша и посчитанных заново — по всем стадиям. */
-    val reused: Long get() = links.reused + areas.reused + bends.reused + flaps.reused + viscosity.reused
-    val built: Long get() = links.built + areas.built + bends.built + flaps.built + viscosity.built
+    val reused: Long get() = links.reused + areas.reused + bends.reused + flaps.reused + viscosity.reused + edges.reused + orient.reused
+    val built: Long get() = links.built + areas.built + bends.built + flaps.built + viscosity.built + edges.built + orient.built
+
+    /** Кэш стадии [stage] (PLAN_*). */
+    fun stage(stage: Int): StepsCache = when (stage) {
+        PLAN_LINKS -> links; PLAN_AREAS -> areas; PLAN_BENDS -> bends; PLAN_FLAPS -> flaps; PLAN_VISC -> viscosity
+        PLAN_EDGES -> edges; else -> orient
+    }
+}
+
+// Стадии с планами шагов по наборам (заливка по кускам, 29.11): связи, площади, изгибы, створки, вязкость, рёбра контура
+// для среды и для ориентации. Номера — у планов на карте (PlanPool в physics-cuda).
+const val PLAN_LINKS = 0
+const val PLAN_AREAS = 1
+const val PLAN_BENDS = 2
+const val PLAN_FLAPS = 3
+const val PLAN_VISC = 4
+const val PLAN_EDGES = 5
+const val PLAN_ORIENT = 6
+const val PLAN_STAGES = 7
+
+/**
+ * Версии наборов стадии [stage] у Kotlin (bucketVersion её списка): набор сменил версию — у него может быть другой план.
+ * Список стадии — тот же объект, пока не сменилась раскладка ([planLayoutKey]).
+ */
+fun BodyState.stageVersions(stage: Int): IntArray {
+    val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
+    return when (stage) {
+        PLAN_LINKS, PLAN_VISC -> layout.links.bucketVersion
+        PLAN_AREAS -> layout.areas.bucketVersion
+        PLAN_BENDS -> layout.bends.bucketVersion
+        PLAN_FLAPS -> layout.flaps.bucketVersion
+        else -> layout.edges.bucketVersion
+    }
+}
+
+/**
+ * Раскладка планов: другой объект раскладки, layoutVersion или порядок по цветам — планы по наборам на карте заново целиком:
+ * версия набора по номеру после сдвига швов может совпасть с чужой.
+ */
+fun BodyState.planLayout(): Any? = constraintBlocks
+fun BodyState.planLayoutVersion(): Int = constraintBlocks?.layoutVersion ?: -1
+fun BodyState.planBuckets(): Int = constraintBlocks?.buckets ?: 0
+
+/**
+ * План набора [b] стадии [stage] (PLAN_*): уровни — начала шагов от начала набора — и номера ограничений по шагам; через
+ * кэш выгрузки [cache] (тот же построитель, что у exportSubstep: план совпадает с отрезком набора в StageSteps выгрузки
+ * целиком). Для заливки по кускам: набор с новой версией.
+ */
+fun BodyState.stagePlan(stage: Int, b: Int, cache: SubstepExportCache): Pair<IntArray, IntArray> {
+    val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
+    val buckets = layout.buckets; val lv = layout.layoutVersion; val co = colorOrderOn
+    val sc = cache.scratch
+    return when (stage) {
+        PLAN_LINKS -> stepsOver(layout, sc) { linkOrder(layout, it) }
+            .planCached(b, conA, conB, null, cache.links.also { it.prepare(layout.links, lv, co, buckets) }, layout.links.bucketVersion)
+        PLAN_AREAS -> stepsOver(layout, sc) { areaOrder(layout, it) }
+            .planCached(b, triA, triB, triC, cache.areas.also { it.prepare(layout.areas, lv, co, buckets) }, layout.areas.bucketVersion)
+        PLAN_BENDS -> stepsOver(layout, sc) { listOrder(layout.bends, it, colorOrderOn) { coloredBends(layout, it) } }
+            .planCached(b, bendA, bendB, null, cache.bends.also { it.prepare(layout.bends, lv, co, buckets) }, layout.bends.bucketVersion)
+        PLAN_FLAPS -> stepsOver(layout, sc) { listOrder(layout.flaps, it, colorOrderOn) { coloredFlaps(layout, it) } }
+            .planCached(b, flapA, flapB, flapV, cache.flaps.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
+        PLAN_VISC -> stepsOver(layout, sc) { viscOrder(layout, it) }
+            .planCached(b, conA, conB, null, cache.viscosity.also { it.prepare(layout.links, lv, false, buckets) }, layout.links.bucketVersion)
+        PLAN_EDGES -> stepsOver(layout, sc) { layout.edges.dense(it).copyOf(layout.edges.denseCount[it]) }
+            .planCached(b, boundA, boundB, null, cache.edges.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+        else -> stepsOver(layout, sc) { layout.edges.dense(it).copyOf(layout.edges.denseCount[it]) }
+            .planCached(b, boundA, boundB, boundOpp, cache.orient.also { it.prepare(layout.edges, lv, false, buckets) }, layout.edges.bucketVersion)
+    }
 }
 
 /**
@@ -624,15 +776,12 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
     fun build(pa: IntArray, pb: IntArray, pc: IntArray? = null, cache: StepsCache? = null, versions: IntArray? = null): StageSteps {
         // Без общих рабочих массивов (сверки без устройства) — свои на этот вызов, заводятся при первом наборе не из кэша.
         val sc = scratch ?: StepsScratch()
-        val parts = IntArray(4)
         val bucketGroup = IntArray(buckets + 1)
         // Растущие массивы без упаковки чисел и раскладка набора по уровням подсчётом, а не перебор набора на каждый
         // уровень: у вязкости в порядке списка уровней сотни, и перебор стоил 23.6 мс из 103 мс выгрузки мира в 36 тыс.
         // частиц (с подсчётом — 2.5 мс; связи и площади 46 → 34 мс; замер 28.11 — выгрузка идёт при каждой заливке).
         var starts = IntArray(256); var startN = 0
         var items = IntArray(1024); var itemN = 0
-        var levelOf = IntArray(64)
-        var levelAt = IntArray(16)
         for (b in 0 until buckets) {
             bucketGroup[b] = startN
             if (cache != null) {
@@ -649,43 +798,69 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
                     continue
                 }
             }
-            val ids = order(b)
-            if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
-            var levels = 0
-            val tag = sc.next(n)
-            val stamp = sc.stamp; val lastLevel = sc.lastLevel
-            for (k in ids.indices) {
-                val id = ids[k]
-                parts[0] = pa[id]; parts[1] = pb[id]
-                var p = 2
-                if (pc != null) { val v = pc[id]; if (v >= 0) { parts[2] = v; p = 3 } }
-                var level = 0
-                for (q in 0 until p) { val v = parts[q]; if (stamp[v] == tag) level = maxOf(level, lastLevel[v] + 1) }
-                for (q in 0 until p) { val v = parts[q]; stamp[v] = tag; lastLevel[v] = level }
-                levelOf[k] = level
-                if (level + 1 > levels) levels = level + 1
-            }
-            // Устойчиво по уровню: внутри шага — порядок решателя.
-            if (levelAt.size < levels + 1) levelAt = IntArray(maxOf(levels + 1, 2 * levelAt.size))
-            levelAt.fill(0, 0, levels + 1)
-            for (k in ids.indices) levelAt[levelOf[k] + 1]++
-            for (l in 0 until levels) levelAt[l + 1] += levelAt[l]
-            if (starts.size < startN + levels + 1) starts = starts.copyOf(maxOf(startN + levels + 1, 2 * starts.size))
-            for (l in 0 until levels) starts[startN++] = itemN + levelAt[l]
-            if (items.size < itemN + ids.size) items = items.copyOf(maxOf(itemN + ids.size, 2 * items.size))
-            if (cache != null) {
-                cache.levels[b] = IntArray(levels) { levelAt[it] }
-                cache.version[b] = versions!![b]
-                cache.built++
-            }
-            for (k in ids.indices) { val l = levelOf[k]; items[itemN + levelAt[l]] = ids[k]; levelAt[l]++ }
-            if (cache != null) cache.items[b] = items.copyOfRange(itemN, itemN + ids.size)
-            itemN += ids.size
+            val built = planOne(b, pa, pb, pc, sc, cache, versions)
+            val lv = built.first; val its = built.second
+            if (starts.size < startN + lv.size + 1) starts = starts.copyOf(maxOf(startN + lv.size + 1, 2 * starts.size))
+            for (l in lv.indices) starts[startN++] = itemN + lv[l]
+            if (items.size < itemN + its.size) items = items.copyOf(maxOf(itemN + its.size, 2 * items.size))
+            System.arraycopy(its, 0, items, itemN, its.size)
+            itemN += its.size
         }
         bucketGroup[buckets] = startN
         if (starts.size < startN + 1) starts = starts.copyOf(startN + 1)
         starts[startN++] = itemN
         return StageSteps(bucketGroup, starts.copyOf(startN), items.copyOf(itemN))
+    }
+
+    private var levelOf = IntArray(64)
+    private var levelAt = IntArray(16)
+
+    /**
+     * Шаги набора [b] заново: уровни (начала шагов от начала набора) и номера по шагам; с [cache] — и в кэш с версией набора.
+     * Одна правда для выгрузки целиком ([build]) и для заливки по кускам ([BodyState.stagePlan]).
+     */
+    fun planOne(b: Int, pa: IntArray, pb: IntArray, pc: IntArray?, sc: StepsScratch, cache: StepsCache?, versions: IntArray?): Pair<IntArray, IntArray> {
+        val parts = IntArray(4)
+        val ids = order(b)
+        if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
+        var levels = 0
+        val tag = sc.next(n)
+        val stamp = sc.stamp; val lastLevel = sc.lastLevel
+        for (k in ids.indices) {
+            val id = ids[k]
+            parts[0] = pa[id]; parts[1] = pb[id]
+            var p = 2
+            if (pc != null) { val v = pc[id]; if (v >= 0) { parts[2] = v; p = 3 } }
+            var level = 0
+            for (q in 0 until p) { val v = parts[q]; if (stamp[v] == tag) level = maxOf(level, lastLevel[v] + 1) }
+            for (q in 0 until p) { val v = parts[q]; stamp[v] = tag; lastLevel[v] = level }
+            levelOf[k] = level
+            if (level + 1 > levels) levels = level + 1
+        }
+        // Устойчиво по уровню: внутри шага — порядок решателя.
+        if (levelAt.size < levels + 1) levelAt = IntArray(maxOf(levels + 1, 2 * levelAt.size))
+        levelAt.fill(0, 0, levels + 1)
+        for (k in ids.indices) levelAt[levelOf[k] + 1]++
+        for (l in 0 until levels) levelAt[l + 1] += levelAt[l]
+        val lv = IntArray(levels) { levelAt[it] }
+        val its = IntArray(ids.size)
+        for (k in ids.indices) { val l = levelOf[k]; its[levelAt[l]] = ids[k]; levelAt[l]++ }
+        if (cache != null) {
+            cache.levels[b] = lv; cache.items[b] = its
+            cache.version[b] = versions!![b]
+            cache.built++
+        }
+        return lv to its
+    }
+
+    /**
+     * План набора [b] через кэш [cache] (обязателен): с прежней версией набора — из кэша, иначе заново ([planOne]). Для
+     * заливки по кускам: набор, у которого версия сменилась, получает тот же план, что дала бы выгрузка целиком.
+     */
+    fun planCached(b: Int, pa: IntArray, pb: IntArray, pc: IntArray?, cache: StepsCache, versions: IntArray): Pair<IntArray, IntArray> {
+        val lv = cache.levels[b]
+        if (lv != null && cache.version[b] == versions[b]) { cache.reused++; return lv to cache.items[b]!! }
+        return planOne(b, pa, pb, pc, scratch ?: StepsScratch(), cache, versions)
     }
 }
 
@@ -878,6 +1053,13 @@ class ContactExport(
 fun BodyState.exportContacts(chain: Boolean = false): ContactExport {
     val ct = contacts ?: error("нет касаний")
     check(!ct.abLegacy) { "старый закон касаний (abLegacy) на карту не перенесён" }
+    if (chain) {
+        // Цепочке список касаний Kotlin не нужен (она собирает свой): только по частице и малое (chainContacts).
+        val stamp = ct.immuneStamp; val pr = ct.pressure; val pn = ct.pressureN; val org = ct.organismOf
+        return chainContacts(ByteArray(n) { if (it < stamp.size && stamp[it] == ct.immuneNow) 1 else 0 },
+            FloatArray(n) { ct.contactRadiusOf(it) }, IntArray(n) { org?.get(it) ?: it },
+            if (pr != null) pr.copyOf(n) else FloatArray(0), if (pn != null) pn.copyOf(n) else IntArray(0))
+    }
     val m = ct.cN
     val bo = ct.boneOf
     val nb = rigidBones.size
@@ -903,6 +1085,32 @@ fun BodyState.exportContacts(chain: Boolean = false): ContactExport {
         pressureN = if (pn != null) pn.copyOf(n) else IntArray(0),
         fixedCount = fixed,
         vn = ct.cVn.copyOf(m), restitution = ct.restitution, pierceN = ct.pierceN,
+    )
+}
+
+/**
+ * Касания цепочки тика (кусок 7): массивы по частице — данные (выгрузка целиком или по кускам), списка касаний нет (цепочка
+ * собирает его на карте — у заливки на его месте нули), малое и числа — заново.
+ */
+internal fun BodyState.chainContacts(immune: ByteArray, contactRadius: FloatArray, orgKey: IntArray,
+                                     pressure: FloatArray, pressureN: IntArray): ContactExport {
+    val ct = contacts ?: error("нет касаний")
+    val nb = rigidBones.size
+    fun bones(a: FloatArray) = FloatArray(nb) { if (it < a.size) a[it] else 0.0f }
+    var fixed = 0
+    for (c in 0 until ct.cN) if (ct.cFixed[c] == BoundaryContacts.KIND_FIXED) fixed++
+    return ContactExport(
+        count = 0, cI = IntArray(0), cJ = IntArray(0), nx = FloatArray(0), ny = FloatArray(0), rr = FloatArray(0),
+        lamTot = FloatArray(0), lamInit = FloatArray(0), kind = ByteArray(0), bone = ByteArray(0),
+        backwards = ct.ctBackwards, sweepFlip = ct.optionCtSweepFlip,
+        killOn = ct.killOnDeep, killDepth = ct.killDepth,
+        immune = immune, startDeep = ct.startDeep.ids.copyOf(ct.startDeep.count),
+        contactRadius = contactRadius, orgKey = orgKey,
+        bonesOn = bonesRigid, boneM = bones(ct.boneM), boneCx = bones(ct.boneCx), boneCy = bones(ct.boneCy),
+        boneI = bones(ct.boneI), minBoneArm2 = ct.minBoneArm2,
+        cap = ct.forceCapPerSubstep, omegaPair = ct.optionContactOmegaPair, compliance = ct.optionContactCompliance,
+        pressureOn = ct.pressure != null, pressure = pressure, pressureN = pressureN,
+        fixedCount = fixed, vn = FloatArray(0), restitution = ct.restitution, pierceN = ct.pierceN,
     )
 }
 
@@ -978,6 +1186,14 @@ fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport
     // Записи покоя заводятся на клетки при сборке контура: у клетки без них пустой отрезок.
     val start = IntArray(n + 1) { rp.start[minOf(it, rp.start.size - 1)] }
     val state = ct.restState
+    if (chain) return chainPrepare(start, rp.other.copyOf(), rp.dist.copyOf(),
+        ByteArray(state.size) { if (state[it].toInt() == BoundaryContacts.REST_SPACING) 1 else 0 },
+        if (pierceOn) ct.bndStart.copyOf(n + 1) else IntArray(0),
+        if (pierceOn) IntArray(n) { if (it < ct.bndEnd.size) ct.bndEnd[it] else ct.bndStart[it] } else IntArray(0),
+        if (pierceOn) ct.bndOther.copyOf() else IntArray(0), if (pierceOn) ct.bndOpp.copyOf() else IntArray(0),
+        take(ct.pierceReach), take(ct.pierceMove),
+        ct.group?.let { g -> IntArray(n) { if (it < g.size) g[it] else 0 } },
+        nc?.let { a -> ByteArray(n) { if (it < a.size && a[it]) 1 else 0 } })
     return ContactPrepareExport(
         verts = ct.verts.copyOf(ct.vertCount), ccdCore = ct.ccdCore, ccdGate = ct.optionCcdGate,
         nearA = ct.nearA.copyOf(nn), nearB = ct.nearB.copyOf(nn), nearRestSlot = ct.nearRestSlot.copyOf(nn),
@@ -993,6 +1209,31 @@ fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport
         boundsNow = !ct.skipCandidatesNow,
         cellGroup = ct.group?.let { g -> IntArray(n) { if (it < g.size) g[it] else 0 } },
         noContact = nc?.let { a -> ByteArray(n) { if (it < a.size && a[it]) 1 else 0 } },
+        minMove = 1e-3f * ct.meanLink,
+        pierceA = ct.pierceA.copyOf(ct.pierceN), pierceB = ct.pierceB.copyOf(ct.pierceN),
+    )
+}
+
+/**
+ * Подготовка касаний цепочки тика (кусок 7): массивы по частице и строки пар покоя и рёбер контура — данные (выгрузка целиком
+ * или по кускам); ближних пар нет (у цепочки это пары широкой фазы на карте); вершины контура, подвижные и малое — заново.
+ */
+internal fun BodyState.chainPrepare(restStart: IntArray, restOther: IntArray, restDist: FloatArray, restSpacing: ByteArray,
+                                    bndStart: IntArray, bndEnd: IntArray, bndOther: IntArray, bndOpp: IntArray,
+                                    pierceReach: FloatArray, pierceMove: FloatArray,
+                                    cellGroup: IntArray?, noContact: ByteArray?): ContactPrepareExport {
+    val ct = contacts ?: error("нет касаний")
+    return ContactPrepareExport(
+        verts = ct.verts.copyOf(ct.vertCount), ccdCore = ct.ccdCore, ccdGate = ct.optionCcdGate,
+        nearA = IntArray(0), nearB = IntArray(0), nearRestSlot = IntArray(0),
+        restStart = restStart, restOther = restOther, restDist = restDist, restSpacing = restSpacing,
+        restOn = BoundaryContacts.CONTACT_REST_SPACING && !ct.abLegacy && ct.restSpacingN > 0,
+        orgOn = ct.organismOf != null, rampOn = ct.contactRamp != null,
+        pierceOn = ct.pierceSearchOn,
+        bndStart = bndStart, bndEnd = bndEnd, bndOther = bndOther, bndOpp = bndOpp,
+        movers = ct.movers.copyOf(ct.moverCount), pierceReach = pierceReach, pierceMove = pierceMove,
+        boundsNow = !ct.skipCandidatesNow,
+        cellGroup = cellGroup, noContact = noContact,
         minMove = 1e-3f * ct.meanLink,
         pierceA = ct.pierceA.copyOf(ct.pierceN), pierceB = ct.pierceB.copyOf(ct.pierceN),
     )

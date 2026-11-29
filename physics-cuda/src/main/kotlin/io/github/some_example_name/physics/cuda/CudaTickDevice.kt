@@ -7,6 +7,13 @@ import io.github.some_example_name.physics.acceptDeviceMomentum
 import io.github.some_example_name.physics.resumeDeviceTick
 import io.github.some_example_name.physics.DEVICE_REFUSALS
 import io.github.some_example_name.physics.DEVICE_TAKES
+import io.github.some_example_name.physics.DeviceJournal
+import io.github.some_example_name.physics.RefreshRanges
+import io.github.some_example_name.physics.linkRangeOf
+import io.github.some_example_name.physics.organismSpan
+import io.github.some_example_name.physics.sleepFlagsInto
+import io.github.some_example_name.physics.triIdRangeOf
+import io.github.some_example_name.physics.triRangeOf
 import io.github.some_example_name.physics.DT
 import io.github.some_example_name.physics.PhysicsWorld
 import io.github.some_example_name.physics.SUBSTEPS
@@ -85,7 +92,12 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
 
     override fun tick(world: PhysicsWorld): Boolean {
         // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
-        if (world !== lastWorld) { releaseBroadphase(); lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST }
+        if (world !== lastWorld) {
+            releaseBroadphase()
+            lastWorld?.state?.deviceJournal = null
+            lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST
+            journal.everything(); world.state.deviceJournal = journal
+        }
         val st = world.state
         st.deviceTickBegin()
         val r = st.deviceTickRefusal()
@@ -120,8 +132,27 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             // Широкую фазу вела карта и её данные нужны ближайшему обновлению — они остаются на карте (кусок 30); прежде
             // (кусок 29) ехали в Kotlin и обратно. Иначе обновление полное (или данные у Kotlin): переносить нечего.
             val keep = st.deviceKeepsBroadphase()
-            if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
-            c.start(st, keep); uploads++
+            // ЗАЛИВКА ПО КУСКАМ (29.11): мир на карте от прошлой заливки, Kotlin поменял его между тиками только в телах из
+            // журнала (DeviceJournal) — заново идут они и наборы с новой версией. Иначе (тик считал Kotlin, постоянные мира,
+            // новое тело, уплотнение, широкая фаза у Kotlin) — заливка целиком.
+            if (!stale && upWhy != UPLOAD_CONSTANTS && !journal.all && c.patchable(st) && buildRanges(world, st)) {
+                // Широкая фаза: держит карта — остаётся; сброшена событием (смерть клетки, сон) — Kotlin её данных не берёт
+                // (importDeviceBroadphase их бросает), карта перестроит её целиком сама.
+                if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+                c.patch(st, ranges)
+                // Положения и скорости (их между тиками меняет игра), покой, неуязвимость и мягкий старт — целиком, как у тика
+                // без заливки: в журнал они не идут.
+                g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
+                g.writeCalmZero(st.sleep.calmTicks)
+                if (immune.size != st.n) immune = ByteArray(st.n)
+                st.exportImmune(immune)
+                g.writeGrowth(immune, st.contactRamp)
+            } else {
+                if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+                c.start(st, keep)
+            }
+            uploads++
+            journal.clear(); rememberSleep(st)
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
             constantsStamp = constants
             stale = false
@@ -223,6 +254,99 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             "${each(midParts[0], mids)}, подшаги карты ${each(midParts[1], mids)}, приём ${each(midParts[2], mids)}, досчёт Kotlin " +
             "${each(midParts[3], mids)} мс)"
     }
+
+    // --- заливка по кускам (задание автора 29.11) ---
+
+    /** Журнал мира (BodyState.deviceJournal): какие частицы Kotlin задел с прошлой заливки. */
+    private val journal = DeviceJournal()
+    private val ranges = RefreshRanges()
+    /** Сон организмов на момент прошлой заливки: сменившие его — тоже задетые (их тела заново). */
+    private var sleepSeen = BooleanArray(0); private var sleepSeenCount = 0; private var sleepNow = BooleanArray(0)
+    // Живые тела мира по первой частице: [bodyFirst[k], bodyEnd[k]); отметки задетых в этой заливке (по телу и промежутку).
+    private var bodyFirst = IntArray(0); private var bodyEnd = IntArray(0); private var bodyN = 0
+    private var bodyMark = IntArray(0); private var gapMark = IntArray(0); private var markStamp = 0
+
+    private fun rememberSleep(st: BodyState) {
+        if (sleepSeen.size < st.organismCount) sleepSeen = BooleanArray(st.organismCount + st.organismCount / 4 + 16)
+        sleepSeenCount = st.sleepFlagsInto(sleepSeen)
+    }
+
+    /**
+     * Отрезки заливки по кускам из журнала: частица журнала — всё её тело (частицы, связи, треугольники); частица вне живых
+     * тел (удалённое тело) — весь промежуток между живыми телами. Организмы, сменившие сон с прошлой заливки, — тоже в журнал.
+     * false — рабочие списки не по телам (linkRangeOf и соседи): тогда заливка целиком.
+     */
+    private fun buildRanges(world: PhysicsWorld, st: BodyState): Boolean {
+        val r = ranges; r.clear()
+        val orgs = st.organismCount
+        if (sleepNow.size < orgs) sleepNow = BooleanArray(orgs + orgs / 4 + 16)
+        st.sleepFlagsInto(sleepNow)
+        for (o in 0 until minOf(orgs, sleepSeenCount)) if (sleepNow[o] != sleepSeen[o]) {
+            val s = st.organismSpan(o)
+            if (s < 0) return false
+            journal.range((s ushr 32).toInt(), s.toInt())
+        }
+        if (journal.all) return false
+        buildBodies(world)
+        markStamp++
+        val n = st.n
+        for (k in 0 until journal.rangeCount) {
+            var p = journal.ranges[2 * k]; val b = minOf(journal.ranges[2 * k + 1], n)
+            while (p < b) {
+                val t = bodyAtOrBefore(p)
+                if (t >= 0 && p < bodyEnd[t]) {
+                    if (bodyMark[t] != markStamp) { bodyMark[t] = markStamp; if (!addBody(st, bodyFirst[t], bodyEnd[t])) return false }
+                    p = bodyEnd[t]
+                } else {
+                    // Промежуток между живыми телами (удалённые тела, они целиком): от конца прежнего живого до следующего.
+                    val gap = t + 1
+                    val from = if (t >= 0) bodyEnd[t] else 0
+                    val to = if (gap < bodyN) bodyFirst[gap] else n
+                    if (gapMark[gap] != markStamp) { gapMark[gap] = markStamp; if (!addBody(st, from, to)) return false }
+                    p = to
+                }
+            }
+        }
+        return true
+    }
+
+    private fun addBody(st: BodyState, p0: Int, p1: Int): Boolean {
+        if (p1 <= p0) return true
+        val r = ranges
+        r.particles.add(p0, p1)
+        val lr = st.linkRangeOf(p0, p1); if (lr < 0) return false
+        r.links.add((lr ushr 32).toInt(), lr.toInt())
+        val tr = st.triRangeOf(p0, p1); if (tr < 0) return false
+        val t0 = (tr ushr 32).toInt(); val t1 = tr.toInt()
+        r.triangles.add(t0, t1)
+        if (t1 > t0) { val ir = st.triIdRangeOf(t0, t1); r.triangleIds.add((ir ushr 32).toInt(), ir.toInt()) }
+        return true
+    }
+
+    /** Живые тела мира по первой частице (номера тел идут по частицам: тело дописывается в конец, уплотнение порядок хранит). */
+    private fun buildBodies(world: PhysicsWorld) {
+        val ids = world.bodyIds
+        if (bodyFirst.size < ids) { bodyFirst = IntArray(ids + 16); bodyEnd = IntArray(ids + 16) }
+        bodyN = 0
+        for (id in 0 until ids) {
+            if (!world.isBodyAlive(id)) continue
+            bodyFirst[bodyN] = world.bodyFirst(id); bodyEnd[bodyN] = bodyFirst[bodyN] + world.bodyCount(id); bodyN++
+        }
+        for (k in 1 until bodyN) check(bodyFirst[k] >= bodyEnd[k - 1]) { "тела мира не по порядку частиц: ${bodyFirst[k]} после ${bodyEnd[k - 1]}" }
+        if (bodyMark.size < bodyN) bodyMark = IntArray(bodyN + 16)
+        if (gapMark.size < bodyN + 1) gapMark = IntArray(bodyN + 17)
+    }
+
+    /** Последнее живое тело, у которого первая частица не больше [p]; −1 — такого нет. */
+    private fun bodyAtOrBefore(p: Int): Int {
+        var lo = 0; var hi = bodyN - 1; var ans = -1
+        while (lo <= hi) { val mid = (lo + hi) ushr 1; if (bodyFirst[mid] <= p) { ans = mid; lo = mid + 1 } else hi = mid - 1 }
+        return ans
+    }
+
+    /** Заливок по кускам и переписанных в них наборов — для отчёта. */
+    val patches: Long get() = chain?.patches ?: patchesSeen
+    private var patchesSeen = 0L
 
     /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
     var midTicks = 0L; private set
@@ -373,6 +497,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         releaseBroadphase()
         chain?.let {
             exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
+            patchesSeen = it.patches
             graphsSeen = graphCounts()
             stepsSeen = longArrayOf(it.exportCache.reused, it.exportCache.built)
         }
@@ -389,7 +514,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         return "на карте $deviceTicks, с событием посреди тика $midTicks" +
         (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
         ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
-        "заливок $uploads (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
+        "заливок $uploads, из них по кускам $patches (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
             .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
         "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}; широкая фаза осталась на " +
         "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +

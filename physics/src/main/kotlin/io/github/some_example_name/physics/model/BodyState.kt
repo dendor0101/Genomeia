@@ -51,6 +51,13 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var deviceVersion = 0
 
+    /**
+     * Журнал устройства тика (DeviceTick.kt): какие частицы задеты между его тиками — их тела оно заливает заново. Пишут
+     * изменяющие вызовы PhysicsWorld и обновление контура (refreshSurface — через него идёт любая смена топологии). Без
+     * устройства — null: на биты и цену Kotlin не влияет.
+     */
+    var deviceJournal: DeviceJournal? = null
+
     /** Параллельные стадии и число воркеров, под которое они собраны. См. ParallelBlocks. */
     internal var parallelPhysicsState: ParallelPhysics? = null
     internal var parallelPhysicsWorkers = 0

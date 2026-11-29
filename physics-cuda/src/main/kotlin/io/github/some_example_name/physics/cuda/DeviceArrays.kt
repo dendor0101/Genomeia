@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.cuda
 
+import io.github.some_example_name.physics.IndexRuns
 import org.lwjgl.system.MemoryUtil
 
 /**
@@ -231,7 +232,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
      * рождениями растёт по нескольку частиц, и без запаса почти каждая заливка выделяла бы массивы заново (у миллиона частиц
      * запас — около сотни мегабайт карты из 12 ГБ). Слот без заливки — рабочая память ядер: копии хоста у него больше нет.
      */
-    fun take(bytes: Long): Long = lost(slot(bytes))
+    fun take(bytes: Long): Long = lost(slot(bytes)).also { written[next - 1] = null }
 
     /** Следующий слот (как [take]); копия хоста остаётся, если слот не выделен заново (её сверяют const*). */
     private fun slot(bytes: Long): Long {
@@ -239,15 +240,108 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
             val c = 2 * next
             ptr = ptr.copyOf(c); room = room.copyOf(c); shadow = shadow.copyOf(c); shadowKind = shadowKind.copyOf(c)
             shadowLen = shadowLen.copyOf(c).also { it.fill(-1, next, c) }
+            written = written.copyOf(c)
         }
         val k = next++
+        fresh = false
         if (ptr[k] == 0L || bytes > room[k]) {
             cu.free(ptr[k]); ptr[k] = 0L
             room[k] = maxOf(bytes + bytes / 8, 64L)
             ptr[k] = cu.alloc(room[k])
             shadowLen[k] = -1
+            fresh = true
         }
         return ptr[k]
+    }
+
+    /**
+     * ЗАЛИВКА ПО КУСКАМ (29.11): массив JVM, который слот получил в прошлой заливке, — по слоту. Тот же объект с теми же
+     * числами, кроме отрезков, выгруженных заново, — на карту только они ([floatsRuns] и соседи). Слот выделен заново
+     * ([fresh]) или массив другой — целиком.
+     */
+    private var written = arrayOfNulls<Any>(64)
+    private var fresh = false
+
+    /** Слот только что взят под [a]: тот ли это массив, что в нём лежит, и цел ли слот. */
+    private fun sameArray(a: Any): Boolean { val k = next - 1; return !fresh && written[k] === a }
+    private fun remember(a: Any) { written[next - 1] = a }
+
+    /** Массив, который пишут ядра или хост: [runs] — выгруженные заново отрезки (null — весь массив заново). */
+    fun floatsRuns(a: FloatArray, runs: IndexRuns?): Long {
+        val p = slot(4L * a.size)
+        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.floats(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
+        else { stage.floats(p, a); copied += 4L * a.size }
+        remember(a); return lost(p)
+    }
+    fun intsRuns(a: IntArray, runs: IndexRuns?): Long {
+        val p = slot(4L * a.size)
+        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
+        else { stage.ints(p, a); copied += 4L * a.size }
+        remember(a); return lost(p)
+    }
+    fun bytesRuns(a: ByteArray, runs: IndexRuns?): Long {
+        val p = slot(a.size.toLong())
+        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong() } }
+        else { stage.bytes(p, a); copied += a.size.toLong() }
+        remember(a); return lost(p)
+    }
+    fun doublesRuns(a: DoubleArray, runs: IndexRuns?): Long {
+        val p = slot(8L * a.size)
+        if (runs != null && sameArray(a)) runs.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.doubles(p + 8L * from, a, from, to - from); copied += 8L * (to - from) } }
+        else { stage.doubles(p, a); copied += 8L * a.size }
+        remember(a); return lost(p)
+    }
+
+    /**
+     * Массив, который ядра только читают: тот же объект — на карту и в копию хоста только [runs] (остальное на карте и в копии
+     * то же), иначе — сверкой, как [constInts]. Копия хоста остаётся верной: сверке следующей заливки целиком она нужна.
+     */
+    fun constIntsRuns(a: IntArray, runs: IndexRuns?): Long {
+        if (runs == null || !peekSame(a)) return constInts(a).also { remember(a) }
+        val p = slot(4L * a.size)
+        val k = next - 1
+        val s = shadow[k] as? IntArray
+        val ok = s != null && shadowKind[k] == SH_INTS && shadowLen[k] == a.size && s.size >= a.size
+        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+            stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from)
+            if (ok) System.arraycopy(a, from, s!!, from, to - from)
+        }
+        if (!ok) shadowLen[k] = -1
+        remember(a); return p
+    }
+    fun constBytesRuns(a: ByteArray, runs: IndexRuns?): Long {
+        if (runs == null || !peekSame(a)) return constBytes(a).also { remember(a) }
+        val p = slot(a.size.toLong())
+        val k = next - 1
+        val s = shadow[k] as? ByteArray
+        val ok = s != null && shadowKind[k] == SH_BYTES && shadowLen[k] == a.size && s.size >= a.size
+        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+            stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong()
+            if (ok) System.arraycopy(a, from, s!!, from, to - from)
+        }
+        if (!ok) shadowLen[k] = -1
+        remember(a); return p
+    }
+    fun constFloatsRuns(a: FloatArray, runs: IndexRuns?): Long {
+        if (runs == null || !peekSame(a)) return constFloats(a).also { remember(a) }
+        val p = slot(4L * a.size)
+        val k = next - 1
+        val s = shadow[k] as? java.nio.ByteBuffer
+        val ok = s != null && shadowKind[k] == SH_RAW && shadowLen[k] == 4 * a.size && s.capacity() >= 4 * a.size
+        runs.forEach { from, end -> val to = minOf(end, a.size); if (to <= from) return@forEach
+            stage.floats(p + 4L * from, a, from, to - from); copied += 4L * (to - from)
+            if (ok) MemoryUtil.memFloatBuffer(MemoryUtil.memAddress(s!!) + 4L * from, to - from).put(a, from, to - from)
+        }
+        if (!ok) shadowLen[k] = -1
+        remember(a); return p
+    }
+
+    /** Следующий слот (ещё не взятый) держит этот же массив, и места ему хватит без нового выделения. */
+    private fun peekSame(a: Any): Boolean {
+        val k = next
+        if (k >= ptr.size || ptr[k] == 0L || written[k] !== a) return false
+        val bytes = when (a) { is IntArray -> 4L * a.size; is FloatArray -> 4L * a.size; is ByteArray -> a.size.toLong(); else -> Long.MAX_VALUE }
+        return bytes <= room[k]
     }
 
     /** Слот только что взят и заливается не сверкой (или его пишут ядра) — копии хоста больше нет. */
@@ -275,15 +369,16 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     }
 
     // Целиком: массив, который пишут ядра (или хост между заливками) — сразу в буфер копии.
-    fun floats(a: FloatArray): Long = take(4L * a.size).also { stage.floats(it, a); copied += 4L * a.size }
-    fun ints(a: IntArray): Long = take(4L * a.size).also { stage.ints(it, a); copied += 4L * a.size }
-    fun bytes(a: ByteArray): Long = take(a.size.toLong()).also { stage.bytes(it, a); copied += a.size }
-    fun doubles(a: DoubleArray): Long = take(8L * a.size).also { stage.doubles(it, a); copied += 8L * a.size }
+    fun floats(a: FloatArray): Long = take(4L * a.size).also { stage.floats(it, a); copied += 4L * a.size; remember(a) }
+    fun ints(a: IntArray): Long = take(4L * a.size).also { stage.ints(it, a); copied += 4L * a.size; remember(a) }
+    fun bytes(a: ByteArray): Long = take(a.size.toLong()).also { stage.bytes(it, a); copied += a.size; remember(a) }
+    fun doubles(a: DoubleArray): Long = take(8L * a.size).also { stage.doubles(it, a); copied += 8L * a.size; remember(a) }
 
     // Сверкой: массив, который ядра только читают (const в структурах на карте) и хост между заливками не пишет.
     fun constInts(a: IntArray): Long {
         val p = slot(4L * a.size)
         val s = typedShadow(SH_INTS, a.size, { IntArray(it) }, { o, n -> (o as IntArray).copyOf(n) }, { (it as IntArray).size }) as IntArray
+        remember(a)
         diff(p, a.size, 4, SH_INTS,
             { at, end -> java.util.Arrays.mismatch(a, at, end, s, at, end) },
             { from, to -> stage.ints(p + 4L * from, a, from, to - from); System.arraycopy(a, from, s, from, to - from) })
@@ -292,6 +387,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     fun constBytes(a: ByteArray): Long {
         val p = slot(a.size.toLong())
         val s = typedShadow(SH_BYTES, a.size, { ByteArray(it) }, { o, n -> (o as ByteArray).copyOf(n) }, { (it as ByteArray).size }) as ByteArray
+        remember(a)
         diff(p, a.size, 1, SH_BYTES,
             { at, end -> java.util.Arrays.mismatch(a, at, end, s, at, end) },
             { from, to -> stage.bytes(p + from, a, from, to - from); System.arraycopy(a, from, s, from, to - from) })
@@ -300,12 +396,14 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     fun constFloats(a: FloatArray): Long {
         val p = slot(4L * a.size)
         if (a.isNotEmpty()) MemoryUtil.memFloatBuffer(scratchFor(4L * a.size), a.size).put(a, 0, a.size)
+        remember(a)
         rawDiff(p, 4 * a.size)
         return p
     }
     fun constDoubles(a: DoubleArray): Long {
         val p = slot(8L * a.size)
         if (a.isNotEmpty()) MemoryUtil.memDoubleBuffer(scratchFor(8L * a.size), a.size).put(a, 0, a.size)
+        remember(a)
         rawDiff(p, 8 * a.size)
         return p
     }
@@ -407,7 +505,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
 
     fun free() {
         for (k in ptr.indices) { cu.free(ptr[k]); (shadow[k] as? java.nio.ByteBuffer)?.let { MemoryUtil.memFree(it) } }
-        ptr.fill(0L); room.fill(0L); shadow.fill(null); shadowKind.fill(0); shadowLen.fill(-1); next = 0
+        ptr.fill(0L); room.fill(0L); written.fill(null); shadow.fill(null); shadowKind.fill(0); shadowLen.fill(-1); next = 0
         scratch?.let { MemoryUtil.memFree(it) }; scratch = null
     }
 

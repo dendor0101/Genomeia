@@ -2,10 +2,21 @@ package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.ContactPrepareExport
 import io.github.some_example_name.physics.ContactExport
+import io.github.some_example_name.physics.IndexRuns
 import io.github.some_example_name.physics.JointsExport
+import io.github.some_example_name.physics.PLAN_AREAS
+import io.github.some_example_name.physics.PLAN_BENDS
+import io.github.some_example_name.physics.PLAN_EDGES
+import io.github.some_example_name.physics.PLAN_FLAPS
+import io.github.some_example_name.physics.PLAN_LINKS
+import io.github.some_example_name.physics.PLAN_ORIENT
+import io.github.some_example_name.physics.PLAN_STAGES
+import io.github.some_example_name.physics.PLAN_VISC
 import io.github.some_example_name.physics.PlasticExport
+import io.github.some_example_name.physics.RefreshRanges
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.SleepWakeExport
+import io.github.some_example_name.physics.StageSteps
 import io.github.some_example_name.physics.SubstepExport
 import io.github.some_example_name.physics.TickInputExport
 import org.lwjgl.system.MemoryStack
@@ -211,92 +222,118 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * Залить выгрузку (повторный вызов — поверх прежних массивов в той же памяти карты, UploadPool) и записать DeviceWorld. Липучки прежнего
      * мира сбрасываются: их концы — номера частиц того мира ([joints] — после заливки).
      */
-    fun upload(export: SubstepExport, blocked: BooleanArray? = null) {
+    fun upload(export: SubstepExport, blocked: BooleanArray? = null, patch: RefreshRanges? = null) {
         clearJoints()
         e = export
         fixedPossible = false
         for (i in 0 until export.n) if (export.invMass[i] <= 0.0f) { fixedPossible = true; break }
-        val widest = maxOf(e.links.widest, e.areas.widest, e.bends.widest, e.flaps.widest)
+        // Планы шагов стадий и пределы длины — по наборам на своих местах (PlanPool): заливка целиком раскладывает их заново
+        // из выгрузки, заливка по кускам ([patch]) — уже переписала наборы с новой версией ([setPlan]).
+        if (patch == null) {
+            rebuildPlan(plans[PLAN_LINKS], e.links); rebuildPlan(plans[PLAN_AREAS], e.areas)
+            rebuildPlan(plans[PLAN_BENDS], e.bends); rebuildPlan(plans[PLAN_FLAPS], e.flaps)
+            rebuildPlan(plans[PLAN_VISC], e.vel.viscosity); rebuildPlan(plans[PLAN_EDGES], e.drag.edges)
+            rebuildPlan(plans[PLAN_ORIENT], e.orient.steps)
+            limits.rebuild(e.bucketCount, { IntArray(0) }, { b -> e.limItems.copyOfRange(e.limStart[b], e.limStart[b + 1]) })
+        }
+        for (pool in plans) pool.flush()
+        limits.flush()
+        val widest = maxOf(plans[PLAN_LINKS].widest, plans[PLAN_AREAS].widest, plans[PLAN_BENDS].widest, plans[PLAN_FLAPS].widest)
         threads = System.getProperty("cuda.threads")?.toIntOrNull() ?: if (widest > 64) 128 else 32
         // Пределы длины кусками по числу нитей: их общая память в ядре — на MAX_THREADS (block.cuh), не меньше варпа.
         require(threads in 32..256 && threads % 32 == 0) { "нитей на блок $threads: нужно кратное 32 от 32 до 256" }
         // Массивы — в пул заливки (UploadPool: память карты переиспользуется, нули — заливкой на карте, всё — одной копией).
         // Массив, который ядра только читают (const в DeviceWorld) и хост между заливками не пишет, — сверкой с прошлой
-        // заливкой (cf, ci, cb, cd; кусок 26): на карту только сменившиеся куски.
+        // заливкой (cf, ci, cb, cd; кусок 26): на карту только сменившиеся куски. Заливка по кускам ([patch], 29.11): у
+        // больших массивов тот же объект, что в прошлой заливке, и на карту — только выгруженные заново отрезки (частиц,
+        // связей, треугольников, мест изгибов, створок и рёбер контура); малое — целиком.
         worldPool.begin()
         val p = ArrayList<Long>()
-        fun f(a: FloatArray) = worldPool.floats(a).also { p.add(it) }
-        fun i(a: IntArray) = worldPool.ints(a).also { p.add(it) }
-        fun b(a: ByteArray) = worldPool.bytes(a).also { p.add(it) }
-        fun d(a: DoubleArray) = worldPool.doubles(a).also { p.add(it) }
-        fun cf(a: FloatArray) = worldPool.constFloats(a).also { p.add(it) }
-        fun ci(a: IntArray) = worldPool.constInts(a).also { p.add(it) }
-        fun cb(a: ByteArray) = worldPool.constBytes(a).also { p.add(it) }
+        val pP = patch?.particles; val pL = patch?.links; val pT = patch?.triangles; val pI = patch?.triangleIds
+        val pB = patch?.bends; val pF = patch?.flaps; val pE = patch?.edges
+        fun f(a: FloatArray, r: IndexRuns? = null) = worldPool.floatsRuns(a, r).also { p.add(it) }
+        fun i(a: IntArray, r: IndexRuns? = null) = worldPool.intsRuns(a, r).also { p.add(it) }
+        fun b(a: ByteArray, r: IndexRuns? = null) = worldPool.bytesRuns(a, r).also { p.add(it) }
+        fun d(a: DoubleArray, r: IndexRuns? = null) = worldPool.doublesRuns(a, r).also { p.add(it) }
+        fun cf(a: FloatArray, r: IndexRuns? = null) = worldPool.constFloatsRuns(a, r).also { p.add(it) }
+        fun ci(a: IntArray, r: IndexRuns? = null) = worldPool.constIntsRuns(a, r).also { p.add(it) }
+        fun cb(a: ByteArray, r: IndexRuns? = null) = worldPool.constBytesRuns(a, r).also { p.add(it) }
         fun cd(a: DoubleArray) = worldPool.constDoubles(a).also { p.add(it) }
         fun fz(count: Int) = worldPool.zeros(4L * count).also { p.add(it) }
         fun iz(count: Int) = worldPool.zeros(4L * count).also { p.add(it) }
         fun bz(count: Int) = worldPool.zeros(count.toLong()).also { p.add(it) }
         fun dz(count: Int) = worldPool.zeros(8L * count).also { p.add(it) }
         fun ifill(count: Int, value: Int) = worldPool.fill32(count, value).also { p.add(it) }
-        // Конец отрезка набора (линии, кости, пары организма): у сплошной раскладки — следующее начало, то есть тот же массив
-        // со сдвигом на одно число (ядра читают его отдельным полем, чтобы планы наборов могли лежать на карте по местам).
+        // Конец отрезка набора (кости, пары организма): у сплошной раскладки — следующее начало, то есть тот же массив со
+        // сдвигом на одно число.
         fun end() { p.add(p.last() + 4L) }
+        // План стадии на местах: начало и конец шагов набора, начала номеров шагов, номера.
+        fun plan(pool: PlanPool) { p.add(pool.dGroup); p.add(pool.dGroupEnd); p.add(pool.dStarts); p.add(pool.dItems) }
+        // Удержание учёта импульса — байтами: целиком или по отрезкам частиц (тот же массив карты).
+        if (blockedBytes.size != e.n || pP == null) {
+            if (blockedBytes.size != e.n) blockedBytes = ByteArray(e.n)
+            for (k in 0 until e.n) blockedBytes[k] = if (blocked != null && k < blocked.size && blocked[k]) 1 else 0
+        } else pP.forEach { from, to -> for (k in from until to) blockedBytes[k] = if (blocked != null && k < blocked.size && blocked[k]) 1 else 0 }
         // Порядок — как поля DeviceWorld в substep.cu.
         // частицы
-        dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); dVx = f(e.vx); dVy = f(e.vy)
-        cf(e.invMass); cf(e.radius); dInContact = b(e.inContact); ci(e.boneOf); cf(e.contactRadius)
-        dBlocked = b(ByteArray(e.n) { if (blocked != null && blocked[it]) 1 else 0 })
+        dPx = f(e.px, pP); dPy = f(e.py, pP); dPrevX = f(e.prevX, pP); dPrevY = f(e.prevY, pP); dVx = f(e.vx, pP); dVy = f(e.vy, pP)
+        cf(e.invMass, pP); cf(e.radius, pP); dInContact = b(e.inContact, pP); ci(e.boneOf, pP); cf(e.contactRadius, pP)
+        dBlocked = b(blockedBytes, pP)
         dBoneHit = bz(e.memberStart.size - 1); bz(e.n)
         // наборы
         ci(e.firstParticle); cb(e.active)
         // связи
-        ci(e.conA); ci(e.conB); dConRest = f(e.conRest); ci(e.conMuscle); cb(e.conDead)
-        cb(e.conBoundary); dConCellScale = f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
-        dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget); cb(e.conTendon)
-        ci(e.links.bucketGroup); end(); ci(e.links.groupStart); ci(e.links.items)
+        ci(e.conA, pL); ci(e.conB, pL); dConRest = f(e.conRest, pL); ci(e.conMuscle, pL); cb(e.conDead, pL)
+        cb(e.conBoundary, pL); dConCellScale = f(e.conCellScale, pL); f(e.conSoftness, pL); f(e.conFiberC2, pL)
+        dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget, pL); cb(e.conTendon, pL)
+        plan(plans[PLAN_LINKS])
         // площади
-        ci(e.triA); ci(e.triB); ci(e.triC); dTriRest2 = f(e.triRest2); ci(e.triMuscle)
-        dTriCellScale = f(e.triCellScale); f(e.triSoftness); cb(e.triAliveById); ci(e.triId)
-        b(e.triFiberById)
-        ci(e.areas.bucketGroup); end(); ci(e.areas.groupStart); ci(e.areas.items)
+        ci(e.triA, pT); ci(e.triB, pT); ci(e.triC, pT); dTriRest2 = f(e.triRest2, pT); ci(e.triMuscle, pT)
+        dTriCellScale = f(e.triCellScale, pT); f(e.triSoftness, pT); cb(e.triAliveById, pI); ci(e.triId, pT)
+        b(e.triFiberById, pI)
+        plan(plans[PLAN_AREAS])
         // изгибы
-        ci(e.bendA); ci(e.bendB); cf(e.bendRest)
-        ci(e.bends.bucketGroup); end(); ci(e.bends.groupStart); ci(e.bends.items)
+        ci(e.bendA, pB); ci(e.bendB, pB); cf(e.bendRest, pB)
+        plan(plans[PLAN_BENDS])
         // створки; мягкий старт касаний хост пишет каждый тик (writeGrowth) — целиком
-        ci(e.flapA); ci(e.flapB); ci(e.flapV); cf(e.flapRest); dContactRamp = f(e.contactRamp)
-        cf(e.bodyX); cf(e.bodyY)
-        ci(e.flaps.bucketGroup); end(); ci(e.flaps.groupStart); ci(e.flaps.items)
+        ci(e.flapA, pF); ci(e.flapB, pF); ci(e.flapV, pF); cf(e.flapRest, pF); dContactRamp = f(e.contactRamp, pP)
+        cf(e.bodyX, pP); cf(e.bodyY, pP)
+        plan(plans[PLAN_FLAPS])
         // кости
         ci(e.boneStart); end(); ci(e.boneList); ci(e.memberStart); ci(e.members)
-        cf(e.boneQx); cf(e.boneQy); cf(e.matchWeight); fz(e.members.size); fz(e.members.size)
-        // пределы длины
-        ci(e.limStart); end(); ci(e.limItems); dNearItems = iz(e.limItems.size); dNearCount = iz(e.bucketCount)
+        cf(e.boneQx); cf(e.boneQy); cf(e.matchWeight, pP); fz(e.members.size); fz(e.members.size)
+        // пределы длины: список набора на его месте, ближний список — на тех же местах (рабочий)
+        p.add(limits.dGroup); p.add(limits.dGroupEnd); p.add(limits.dItems)
+        dNearItems = iz(limits.itemRoom); dNearCount = iz(e.bucketCount)
         // результаты
         dErr = iz(1); dEventAt = ifill(e.bucketCount, -1); dCapHits = iz(1)
         dErrAt = worldPool.zeros(4L * SUBSTEPS) // не поле DeviceWorld: флаги после каждого подшага (err_at)
         // скорости и среда
         val v = e.vel
-        cb(v.awake); cf(v.dragScale)
-        cf(v.cellGrip); cf(v.cellHomeCompliance); cf(v.cellHomeX); cf(v.cellHomeY)
-        dBeforeX = f(v.beforeX); dBeforeY = f(v.beforeY); dTargetX = d(v.targetX); dTargetY = d(v.targetY); dTargetL = d(v.targetL)
+        cb(v.awake, pP); cf(v.dragScale, pP)
+        cf(v.cellGrip, pP); cf(v.cellHomeCompliance, pP); cf(v.cellHomeX, pP); cf(v.cellHomeY, pP)
+        dBeforeX = f(v.beforeX, pP); dBeforeY = f(v.beforeY, pP)
+        dTargetX = d(v.targetX, pP); dTargetY = d(v.targetY, pP); dTargetL = d(v.targetL, pP)
         dSpeedCaps = iz(1); dPeak = iz(1)
-        ci(v.viscosity.bucketGroup); end(); ci(v.viscosity.groupStart); ci(v.viscosity.items)
+        plan(plans[PLAN_VISC])
         // сопротивление среды раз в тик; суммы импульса организмов (comAcc) — рабочие: до первого прохода на карте нули;
         // «серия покоя не началась» хост пишет каждый тик (writeCalmZero) — целиком
         val g = e.drag
         val orgs = g.organismCount; val pairs = g.pairOrg.size
-        ci(g.organismOf); dJitterX = f(g.tickJitterX); dJitterY = f(g.tickJitterY); dAnchorX = f(g.sleepAnchorX); dAnchorY = f(g.sleepAnchorY)
+        ci(g.organismOf, pP); dJitterX = f(g.tickJitterX, pP); dJitterY = f(g.tickJitterY, pP)
+        dAnchorX = f(g.sleepAnchorX, pP); dAnchorY = f(g.sleepAnchorY, pP)
         cf(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
         dComAccX = fz(orgs); dComAccY = fz(orgs); dCalmZero = b(g.calmZero)
         dOrgDrift2 = fz(orgs)
         ci(g.pairOrg); ci(g.pairFrom); ci(g.pairTo); ci(g.orgPairStart); end()
         dz(pairs); dz(pairs); bz(pairs); fz(pairs)
-        ci(g.edges.bucketGroup); end(); ci(g.edges.groupStart); ci(g.edges.items); ci(g.boundA); ci(g.boundB)
+        plan(plans[PLAN_EDGES]); ci(g.boundA, pE); ci(g.boundB, pE)
         // учёт импульса за тик: суммы групп по корню (как у TickMomentum); куски сумм, число отрезков «кусок × группа» в
         // куске и сами отрезки на местах chunkFrom + номер (корень, шесть сумм, удержание) — рабочие; последняя частица
-        // группы (−1 — до сплющивания)
+        // группы (−1 — до сплющивания). Корни групп (parent) заливка по кускам не трогает: у бодрствующих их ставит начало
+        // тика, у спящих их не читает ни одно ядро (fillParticles).
         val mo = e.momentum
-        cb(mo.outside); dParent = i(mo.parent); i(mo.orgFirst)
+        cb(mo.outside, pP); dParent = i(mo.parent, if (patch != null) IndexRuns() else null); i(mo.orgFirst)
         repeat(7) { dz(e.n) } // масса, центр x и y, импульс x и y, момент, инерция
         cd(doubleArrayOf(mo.minArm2))
         ci(mo.chunkFrom); ci(mo.chunkTo); iz(mo.chunkFrom.size)
@@ -304,7 +341,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         ifill(e.n, -1)
         // ориентация контура
         val o = e.orient
-        ci(o.steps.bucketGroup); end(); ci(o.steps.groupStart); ci(o.steps.items); ci(o.boundOpp); cb(o.orientation)
+        plan(plans[PLAN_ORIENT]); ci(o.boundOpp, pE); cb(o.orientation, pE)
         dOrientHits = iz(1)
         // частицы касаний для скоростей (кусок 5г): помечает markTouched, до того — никто
         bz(e.n)
@@ -312,6 +349,27 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         writeWorld(p)
         // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
         tickInput(e.tick)
+    }
+
+    /** Планы шагов стадий по наборам на местах (PLAN_* — :physics, SubstepExport.kt) и списки пределов длины. */
+    internal val plans = Array(PLAN_STAGES) { PlanPool(cu, uploadStage) }
+    private val limits = PlanPool(cu, uploadStage, steps = false)
+
+    /** Удержание учёта импульса байтами по частице (заливка берёт его по отрезкам частиц). */
+    private var blockedBytes = ByteArray(0)
+
+    /** Заливка по кускам: набор [b] стадии [stage] получил новый план ([levels] — начала шагов от начала набора, [items]). */
+    fun setPlan(stage: Int, b: Int, levels: IntArray, items: IntArray) = plans[stage].set(b, levels, items)
+
+    /** Заливка по кускам: список пределов длины набора [b] — новый. */
+    fun setLimits(b: Int, items: IntArray) = limits.set(b, IntArray(0), items)
+
+    /** Пул стадии заново из выгрузки целиком: план набора b — его отрезок в StageSteps. */
+    private fun rebuildPlan(pool: PlanPool, s: StageSteps) {
+        pool.rebuild(s.bucketGroup.size - 1, { b ->
+            val g0 = s.bucketGroup[b]; val g1 = s.bucketGroup[b + 1]; val base = s.groupStart[g0]
+            IntArray(g1 - g0) { s.groupStart[g0 + it] - base }
+        }, { b -> s.items.copyOfRange(s.groupStart[s.bucketGroup[b]], s.groupStart[s.bucketGroup[b + 1]]) })
     }
 
     // --- вход тика (кусок 4) ---
@@ -415,7 +473,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * Цепочка тика ([chain], кусок 7): касания заливаются один раз и живут на карте; ближние пары — список пар широкой
      * фазы [chain] (её место — место касаний), их число — её счётчик на карте; запись покоя пары карта ищет сама.
      */
-    fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null, chain: CudaBroadphase? = null) {
+    fun contactUpload(x: ContactExport, build: ContactPrepareExport? = null, chain: CudaBroadphase? = null, patch: RefreshRanges? = null) {
         contactPool.begin()
         ce = x; cb = build
         require(chain == null || build != null) { "цепочке тика нужна подготовка касаний" }
@@ -434,13 +492,16 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         ctTable = table
         // Массивы — в пул заливки (UploadPool): нули и заполнители — заливкой на карте, порядок указателей тот же.
         val p = ArrayList<Long>()
-        fun f(a: FloatArray) = contactPool.floats(a).also { p.add(it) }
-        fun i(a: IntArray) = contactPool.ints(a).also { p.add(it) }
-        fun b(a: ByteArray) = contactPool.bytes(a).also { p.add(it) }
+        // Заливка по кускам ([patch], 29.11): массивы по частице и строки пар покоя и рёбер контура — те же объекты, на карту
+        // только отрезки задетых тел; состояние, которое карта ведёт сама (давление, границы отсева, неуязвимость), — не трогается.
+        val pP = patch?.particles; val pR = patch?.restRecords; val pB = patch?.bndRecords; val pNone = patch?.none
+        fun f(a: FloatArray, r: IndexRuns? = null) = contactPool.floatsRuns(a, r).also { p.add(it) }
+        fun i(a: IntArray, r: IndexRuns? = null) = contactPool.intsRuns(a, r).also { p.add(it) }
+        fun b(a: ByteArray, r: IndexRuns? = null) = contactPool.bytesRuns(a, r).also { p.add(it) }
         // Только читают ядра (const в ContactWorld) — сверкой с прошлой заливкой (кусок 26).
-        fun cf(a: FloatArray) = contactPool.constFloats(a).also { p.add(it) }
-        fun ci(a: IntArray) = contactPool.constInts(a).also { p.add(it) }
-        fun cb(a: ByteArray) = contactPool.constBytes(a).also { p.add(it) }
+        fun cf(a: FloatArray, r: IndexRuns? = null) = contactPool.constFloatsRuns(a, r).also { p.add(it) }
+        fun ci(a: IntArray, r: IndexRuns? = null) = contactPool.constIntsRuns(a, r).also { p.add(it) }
+        fun cb(a: ByteArray, r: IndexRuns? = null) = contactPool.constBytesRuns(a, r).also { p.add(it) }
         fun raw(bytes: Long) = contactPool.take(bytes).also { p.add(it) }
         fun fz(count: Int) = contactPool.zeros(4L * count).also { p.add(it) }
         fun iz(count: Int) = contactPool.zeros(4L * count).also { p.add(it) }
@@ -458,10 +519,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dCtKind = listB(x.kind); dCtBone = listB(x.bone)
         fz(cap); fz(cap); fz(cap); fz(cap); bz(cap)
         // неуязвимость делящихся хост пишет каждый тик (writeGrowth) — целиком
-        cf(x.contactRadius); ci(x.orgKey); dCtImmune = b(x.immune); dCtKill = bz(n)
+        cf(x.contactRadius, pP); ci(x.orgKey, pP); dCtImmune = b(x.immune, pNone); dCtKill = bz(n)
         iz(n); iz(n + 1); iz(n); iz(2 * maxOf(1, cap))
         fz(n); fz(n); fz(n); fz(n); iz(n)
-        dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0)); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0))
+        dCtPressure = f(if (x.pressureOn) x.pressure else FloatArray(0), pNone); dCtPressureN = i(if (x.pressureOn) x.pressureN else IntArray(0), pNone)
         dCtBoneM = f(x.boneM); dCtBoneCx = f(x.boneCx); dCtBoneCy = f(x.boneCy); dCtBoneI = f(x.boneI)
         // Таблица «кость — сосед»: ключи — пусто (все единицы, BT_EMPTY), счёты — нули; занятые ячейки и их число (кусок 20:
         // ct_bt_clear чистит только их, а не всю таблицу каждый подшаг).
@@ -485,8 +546,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val near = if (chain != null) cap else build?.nearN ?: 0
         if (chain != null) { p.add(chain.pairAPtr); p.add(chain.pairBPtr); ifill(cap, -2) }
         else { ci(build?.nearA ?: IntArray(0)); ci(build?.nearB ?: IntArray(0)); ci(build?.nearRestSlot ?: IntArray(0)) }
-        ci(build?.restStart ?: IntArray(0)); ci(build?.restOther ?: IntArray(0)); cf(build?.restDist ?: FloatArray(0))
-        cb(build?.restSpacing ?: ByteArray(0))
+        ci(build?.restStart ?: IntArray(0), pP); ci(build?.restOther ?: IntArray(0), pR); cf(build?.restDist ?: FloatArray(0), pR)
+        cb(build?.restSpacing ?: ByteArray(0), pR)
         dCbFlag = iz(near); dCbRR = fz(near); iz(near); dCbCount = iz(1)
         // CCD (кусок 5ж): вершины контура; по клетке — время удара, дерево островов, метка; задетые клетки; по кости — время,
         // представитель, порядок задетых; суммы островов; состояние
@@ -510,10 +571,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // рёбер (уже лежащие в нём и место под найденные); состояние
         val pcCap = if (build != null) maxOf(64, near) else 0
         val pierce0 = build?.pierceA ?: IntArray(0)
-        ci(build?.bndStart ?: IntArray(0)); ci(build?.bndEnd ?: IntArray(0)); ci(build?.bndOther ?: IntArray(0))
-        ci(build?.bndOpp ?: IntArray(0)); ci(build?.movers ?: IntArray(0))
-        dPReach = f(build?.pierceReach ?: FloatArray(0)); dPMove = f(build?.pierceMove ?: FloatArray(0))
-        ci(build?.cellGroup ?: IntArray(0)); cb(build?.noContact ?: ByteArray(0))
+        ci(build?.bndStart ?: IntArray(0), pP); ci(build?.bndEnd ?: IntArray(0), pP); ci(build?.bndOther ?: IntArray(0), pB)
+        ci(build?.bndOpp ?: IntArray(0), pB); ci(build?.movers ?: IntArray(0))
+        dPReach = f(build?.pierceReach ?: FloatArray(0), pNone); dPMove = f(build?.pierceMove ?: FloatArray(0), pNone)
+        ci(build?.cellGroup ?: IntArray(0), pP); cb(build?.noContact ?: ByteArray(0), pP)
         iz(near); iz(near); iz(2 * pcCap)
         dPierceA = iRoom(pierce0, pierce0.size + pcCap); dPierceB = iRoom(build?.pierceB ?: IntArray(0), pierce0.size + pcCap)
         dPierceState = iz(2)
@@ -885,10 +946,10 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * Сон для цепочки (с заливкой мира): признаки по частице для проверки «удар будит спящего» (ct_sleep_wake, флаг 2048 —
      * тик отдаётся Kotlin). Без спящих проверки нет.
      */
-    fun sleepUpload(s: SleepWakeExport) {
+    fun sleepUpload(s: SleepWakeExport, patch: RefreshRanges? = null) {
         sleepPool.begin()
         sleepWake = s
-        dSleepBits = if (s.on) sleepPool.constBytes(s.bits) else 0L
+        dSleepBits = if (s.on) sleepPool.constBytesRuns(s.bits, patch?.particles) else 0L
         sleepPool.flush()
     }
 
@@ -970,14 +1031,14 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private var dConGone = 0L; private var dConHold = 0L; private var dTriHold = 0L
 
     /** Пластичность тика (applyPlasticity): мёртвые рёбра и выдержки — на карту; дальше выдержки живут там. */
-    fun plasticUpload(p: PlasticExport) {
+    fun plasticUpload(p: PlasticExport, patch: RefreshRanges? = null) {
         plasticPool.begin()
         plastic = p
         // Мёртвые рёбра ядра только читают — сверкой (кусок 26); выдержки пишут — целиком.
-        dConGone = plasticPool.constBytes(p.conGone)
-        dTriOff = plasticPool.constBytes(p.triOff)
-        dConHold = plasticPool.bytes(p.conHold)
-        dTriHold = plasticPool.bytes(p.triHold)
+        dConGone = plasticPool.constBytesRuns(p.conGone, patch?.links)
+        dTriOff = plasticPool.constBytesRuns(p.triOff, patch?.triangles)
+        dConHold = plasticPool.bytesRuns(p.conHold, patch?.links)
+        dTriHold = plasticPool.bytesRuns(p.triHold, patch?.triangles)
         plasticPool.flush()
     }
 
@@ -1497,15 +1558,19 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     /** Список у порога набора [b] на карте. */
     fun nearList(b: Int): IntArray {
         val counts = IntArray(e.bucketCount); cu.readInts(dNearCount, counts)
-        val all = IntArray(e.limItems.size); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
-        return all.copyOfRange(e.limStart[b], e.limStart[b] + counts[b])
+        val all = IntArray(limits.itemRoom); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
+        val at = limits.startOf(b)
+        return all.copyOfRange(at, at + counts[b])
     }
 
-    /** Списки у порога всех наборов разом: [первый, второй) — по limStart, счётчики — отдельно. */
+    /** Списки у порога всех наборов разом: [первый, второй) — по limStart выгрузки, счётчики — отдельно. */
     fun nearLists(): Pair<IntArray, IntArray> {
         val counts = IntArray(e.bucketCount); cu.readInts(dNearCount, counts)
-        val all = IntArray(e.limItems.size); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
-        return all to counts
+        val all = IntArray(limits.itemRoom); if (all.isNotEmpty()) cu.readInts(dNearItems, all)
+        // На карте список набора — на его месте пула пределов; сверке нужен порядок выгрузки (подряд по limStart).
+        val out = IntArray(e.limItems.size)
+        for (b in 0 until e.bucketCount) System.arraycopy(all, limits.startOf(b), out, e.limStart[b], counts[b])
+        return out to counts
     }
 
     /**
@@ -1550,6 +1615,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     override fun close() {
         worldPool.free()
+        for (pool in plans) pool.free()
+        limits.free()
         tickArrays.free()
         cu.free(gatherBuf); gatherBuf = 0L; gatherBufCap = 0L
         cu.free(gatherDesc); gatherDesc = 0L; gatherDescCap = 0

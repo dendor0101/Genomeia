@@ -33,6 +33,39 @@ interface TickDevice {
     fun report(): String = ""
 }
 
+/**
+ * ЖУРНАЛ УСТРОЙСТВА (задание автора 29.11: события на карте — инкрементально и локально). Что мир поменял между тиками
+ * устройства: частицы, чьи тела устройство заливает заново ([cell], [range]), или «всё» ([everything]: постоянные мира,
+ * новое тело, уплотнение, тик за Kotlin). Пишут его изменяющие вызовы PhysicsWorld (changed) и конец тика у процессора
+ * (finishDeviceTick); читает и чистит устройство перед заливкой. Мира без устройства журнал не касается: его нет.
+ */
+class DeviceJournal {
+    /** Всё заново: следующая заливка — целиком. Новый журнал начинает с неё. */
+    var all = true; private set
+    /** Задетые отрезки частиц [from, to) подряд по парам; тело каждой частицы устройство заливает заново целиком. */
+    var ranges = IntArray(64); private set
+    var rangeCount = 0; private set
+
+    /** Задета частица [i]; меньше нуля — всё. */
+    fun cell(i: Int) = range(i, i + 1)
+
+    /** Задеты частицы [list] (первые [count]). */
+    fun cells(list: IntArray, count: Int) { for (k in 0 until count) cell(list[k]) }
+
+    /** Задеты частицы [from, to); [from] меньше нуля — всё. */
+    fun range(from: Int, to: Int) {
+        if (from < 0) { all = true; return }
+        if (all) return
+        if (2 * rangeCount + 2 > ranges.size) ranges = ranges.copyOf(2 * ranges.size)
+        ranges[2 * rangeCount] = from; ranges[2 * rangeCount + 1] = to; rangeCount++
+    }
+
+    fun everything() { all = true }
+
+    /** Устройство взяло журнал в заливку: дальше копится заново. */
+    fun clear() { all = false; rangeCount = 0 }
+}
+
 /** Устройство берёт тик. Иначе — причина отказа (номер в [DEVICE_REFUSALS]). */
 const val DEVICE_TAKES = 0
 

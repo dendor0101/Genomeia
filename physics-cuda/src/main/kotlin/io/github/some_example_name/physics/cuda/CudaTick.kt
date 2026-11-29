@@ -2,16 +2,40 @@ package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.BodyState
 import io.github.some_example_name.physics.JointsExport
+import io.github.some_example_name.physics.PLAN_BENDS
+import io.github.some_example_name.physics.PLAN_EDGES
+import io.github.some_example_name.physics.PLAN_FLAPS
+import io.github.some_example_name.physics.PLAN_ORIENT
+import io.github.some_example_name.physics.PLAN_STAGES
+import io.github.some_example_name.physics.RefreshRanges
 import io.github.some_example_name.physics.SLOW_CONSTRAINT_PERIOD
 import io.github.some_example_name.physics.SUBSTEPS
 import io.github.some_example_name.physics.TickInputExport
+import io.github.some_example_name.physics.contactRanges
+import io.github.some_example_name.physics.contactsPatchable
+import io.github.some_example_name.physics.deviceKeepsBroadphase
 import io.github.some_example_name.physics.exportContactPairs
+import io.github.some_example_name.physics.exportContactPreparePatch
+import io.github.some_example_name.physics.exportContactsPatch
 import io.github.some_example_name.physics.exportContactPrepare
 import io.github.some_example_name.physics.exportContacts
 import io.github.some_example_name.physics.exportPlastic
+import io.github.some_example_name.physics.exportPlasticPatch
+import io.github.some_example_name.physics.exportSleepWakePatch
+import io.github.some_example_name.physics.plasticPatchable
 import io.github.some_example_name.physics.exportSleepWake
 import io.github.some_example_name.physics.exportSubstep
-import io.github.some_example_name.physics.momentumSnapshot
+import io.github.some_example_name.physics.exportSubstepPatch
+import io.github.some_example_name.physics.limitList
+import io.github.some_example_name.physics.limitVersions
+import io.github.some_example_name.physics.momentumBlocked
+import io.github.some_example_name.physics.patchableOnto
+import io.github.some_example_name.physics.planBuckets
+import io.github.some_example_name.physics.planLayout
+import io.github.some_example_name.physics.planLayoutVersion
+import io.github.some_example_name.physics.slotCounts
+import io.github.some_example_name.physics.stagePlan
+import io.github.some_example_name.physics.stageVersions
 
 /**
  * ТИК ЦЕЛИКОМ НА КАРТЕ ОДНОЙ ЦЕПОЧКОЙ (этап 2, кусок 7, CUDA_PORT.md).
@@ -53,10 +77,185 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         ticksSinceStart = 0
         // Время — только для отчёта (exportNs, uploadNs), на логику не влияет.
         var t = System.nanoTime()
-        val ex = st.exportSubstep(h, exportCache); val blocked = st.momentumSnapshot().blocked
-        var t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
+        val ex = st.exportSubstep(h, exportCache); val blocked = st.momentumBlocked()
+        val t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
         gpu.upload(ex, blocked)
+        rememberPlans(st)
         t = System.nanoTime(); uploadNs[0] += t - t2
+        finishUpload(st, keep, restore, t)
+    }
+
+    /**
+     * ЗАЛИВКА ПО КУСКАМ (задание автора 29.11: события на карте — инкрементально и локально). Мир на карте — от прошлой
+     * заливки; Kotlin поменял между тиками задетые тела — [r] (отрезки частиц, связей, треугольников; их собирает устройство
+     * по журналу) — и наборы, сменившие версию (их планы, списки пределов и места изгибов, створок, рёбер контура — здесь).
+     * На карту — только это; широкая фаза остаётся на карте (её держит карта, deviceKeepsBroadphase), касания, пластичность и
+     * сон — как у [start]. Байты на карте — те же, что дала бы заливка целиком.
+     */
+    fun patch(st: BodyState, r: RefreshRanges) {
+        ticksSinceStart = 0
+        var t = System.nanoTime()
+        updatePlans(st, r)
+        // Изгибов, створок, рёбер контура стало меньше — места за новым числом обнуляются, как у выгрузки целиком.
+        val counts = st.slotCounts()
+        r.bends.add(counts[0], slotCounts[0]); r.flaps.add(counts[1], slotCounts[1]); r.edges.add(counts[2], slotCounts[2])
+        slotCounts = counts
+        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache)
+        val t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
+        if (PATCH_CHECK) patchMismatch(ex, st.exportSubstep(h))?.let { error("заливка по кускам разошлась с выгрузкой целиком: $it") }
+        gpu.upload(ex, st.momentumBlocked(), r)
+        t = System.nanoTime(); uploadNs[0] += t - t2
+        finishUpload(st, keep = st.deviceKeepsBroadphase(), restore = false, t0 = t, r = r)
+        patches++
+    }
+
+    /** Заливок по кускам с начала. */
+    var patches = 0L; private set
+
+    /**
+     * Проверка заливки по кускам (-Dcuda.patchCheck=1, только сверки): массивы, обновлённые по кускам ([patched]), против
+     * выгрузки целиком того же мира ([full]) — побитово, кроме мест, которых не читает ни одно ядро (корни групп, запас мест за
+     * числом изгибов, створок и рёбер контура там нули в обоих). null — сошлось, иначе первое расхождение: массив и номер.
+     */
+    private fun patchMismatch(patched: io.github.some_example_name.physics.SubstepExport,
+                              full: io.github.some_example_name.physics.SubstepExport): String? {
+        fun f(name: String, a: FloatArray, b: FloatArray, n: Int = minOf(a.size, b.size)): String? {
+            for (i in 0 until n) if (a[i].toRawBits() != b[i].toRawBits()) return "$name[$i]: ${a[i]} против ${b[i]}"
+            return null
+        }
+        fun d(name: String, a: DoubleArray, b: DoubleArray): String? {
+            for (i in 0 until minOf(a.size, b.size)) if (a[i].toRawBits() != b[i].toRawBits()) return "$name[$i]: ${a[i]} против ${b[i]}"
+            return null
+        }
+        fun i(name: String, a: IntArray, b: IntArray, n: Int = minOf(a.size, b.size)): String? {
+            for (k in 0 until n) if (a[k] != b[k]) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        fun y(name: String, a: ByteArray, b: ByteArray, n: Int = minOf(a.size, b.size)): String? {
+            for (k in 0 until n) if (a[k] != b[k]) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        // Только то, что карта сама не пишет (топология, материал, сон, места, планы): массивы состояния (положения, скорости,
+        // длины покоя, множители, среда, учёт импульса) у чистых тел копия хоста держит с прошлой заливки, а верные числа —
+        // на карте (её тики) и у Kotlin (приём итога): сверять там нечего.
+        val p = patched; val q = full
+        val bends = minOf(p.bendA.size, q.bendA.size); val flaps = minOf(p.flapA.size, q.flapA.size)
+        val edges = minOf(p.drag.boundA.size, q.drag.boundA.size)
+        return f("invMass", p.invMass, q.invMass) ?: f("radius", p.radius, q.radius)
+            ?: i("boneOf", p.boneOf, q.boneOf) ?: f("contactRadius", p.contactRadius, q.contactRadius)
+            ?: f("matchWeight", p.matchWeight, q.matchWeight) ?: f("bodyX", p.bodyX, q.bodyX) ?: f("bodyY", p.bodyY, q.bodyY)
+            ?: i("conA", p.conA, q.conA) ?: i("conB", p.conB, q.conB)
+            ?: i("conMuscle", p.conMuscle, q.conMuscle) ?: y("conDead", p.conDead, q.conDead) ?: y("conBoundary", p.conBoundary, q.conBoundary)
+            ?: y("conTendon", p.conTendon, q.conTendon)
+            ?: i("triA", p.triA, q.triA) ?: i("triB", p.triB, q.triB) ?: i("triC", p.triC, q.triC)
+            ?: i("triMuscle", p.triMuscle, q.triMuscle) ?: y("triAliveById", p.triAliveById, q.triAliveById) ?: i("triId", p.triId, q.triId)
+            ?: i("bendA", p.bendA, q.bendA, bends) ?: i("bendB", p.bendB, q.bendB, bends) ?: f("bendRest", p.bendRest, q.bendRest, bends)
+            ?: i("flapA", p.flapA, q.flapA, flaps) ?: i("flapB", p.flapB, q.flapB, flaps) ?: i("flapV", p.flapV, q.flapV, flaps)
+            ?: f("flapRest", p.flapRest, q.flapRest, flaps)
+            ?: i("boundA", p.drag.boundA, q.drag.boundA, edges) ?: i("boundB", p.drag.boundB, q.drag.boundB, edges)
+            ?: i("boundOpp", p.orient.boundOpp, q.orient.boundOpp, edges) ?: y("orientation", p.orient.orientation, q.orient.orientation, edges)
+            ?: y("awake", p.vel.awake, q.vel.awake) ?: f("dragScale", p.vel.dragScale, q.vel.dragScale)
+            ?: f("cellGrip", p.vel.cellGrip, q.vel.cellGrip) ?: f("cellHomeCompliance", p.vel.cellHomeCompliance, q.vel.cellHomeCompliance)
+            ?: f("cellHomeX", p.vel.cellHomeX, q.vel.cellHomeX) ?: f("cellHomeY", p.vel.cellHomeY, q.vel.cellHomeY)
+            ?: i("organismOf", p.drag.organismOf, q.drag.organismOf) ?: y("outside", p.momentum.outside, q.momentum.outside)
+            ?: planMismatch(q) ?: d("(нет)", DoubleArray(0), DoubleArray(0))
+    }
+
+    /** Сверка касаний по кускам ([pc], [pp]) с выгрузкой целиком ([qc], [qp]): то, что карта сама не пишет. */
+    private fun contactsMismatch(pc: io.github.some_example_name.physics.ContactExport, pp: io.github.some_example_name.physics.ContactPrepareExport,
+                                 qc: io.github.some_example_name.physics.ContactExport, qp: io.github.some_example_name.physics.ContactPrepareExport): String? {
+        fun i(name: String, a: IntArray?, b: IntArray?): String? {
+            if (a == null || b == null) return if ((a == null) != (b == null)) "$name: есть у одного" else null
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (k in a.indices) if (a[k] != b[k]) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        fun f(name: String, a: FloatArray, b: FloatArray): String? {
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (k in a.indices) if (a[k].toRawBits() != b[k].toRawBits()) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        fun y(name: String, a: ByteArray?, b: ByteArray?): String? {
+            if (a == null || b == null) return if ((a == null) != (b == null)) "$name: есть у одного" else null
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (k in a.indices) if (a[k] != b[k]) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        return f("contactRadius", pc.contactRadius, qc.contactRadius) ?: i("orgKey", pc.orgKey, qc.orgKey)
+            ?: i("restStart", pp.restStart, qp.restStart) ?: i("restOther", pp.restOther, qp.restOther)
+            ?: f("restDist", pp.restDist, qp.restDist) ?: y("restSpacing", pp.restSpacing, qp.restSpacing)
+            ?: i("bndStart", pp.bndStart, qp.bndStart) ?: i("bndEnd", pp.bndEnd, qp.bndEnd)
+            ?: i("bndOther", pp.bndOther, qp.bndOther) ?: i("bndOpp", pp.bndOpp, qp.bndOpp)
+            ?: i("cellGroup", pp.cellGroup, qp.cellGroup) ?: y("noContact", pp.noContact, qp.noContact)
+            ?: i("verts", pp.verts, qp.verts)
+    }
+
+    /** Планы на карте (по местам) против планов выгрузки целиком [q]: план каждого набора — тот же. */
+    private fun planMismatch(q: io.github.some_example_name.physics.SubstepExport): String? {
+        val stages = arrayOf(q.links, q.areas, q.bends, q.flaps, q.vel.viscosity, q.drag.edges, q.orient.steps)
+        for (s in stages.indices) {
+            val e = stages[s]
+            for (b in 0 until e.bucketGroup.size - 1) {
+                val g0 = e.bucketGroup[b]; val g1 = e.bucketGroup[b + 1]; val base = e.groupStart[g0]
+                val lv = IntArray(g1 - g0) { e.groupStart[g0 + it] - base }
+                val its = e.items.copyOfRange(base, e.groupStart[g1])
+                gpu.plans[s].mismatch(b, lv, its)?.let { return "план стадии $s набора $b: $it" }
+            }
+        }
+        return null
+    }
+
+    /** Мир [st] можно залить по кускам поверх прошлой заливки: раскладка планов та же, размеры — в местах. */
+    fun patchable(st: BodyState): Boolean = synced[0] != null && st.planLayout() === planLayout &&
+        st.planLayoutVersion() == planLayoutVersion && st.colorOrderOn == planColors && st.patchableOnto(gpu.e)
+
+    // Версии наборов, чьи планы сейчас на карте (по стадиям, PLAN_*; пределы длины — отдельно), и раскладка, к которой они
+    // относятся: заливка целиком их запоминает, заливка по кускам переписывает наборы с другой версией.
+    private val synced = arrayOfNulls<IntArray>(PLAN_STAGES)
+    private var syncedLimits = IntArray(0)
+    private var planLayout: Any? = null
+    private var planLayoutVersion = -1
+    private var planColors = false
+    private var slotCounts = IntArray(3)
+
+    private fun rememberPlans(st: BodyState) {
+        for (s in 0 until PLAN_STAGES) synced[s] = st.stageVersions(s).copyOf()
+        syncedLimits = st.limitVersions().copyOf()
+        planLayout = st.planLayout(); planLayoutVersion = st.planLayoutVersion(); planColors = st.colorOrderOn
+        slotCounts = st.slotCounts()
+    }
+
+    /** Наборы, сменившие версию, — новые планы на свои места; места изгибов, створок и рёбер контура из их планов — в [r]. */
+    private fun updatePlans(st: BodyState, r: RefreshRanges) {
+        val buckets = st.planBuckets()
+        for (s in 0 until PLAN_STAGES) {
+            val ver = st.stageVersions(s); val mine = synced[s]!!
+            val slots = when (s) { PLAN_BENDS -> r.bends; PLAN_FLAPS -> r.flaps; PLAN_EDGES, PLAN_ORIENT -> r.edges; else -> null }
+            for (b in 0 until buckets) {
+                if (ver[b] == mine[b]) continue
+                val plan = st.stagePlan(s, b, exportCache)
+                gpu.setPlan(s, b, plan.first, plan.second)
+                mine[b] = ver[b]
+                if (slots != null) for (k in plan.second) slots.add(k, k + 1)
+                plansPatched++
+            }
+        }
+        val lver = st.limitVersions(); val lm = syncedLimits
+        for (b in 0 until buckets) if (lver[b] != lm[b]) { gpu.setLimits(b, st.limitList(b)); lm[b] = lver[b]; plansPatched++ }
+    }
+
+    /** Наборов (планов стадий и списков пределов), переписанных заливками по кускам, — для отчёта о цене. */
+    var plansPatched = 0L; private set
+
+    // Касания, пластичность и сон прошлой заливки (их массивы заливка по кускам дополняет на месте).
+    private var lastContacts: io.github.some_example_name.physics.ContactExport? = null
+    private var lastPrepare: io.github.some_example_name.physics.ContactPrepareExport? = null
+    private var lastPlastic: io.github.some_example_name.physics.PlasticExport? = null
+    private var lastSleepWake: io.github.some_example_name.physics.SleepWakeExport? = null
+
+    /** Касания, широкая фаза, пластичность и сон — общий конец заливки целиком и по кускам. [t0] — время конца копии мира. */
+    private fun finishUpload(st: BodyState, keep: Boolean, restore: Boolean, t0: Long, r: RefreshRanges? = null) {
+        var t = t0; var t2: Long
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
@@ -68,18 +267,39 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             // — снова в снимок (кусок 30).
             if (keep && restore) gpu.broadphase.snapshot()
             t = System.nanoTime(); uploadNs[1] += t - t2
-            val cx = st.exportContacts(chain = true); val prepare = st.exportContactPrepare(chain = true)
+            // Заливка по кускам: массивы касаний по частице и строки пар покоя и рёбер контура — те же, заново только задетые тела.
+            val lc = lastContacts; val lp = lastPrepare
+            val patch = r != null && lc != null && lp != null && st.contactsPatchable(lc, lp)
+            if (patch) st.contactRanges(r!!)
+            val cx = if (patch) st.exportContactsPatch(lc!!, r!!) else st.exportContacts(chain = true)
+            val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!) else st.exportContactPrepare(chain = true)
+            lastContacts = cx; lastPrepare = prepare
+            if (patch && PATCH_CHECK) contactsMismatch(cx, prepare, st.exportContacts(chain = true), st.exportContactPrepare(chain = true))
+                ?.let { error("касания по кускам разошлись с выгрузкой целиком: $it") }
             t2 = System.nanoTime(); exportNs += t2 - t; exportParts[2] += t2 - t
-            gpu.contactUpload(cx, prepare, gpu.broadphase)
+            gpu.contactUpload(cx, prepare, gpu.broadphase, if (patch) r else null)
             gpu.chainStart()
             firstUpdate = true; firstFull = px.full; firstStatic = px.staticRebuild; alwaysFull = px.alwaysFull
             t = System.nanoTime(); uploadNs[2] += t - t2
         }
-        val plastic = st.exportPlastic()
-        val sleepWake = st.exportSleepWake()
+        // Пластичность и сон — так же по кускам (связи, треугольники и частицы задетых тел).
+        val lpl = lastPlastic; val lsw = lastSleepWake
+        val plasticPatch = r != null && lpl != null && st.plasticPatchable(lpl)
+        val sleepPatch = r != null && lsw != null
+        val plastic = if (plasticPatch) st.exportPlasticPatch(lpl!!, r!!) else st.exportPlastic()
+        val sleepWake = if (sleepPatch) st.exportSleepWakePatch(lsw!!, r!!) else st.exportSleepWake()
+        if (PATCH_CHECK && (plasticPatch || sleepPatch)) {
+            val qp = st.exportPlastic(); val qs = st.exportSleepWake()
+            // Выдержки — состояние, которое ведёт карта (у чистых тел копия хоста — с прошлой заливки): их не сверять.
+            val bad = (if (!qp.conGone.contentEquals(plastic.conGone)) "conGone" else null)
+                ?: (if (!qp.triOff.contentEquals(plastic.triOff)) "triOff" else null)
+                ?: (if (qs.on != sleepWake.on || !qs.bits.contentEquals(sleepWake.bits)) "биты сна" else null)
+            if (bad != null) error("пластичность или сон по кускам разошлись с выгрузкой целиком: $bad")
+        }
+        lastPlastic = plastic; lastSleepWake = sleepWake
         t2 = System.nanoTime(); exportNs += t2 - t; exportParts[3] += t2 - t
-        gpu.plasticUpload(plastic)
-        gpu.sleepUpload(sleepWake)
+        gpu.plasticUpload(plastic, if (plasticPatch) r else null)
+        gpu.sleepUpload(sleepWake, if (sleepPatch) r else null)
         uploadNs[3] += System.nanoTime() - t2
         for (g in graphs.values) g.checked = false
     }
@@ -329,6 +549,9 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     fun overflow(): Boolean = contacts && gpu.broadphase.overflow()
 
     companion object {
+        /** Сверка каждой заливки по кускам с выгрузкой целиком (-Dcuda.patchCheck=1): только сверки, у игры выключена. */
+        private val PATCH_CHECK = System.getProperty("cuda.patchCheck") == "1"
+
         /**
          * Хэш физики, как часть PhysicsWorld в StateHash (WorldPhysics.hash: FNV по 32-битным словам — число частиц, затем
          * x, y, vx, vy каждой побитово). Начала координат и липучек игры у мира стенда нет — они в хэш не идут.

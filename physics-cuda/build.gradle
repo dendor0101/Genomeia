@@ -99,6 +99,7 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('packedProfile')) systemProperty 'cuda.packedProfile', project.property('packedProfile')
   if (project.hasProperty('packedShards')) systemProperty 'cuda.packedShards', project.property('packedShards')
   if (project.hasProperty('packedOnly')) systemProperty 'cuda.packedOnly', project.property('packedOnly')
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
 }
@@ -111,6 +112,7 @@ tasks.register('cudaEventBench', JavaExec) {
   description = 'CUDA: цена событий мира (гибель, разрыв, рождение, свободная частица, новое тело, удаление, уплотнение) — вызов и шаг после'
   classpath = sourceSets.verification.runtimeClasspath
   mainClass = 'io.github.some_example_name.physics.cuda.CudaEventBenchKt'
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
   workingDir = rootProject.projectDir
   jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
