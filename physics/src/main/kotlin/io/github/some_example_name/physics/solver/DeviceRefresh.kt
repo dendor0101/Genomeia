@@ -94,12 +94,18 @@ fun BodyState.exportContactsPatch(prev: ContactExport, r: RefreshRanges): Contac
 /**
  * Подготовка касаний цепочки (exportContactPrepare с chain) для заливки по кускам: массивы по частице и строки пар покоя и
  * рёбер контура — у [prev], заново — отрезки [r] (contactRanges); вершины контура, подвижные и малое — заново (вершин — по
- * контуру мира: их порядок меняет каждое обновление контура, сверка заливки отсеивает несменившееся).
+ * контуру мира: их порядок меняет каждое обновление контура, сверка заливки отсеивает несменившееся). [resync] — после тика
+ * Kotlin (exportSubstepPatch): границы отсева пробоя, которые ведёт карта, — целиком из Kotlin.
  */
-fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRanges): ContactPrepareExport {
+fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRanges, resync: Boolean = false): ContactPrepareExport {
     val ct = contacts ?: error("нет касаний")
     val rp = ct.restPairs
     val state = ct.restState
+    if (resync) {
+        val pr = ct.pierceReach; val pm = ct.pierceMove
+        for (i in 0 until minOf(n, prev.pierceReach.size)) prev.pierceReach[i] = if (i < pr.size) pr[i] else 0.0f
+        for (i in 0 until minOf(n, prev.pierceMove.size)) prev.pierceMove[i] = if (i < pm.size) pm[i] else 0.0f
+    }
     r.particles.forEach { a, b ->
         for (i in a until minOf(b + 1, prev.restStart.size)) prev.restStart[i] = rp.start[minOf(i, rp.start.size - 1)]
         if (prev.bndStart.isNotEmpty()) {
@@ -127,12 +133,17 @@ fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRa
 /**
  * Пластичность для заливки по кускам (exportPlastic): по связи и треугольнику — у [prev], заново — отрезки связей и
  * треугольников задетых тел [r]. Обходится ли связь со спящими — по её набору (DenseBlockIndex.owner): набор бодрствует; так
- * же у exportPlastic по спискам бодрствующих наборов. Выдержки — те же числа, что у карты (их приносит приём итога).
+ * же у exportPlastic по спискам бодрствующих наборов. Выдержки — те же числа, что у карты (их приносит приём итога); [resync] —
+ * после тика Kotlin (exportSubstepPatch): выдержки посчитал он — целиком.
  */
-fun BodyState.exportPlasticPatch(prev: PlasticExport, r: RefreshRanges): PlasticExport {
+fun BodyState.exportPlasticPatch(prev: PlasticExport, r: RefreshRanges, resync: Boolean = false): PlasticExport {
     val m = conCount; val t = triCount
     val layout = constraintBlocks
     val byBlocks = sleep.asleepCount > 0 && layout != null
+    if (resync) {
+        for (c in 0 until minOf(m, prev.conHold.size)) prev.conHold[c] = if (c < conHold.size) conHold[c] else 0
+        for (k in 0 until minOf(t, prev.triHold.size)) prev.triHold[k] = if (k < triHold.size) triHold[k] else 0
+    }
     r.links.forEach { a, b ->
         for (c in a until minOf(b, m)) {
             val on = !byBlocks || layout!!.links.owner[c].let { o -> o >= 0 && layout.active(o) }

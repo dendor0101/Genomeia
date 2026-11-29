@@ -293,14 +293,26 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
  * длины здесь — прежние: на карте их держат места по наборам (PlanPool), и набор с новой версией берёт план из [stagePlan].
  * Звать, только если число частиц, связей, треугольников и раскладка те же, что у [prev], а изгибов, створок и рёбер
  * контура не больше мест в его массивах.
+ *
+ * [resync] — ПОСЛЕ ТИКА KOTLIN (отказ карты, отброшенный тик, событие посреди тика; 29.11): состояние, которое карта ведёт
+ * сама (положения, скорости, длины покоя, множители, выдержки, среда, учёт импульса), посчитал Kotlin, а у карты оно
+ * негодно. Тогда частицы, связи и треугольники выгружаются целиком (копией массивов, без планов, касаний и сверки), и
+ * устройство заливает целиком только массивы состояния; топология — по журналу, как всегда.
  */
-fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges, cache: SubstepExportCache? = null): SubstepExport {
+fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges, cache: SubstepExportCache? = null,
+                                 resync: Boolean = false): SubstepExport {
     val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
     prepareAwakeSpans()
-    r.particles.forEach { a, b -> fillParticles(prev, a, b) }
-    r.links.forEach { a, b -> fillLinks(prev, a, b) }
-    r.triangles.forEach { a, b -> fillTriangles(prev, a, b) }
-    r.triangleIds.forEach { a, b -> fillTriangleIds(prev, a, b) }
+    if (resync) {
+        fillParticles(prev, 0, n); fillLinks(prev, 0, conCount); fillTriangles(prev, 0, triCount)
+        // Волокно треугольников по постоянному номеру пишет вход тика — тоже состояние карты.
+        fillTriangleIds(prev, 0, maxOf(prev.triAliveById.size, prev.triFiberById.size))
+    } else {
+        r.particles.forEach { a, b -> fillParticles(prev, a, b) }
+        r.links.forEach { a, b -> fillLinks(prev, a, b) }
+        r.triangles.forEach { a, b -> fillTriangles(prev, a, b) }
+        r.triangleIds.forEach { a, b -> fillTriangleIds(prev, a, b) }
+    }
     r.bends.forEach { a, b -> fillBendSlots(prev, a, b) }
     r.flaps.forEach { a, b -> fillFlapSlots(prev, a, b) }
     r.edges.forEach { a, b -> fillEdgeSlots(prev, a, b) }

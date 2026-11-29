@@ -91,8 +91,15 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      * по журналу) — и наборы, сменившие версию (их планы, списки пределов и места изгибов, створок, рёбер контура — здесь).
      * На карту — только это; широкая фаза остаётся на карте (её держит карта, deviceKeepsBroadphase), касания, пластичность и
      * сон — как у [start]. Байты на карте — те же, что дала бы заливка целиком.
+     *
+     * [resync] — ПОСЛЕ ТИКА KOTLIN (отказ, отброшенный тик, событие посреди тика): массивы, которые карта ведёт сама, —
+     * целиком из Kotlin (exportSubstepPatch с resync), топология — так же по журналу; прежде такая заливка шла целиком, а на
+     * мире в миллион частиц почти каждый тик за Kotlin (CUDA_PORT.md). [keep] и [restore] — как у [start].
      */
-    fun patch(st: BodyState, r: RefreshRanges) {
+    fun patch(st: BodyState, r: RefreshRanges, resync: Boolean = false, keep: Boolean = st.deviceKeepsBroadphase(),
+              restore: Boolean = false) {
+        val keepBp = keep && st.contactsOn && st.contacts != null
+        if (keepBp && restore) gpu.broadphase.restoreSnapshot()
         ticksSinceStart = 0
         var t = System.nanoTime()
         updatePlans(st, r)
@@ -100,17 +107,59 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         val counts = st.slotCounts()
         r.bends.add(counts[0], slotCounts[0]); r.flaps.add(counts[1], slotCounts[1]); r.edges.add(counts[2], slotCounts[2])
         slotCounts = counts
-        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache)
+        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache, resync)
         val t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
-        if (PATCH_CHECK) patchMismatch(ex, st.exportSubstep(h))?.let { error("заливка по кускам разошлась с выгрузкой целиком: $it") }
-        gpu.upload(ex, st.momentumBlocked(), r)
+        if (PATCH_CHECK) {
+            val full = st.exportSubstep(h)
+            (patchMismatch(ex, full) ?: if (resync) stateMismatch(ex, full) else null)
+                ?.let { error("заливка по кускам${if (resync) " после тика Kotlin" else ""} разошлась с выгрузкой целиком: $it") }
+        }
+        gpu.upload(ex, st.momentumBlocked(), r, resync)
         t = System.nanoTime(); uploadNs[0] += t - t2
-        finishUpload(st, keep = st.deviceKeepsBroadphase(), restore = false, t0 = t, r = r)
+        finishUpload(st, keep = keepBp, restore = restore, t0 = t, r = r, resync = resync)
         patches++
+        if (resync) resyncs++
     }
 
-    /** Заливок по кускам с начала. */
+    /** Заливок по кускам с начала; из них после тика Kotlin ([patch] с resync). */
     var patches = 0L; private set
+    var resyncs = 0L; private set
+
+    /**
+     * Проверка заливки после тика Kotlin (-Dcuda.patchCheck=1): массивы состояния, которые она заливает целиком, — те же, что у
+     * выгрузки целиком (положения, скорости, длины покоя, множители, мягкость, волокно, цели дорастания, среда, учёт импульса).
+     */
+    private fun stateMismatch(p: io.github.some_example_name.physics.SubstepExport,
+                              q: io.github.some_example_name.physics.SubstepExport): String? {
+        fun f(name: String, a: FloatArray, b: FloatArray): String? {
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (i in a.indices) if (a[i].toRawBits() != b[i].toRawBits()) return "$name[$i]: ${a[i]} против ${b[i]}"
+            return null
+        }
+        fun d(name: String, a: DoubleArray, b: DoubleArray): String? {
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (i in a.indices) if (a[i].toRawBits() != b[i].toRawBits()) return "$name[$i]: ${a[i]} против ${b[i]}"
+            return null
+        }
+        fun y(name: String, a: ByteArray, b: ByteArray): String? {
+            if (a.size != b.size) return "$name: длина ${a.size} против ${b.size}"
+            for (k in a.indices) if (a[k] != b[k]) return "$name[$k]: ${a[k]} против ${b[k]}"
+            return null
+        }
+        return f("px", p.px, q.px) ?: f("py", p.py, q.py) ?: f("prevX", p.prevX, q.prevX) ?: f("prevY", p.prevY, q.prevY)
+            ?: f("vx", p.vx, q.vx) ?: f("vy", p.vy, q.vy) ?: y("inContact", p.inContact, q.inContact)
+            ?: f("conRest", p.conRest, q.conRest) ?: f("conCellScale", p.conCellScale, q.conCellScale)
+            ?: f("conSoftness", p.conSoftness, q.conSoftness) ?: f("conFiberC2", p.conFiberC2, q.conFiberC2)
+            ?: f("conGrowTarget", p.conGrowTarget, q.conGrowTarget) ?: f("muscleScaleOf", p.muscleScaleOf, q.muscleScaleOf)
+            ?: f("triRest2", p.triRest2, q.triRest2) ?: f("triCellScale", p.triCellScale, q.triCellScale)
+            ?: f("triSoftness", p.triSoftness, q.triSoftness) ?: y("triFiberById", p.triFiberById, q.triFiberById)
+            ?: f("contactRamp", p.contactRamp, q.contactRamp)
+            ?: f("beforeX", p.vel.beforeX, q.vel.beforeX) ?: f("beforeY", p.vel.beforeY, q.vel.beforeY)
+            ?: d("targetX", p.vel.targetX, q.vel.targetX) ?: d("targetY", p.vel.targetY, q.vel.targetY)
+            ?: d("targetL", p.vel.targetL, q.vel.targetL)
+            ?: f("tickJitterX", p.drag.tickJitterX, q.drag.tickJitterX) ?: f("tickJitterY", p.drag.tickJitterY, q.drag.tickJitterY)
+            ?: f("sleepAnchorX", p.drag.sleepAnchorX, q.drag.sleepAnchorX) ?: f("sleepAnchorY", p.drag.sleepAnchorY, q.drag.sleepAnchorY)
+    }
 
     /**
      * Проверка заливки по кускам (-Dcuda.patchCheck=1, только сверки): массивы, обновлённые по кускам ([patched]), против
@@ -254,7 +303,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     private var lastSleepWake: io.github.some_example_name.physics.SleepWakeExport? = null
 
     /** Касания, широкая фаза, пластичность и сон — общий конец заливки целиком и по кускам. [t0] — время конца копии мира. */
-    private fun finishUpload(st: BodyState, keep: Boolean, restore: Boolean, t0: Long, r: RefreshRanges? = null) {
+    private fun finishUpload(st: BodyState, keep: Boolean, restore: Boolean, t0: Long, r: RefreshRanges? = null,
+                             resync: Boolean = false) {
         var t = t0; var t2: Long
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
@@ -272,12 +322,12 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             val patch = r != null && lc != null && lp != null && st.contactsPatchable(lc, lp)
             if (patch) st.contactRanges(r!!)
             val cx = if (patch) st.exportContactsPatch(lc!!, r!!) else st.exportContacts(chain = true)
-            val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!) else st.exportContactPrepare(chain = true)
+            val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!, resync) else st.exportContactPrepare(chain = true)
             lastContacts = cx; lastPrepare = prepare
             if (patch && PATCH_CHECK) contactsMismatch(cx, prepare, st.exportContacts(chain = true), st.exportContactPrepare(chain = true))
                 ?.let { error("касания по кускам разошлись с выгрузкой целиком: $it") }
             t2 = System.nanoTime(); exportNs += t2 - t; exportParts[2] += t2 - t
-            gpu.contactUpload(cx, prepare, gpu.broadphase, if (patch) r else null)
+            gpu.contactUpload(cx, prepare, gpu.broadphase, if (patch) r else null, resync = patch && resync)
             gpu.chainStart()
             firstUpdate = true; firstFull = px.full; firstStatic = px.staticRebuild; alwaysFull = px.alwaysFull
             t = System.nanoTime(); uploadNs[2] += t - t2
@@ -286,7 +336,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         val lpl = lastPlastic; val lsw = lastSleepWake
         val plasticPatch = r != null && lpl != null && st.plasticPatchable(lpl)
         val sleepPatch = r != null && lsw != null
-        val plastic = if (plasticPatch) st.exportPlasticPatch(lpl!!, r!!) else st.exportPlastic()
+        val plastic = if (plasticPatch) st.exportPlasticPatch(lpl!!, r!!, resync) else st.exportPlastic()
         val sleepWake = if (sleepPatch) st.exportSleepWakePatch(lsw!!, r!!) else st.exportSleepWake()
         if (PATCH_CHECK && (plasticPatch || sleepPatch)) {
             val qp = st.exportPlastic(); val qs = st.exportSleepWake()
@@ -298,7 +348,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         }
         lastPlastic = plastic; lastSleepWake = sleepWake
         t2 = System.nanoTime(); exportNs += t2 - t; exportParts[3] += t2 - t
-        gpu.plasticUpload(plastic, if (plasticPatch) r else null)
+        gpu.plasticUpload(plastic, if (plasticPatch) r else null, resync = plasticPatch && resync)
         gpu.sleepUpload(sleepWake, if (sleepPatch) r else null)
         uploadNs[3] += System.nanoTime() - t2
         for (g in graphs.values) g.checked = false

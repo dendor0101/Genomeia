@@ -133,13 +133,15 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             // (кусок 29) ехали в Kotlin и обратно. Иначе обновление полное (или данные у Kotlin): переносить нечего.
             val keep = st.deviceKeepsBroadphase()
             // ЗАЛИВКА ПО КУСКАМ (29.11): мир на карте от прошлой заливки, Kotlin поменял его между тиками только в телах из
-            // журнала (DeviceJournal) — заново идут они и наборы с новой версией. Иначе (тик считал Kotlin, постоянные мира,
-            // новое тело, уплотнение, широкая фаза у Kotlin) — заливка целиком.
-            if (!stale && upWhy != UPLOAD_CONSTANTS && !journal.all && c.patchable(st) && buildRanges(world, st)) {
+            // журнала (DeviceJournal) — заново идут они и наборы с новой версией. После тика Kotlin (отказ, отброшенный тик,
+            // событие посреди тика) — так же, но массивы, которые карта ведёт сама, — целиком из Kotlin (resync). Иначе
+            // (первая заливка, постоянные мира, новое тело, уплотнение) — заливка целиком.
+            val afterKotlin = stale && (staleWhy == UPLOAD_REFUSED || staleWhy == UPLOAD_DROPPED || staleWhy == UPLOAD_MID)
+            if ((!stale || afterKotlin) && layoutFlags(st) == layoutFlagsSeen && !journal.all && c.patchable(st) && buildRanges(world, st)) {
                 // Широкая фаза: держит карта — остаётся; сброшена событием (смерть клетки, сон) — Kotlin её данных не берёт
                 // (importDeviceBroadphase их бросает), карта перестроит её целиком сама.
                 if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
-                c.patch(st, ranges)
+                c.patch(st, ranges, resync = afterKotlin, keep = keep)
                 // Положения и скорости (их между тиками меняет игра), покой, неуязвимость и мягкий старт — целиком, как у тика
                 // без заливки: в журнал они не идут.
                 g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
@@ -154,7 +156,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             uploads++
             journal.clear(); rememberSleep(st)
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
-            constantsStamp = constants
+            constantsStamp = constants; layoutFlagsSeen = layoutFlags(st)
             stale = false
             tUp = System.nanoTime() - t; timeUpload += tUp; uploadsTimed++; timeUploadAll += tUp
         } else {
@@ -189,7 +191,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
                 // Kotlin продолжает тик с той же фазы обновления, что у тика целиком (с нечётного разошлись бы биты).
                 val s = g.firstErrStep()
                 val from = s - s % 2
-                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) {
+                if (from > 0 && midTick(world, st, g, c, input, joints, fast, from)) {
                     timeMid += System.nanoTime() - tAfter; timeMidAll += System.nanoTime() - tAfter; return true
                 }
             }
@@ -256,6 +258,16 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     }
 
     // --- заливка по кускам (задание автора 29.11) ---
+
+    /**
+     * Признаки мира, при смене которых заливка — целиком: касания (их массивы на карте заводятся или нет — по ним) и твёрдые
+     * кости (вес клеток в кости у Kotlin меняется у всех костей мира, мимо журнала). Остальные постоянные мира (числа среды,
+     * пороги, рамка, мягкий старт касаний, порядок обхода) заливка по кускам переписывает и так: структура мира на карте
+     * (DeviceWorld) пишется при любой заливке. Прежде их смена шла заливкой по кускам, только если совпадала с другим
+     * событием, а одна — целиком (в записи игры 43 раза из 288, почти все — мягкий старт касаний при дорастании).
+     */
+    private fun layoutFlags(st: BodyState): Int = (if (st.contactsOn) 1 else 0) or (if (st.bonesRigid) 2 else 0)
+    private var layoutFlagsSeen = -1
 
     /** Журнал мира (BodyState.deviceJournal): какие частицы Kotlin задел с прошлой заливки. */
     private val journal = DeviceJournal()
@@ -347,6 +359,9 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     /** Заливок по кускам и переписанных в них наборов — для отчёта. */
     val patches: Long get() = chain?.patches ?: patchesSeen
     private var patchesSeen = 0L
+    /** Из них — после тика Kotlin (массивы состояния целиком, CudaTick.patch с resync). */
+    val resyncs: Long get() = chain?.resyncs ?: resyncsSeen
+    private var resyncsSeen = 0L
 
     /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
     var midTicks = 0L; private set
@@ -367,14 +382,19 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
      * 0 until s — они без событий, — итог и учёт импульса уходят в мир Kotlin, и он продолжает тик с подшага s
      * (resumeDeviceTick). false — на карте и до s что-то не так: тик целиком у Kotlin.
      */
-    private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
-                        fast: Boolean, s: Int): Boolean {
+    private fun midTick(world: PhysicsWorld, st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport,
+                        joints: JointsExport, fast: Boolean, s: Int): Boolean {
         val t0 = System.nanoTime()
         // Заливка от начала тика: широкая фаза — снимок карты на начало тика (кусок 29), как её держал бы Kotlin; держит её
         // карта — откат к снимку на самой карте (кусок 30), иначе переносить нечего.
         val keep = st.deviceKeepsBroadphase()
         if (keep) bpRestored++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
-        c.start(st, keep, restore = true); uploads++; uploadWhy[UPLOAD_MID_START]++
+        // Мир Kotlin — на начало тика, и с прошлой заливки (в начале этого тика) он не менялся: заново только массивы, которые
+        // карта ведёт сама (их числа у карты — после тика с событием), — заливка по кускам с resync (29.11), а не целиком.
+        if (layoutFlags(st) == layoutFlagsSeen && !journal.all && c.patchable(st) && buildRanges(world, st)) {
+            c.patch(st, ranges, resync = true, keep = keep, restore = true)
+        } else c.start(st, keep, restore = true)
+        uploads++; uploadWhy[UPLOAD_MID_START]++
         stale = true; staleWhy = UPLOAD_MID
         val t1 = System.nanoTime()
         c.tickTo(input, joints, fast, s)
@@ -497,7 +517,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         releaseBroadphase()
         chain?.let {
             exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
-            patchesSeen = it.patches
+            patchesSeen = it.patches; resyncsSeen = it.resyncs
             graphsSeen = graphCounts()
             stepsSeen = longArrayOf(it.exportCache.reused, it.exportCache.built)
         }
@@ -514,7 +534,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         return "на карте $deviceTicks, с событием посреди тика $midTicks" +
         (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
         ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
-        "заливок $uploads, из них по кускам $patches (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
+        "заливок $uploads, из них по кускам $patches (после тика Kotlin $resyncs) (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
             .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
         "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}; широкая фаза осталась на " +
         "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +
