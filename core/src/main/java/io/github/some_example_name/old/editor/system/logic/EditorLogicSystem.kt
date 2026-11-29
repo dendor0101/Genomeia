@@ -93,9 +93,9 @@ class EditorLogicSystem(
 
     private fun applyCommand(command: UiEditorCommands) {
         when (command) {
-            CtrlY -> commandEditorStackManager.redo()
+            CtrlY -> { dropGrab(); commandEditorStackManager.redo() }
 
-            CtrlZ -> commandEditorStackManager.undo()
+            CtrlZ -> { dropGrab(); commandEditorStackManager.undo() }
 
             is TouchDown -> {
                 val clickedCell = cellSearchManager.getClickedCellIndex(
@@ -137,9 +137,9 @@ class EditorLogicSystem(
                 isDruggingCamera = false
             }
 
-            NextTickButtonTap -> if (currentTick < lastTick) currentTick++
+            NextTickButtonTap -> { dropGrab(); if (currentTick < lastTick) currentTick++ }
 
-            PrevTickButtonTap -> if (currentTick > 0) currentTick--
+            PrevTickButtonTap -> { dropGrab(); if (currentTick > 0) currentTick-- }
 
             is TapScreen -> {
                 cellSearchManager.getClickedCellIndex(
@@ -163,11 +163,11 @@ class EditorLogicSystem(
                 isDruggingCamera = false
             }
 
-            GoToEndOfTimeLine -> currentTick = lastTick
+            GoToEndOfTimeLine -> { dropGrab(); currentTick = lastTick }
 
-            GoToStartOfTimeLine -> currentTick = 0
+            GoToStartOfTimeLine -> { dropGrab(); currentTick = 0 }
 
-            is TimeSlider -> currentTick = command.value
+            is TimeSlider -> { dropGrab(); currentTick = command.value }
 
             is DivideDialog -> uiScreenCommands = ShowDivideDialog(
                 clickedCell = command.clickedCell,
@@ -245,6 +245,24 @@ class EditorLogicSystem(
      * бы с тем, что видел игрок. Здесь — после каждой команды: только они и меняют
      * стадию и геном, так что результат тот же.
      */
+    /**
+     * Отпустить схваченную клетку, не записывая перемещение: сменили тик или отменили/повторили
+     * действие посреди перетаскивания. Номер схваченной клетки — номер в выращенном теле
+     * текущей стадии, а перемещение пишется в стадию текущего тика. Отпусти игрок клетку уже
+     * на другом тике, MoveCellCommand писал бы в чужую стадию, а за последней стадией падал:
+     * «Index 52 out of bounds for length 52» (отчёт 29.11, genomeia-20261129-113743: тянул
+     * клетку, нажал «в конец», отпустил). Камеру после этого не тянем: жест начался на клетке.
+     * Клетку возвращаем туда, где схватили: позиции частиц редактора общие для всех тиков, и
+     * без этого она висела бы в месте отпускания до следующего пересчёта генома.
+     */
+    private fun dropGrab() {
+        if (grabbedCellIndex != -1) particleEntity.place(grabbedCellIndex, lastGrabbedCellX, lastGrabbedCellY)
+        grabbedCellIndex = -1
+        lastGrabbedCellX = -1.0f
+        lastGrabbedCellY = -1.0f
+        isDruggingCamera = false
+    }
+
     private fun dropStaleNeuralLinkStart() {
         if (previousCtrlClicked != -1 && cellReplay.getCellIndex(nextStageTick, previousCtrlClicked) == null) {
             previousCtrlClicked = -1
