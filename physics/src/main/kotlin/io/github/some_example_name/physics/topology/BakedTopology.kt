@@ -308,8 +308,12 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
      */
     internal fun compactFrom(old: BakedTopology, pNew: IntArray, eNew: IntArray, tNew: IntArray, linkKept: BooleanArray) {
         val n = body.count; val tc = body.triCount
-        var m = 0
-        for (e in 0 until old.edgeCount) if (eNew[e] >= 0) m++
+        // КУСКАМИ (29.11.2026): удалённые тела целиком, а рёбра, треугольники и строки вершин идут по телам подряд — у
+        // оставшихся это несколько кусков (KeptRuns). Значения без номеров едут System.arraycopy, номера переводятся
+        // коротким проходом по одному массиву, начала строк — по длинам прежних строк в порядке кусков. Прежде — поштучный
+        // проход с картой номеров по каждому массиву (A21s 30k: «топология» ~44 мс на уплотнение). Итог тот же.
+        val er = KeptRuns().also { it.ofMap(eNew, old.edgeCount) }
+        val m = er.kept
         edgeCount = m
         // ЁМКОСТЬ ПРЕЖНЕЙ ТОПОЛОГИИ (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы все
         // массивы заново. Живые длины те же; признаки нерождённого — точно, как прежде (их размер — признак «заведён»).
@@ -318,57 +322,84 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         triUse = IntArray(cap(old.triUse.size, m)); edgeDead = BooleanArray(cap(old.edgeDead.size, m))
         edgeUnborn = BooleanArray(if (old.edgeUnborn.size >= old.edgeCount) m else 0)
         edgeTriStart = IntArray(cap(old.edgeTriStart.size, m + 1))
-        for (e in 0 until old.edgeCount) {
-            val k = eNew[e]
-            if (k < 0) continue
-            edgeKeys[k] = key(pNew[old.edgeU(e)], pNew[old.edgeV(e)])
-            useInit[k] = old.useInit[e]; triUse[k] = old.triUse[e]; edgeDead[k] = old.edgeDead[e]
-            if (edgeUnborn.isNotEmpty()) edgeUnborn[k] = old.edgeUnborn[e]
-            edgeTriStart[k + 1] = edgeTriStart[k] + (old.edgeTriStart[e + 1] - old.edgeTriStart[e])
+        er.copyWithin(old.useInit, old.edgeCount, useInit); er.copyWithin(old.triUse, old.edgeCount, triUse)
+        er.copyWithin(old.edgeDead, old.edgeCount, edgeDead)
+        if (edgeUnborn.isNotEmpty()) er.copyWithin(old.edgeUnborn, old.edgeCount, edgeUnborn)
+        run {
+            val oldKeys = old.edgeKeys; val oldStart = old.edgeTriStart; val keys = edgeKeys; val start = edgeTriStart
+            lengthsBeforeLoop(oldKeys.size or oldStart.size or keys.size or start.size or pNew.size)
+            for (r in 0 until er.count) {
+                val f = er.runFrom(r); val t = er.runTo(r)
+                for (j in 0 until er.runLen(r)) {
+                    val e = f + j; val k = t + j
+                    val oldKey = oldKeys[e]
+                    keys[k] = key(pNew[(oldKey ushr 32).toInt()], pNew[oldKey.toInt()])
+                    start[k + 1] = start[k] + (oldStart[e + 1] - oldStart[e])
+                }
+            }
         }
         edgeTris = IntArray(cap(old.edgeTris.size, edgeTriStart[m]))
-        for (e in 0 until old.edgeCount) {
-            val k = eNew[e]
-            if (k < 0) continue
-            var w = edgeTriStart[k]
-            for (s in old.edgeTriStart[e] until old.edgeTriStart[e + 1]) edgeTris[w++] = tNew[old.edgeTris[s]]
+        run {
+            // Строки треугольников оставшихся рёбер куска лежат подряд и в прежнем массиве.
+            val oldStart = old.edgeTriStart; val oldTris = old.edgeTris; val tris = edgeTris
+            lengthsBeforeLoop(oldStart.size or oldTris.size or tris.size or tNew.size)
+            for (r in 0 until er.count) {
+                val f = er.runFrom(r); val src = oldStart[f]; val dst = edgeTriStart[er.runTo(r)]
+                val len = oldStart[f + er.runLen(r)] - src
+                for (s in 0 until len) tris[dst + s] = tNew[oldTris[src + s]]
+            }
         }
         linkEdge = IntArray(cap(old.linkEdge.size, body.linkCount))
         run { var l = 0; for (o in linkKept.indices) if (linkKept[o]) linkEdge[l++] = eNew[old.linkEdge[o]] }
         triEdge = IntArray(cap(old.triEdge.size, tc * 3)); restAngles = FloatArray(cap(old.restAngles.size, tc * 3))
         triAlive = BooleanArray(cap(old.triAlive.size, tc)); invertedTicks = ByteArray(cap(old.invertedTicks.size, tc))
         triUnborn = BooleanArray(if (old.triUnborn.size >= old.body.triCount) tc else 0)
-        for (t in 0 until old.body.triCount) {
-            val k = tNew[t]
-            if (k < 0) continue
-            for (j in 0..2) {
-                val e = old.triEdge[3 * t + j]
-                triEdge[3 * k + j] = if (e < 0) -1 else eNew[e]
-                restAngles[3 * k + j] = old.restAngles[3 * t + j]
+        val tr = KeptRuns().also { it.ofMap(tNew, old.body.triCount) }
+        tr.copyWithin(old.triAlive, old.body.triCount, triAlive); tr.copyWithin(old.invertedTicks, old.body.triCount, invertedTicks)
+        if (triUnborn.isNotEmpty()) tr.copyWithin(old.triUnborn, old.body.triCount, triUnborn)
+        run {
+            // Три места на треугольник: углы покоя — кусками, рёбра — по новым номерам.
+            val oldEdge = old.triEdge; val edge = triEdge
+            lengthsBeforeLoop(oldEdge.size or edge.size or eNew.size)
+            for (r in 0 until tr.count) {
+                val f = 3 * tr.runFrom(r); val t = 3 * tr.runTo(r); val l = 3 * tr.runLen(r)
+                System.arraycopy(old.restAngles, f, restAngles, t, l)
+                for (j in 0 until l) { val e = oldEdge[f + j]; edge[t + j] = if (e < 0) -1 else eNew[e] }
             }
-            triAlive[k] = old.triAlive[t]; invertedTicks[k] = old.invertedTicks[t]
-            if (triUnborn.isNotEmpty()) triUnborn[k] = old.triUnborn[t]
         }
         vertStart = IntArray(cap(old.vertStart.size, n + 1)); vertexTriStart = IntArray(cap(old.vertexTriStart.size, n + 1))
-        for (i in 0 until old.body.count) {
-            val j = pNew[i]
-            if (j < 0) continue
-            vertStart[j + 1] = vertStart[j] + (old.vertStart[i + 1] - old.vertStart[i])
-            vertexTriStart[j + 1] = vertexTriStart[j] + (old.vertexTriStart[i + 1] - old.vertexTriStart[i])
+        val vr = KeptRuns().also { it.ofMap(pNew, old.body.count) }
+        run {
+            val oldVS = old.vertStart; val oldVTS = old.vertexTriStart; val vs = vertStart; val vts = vertexTriStart
+            lengthsBeforeLoop(oldVS.size or oldVTS.size or vs.size or vts.size)
+            for (r in 0 until vr.count) {
+                val f = vr.runFrom(r); val t = vr.runTo(r)
+                for (j in 0 until vr.runLen(r)) {
+                    val i = f + j; val k = t + j
+                    vs[k + 1] = vs[k] + (oldVS[i + 1] - oldVS[i])
+                    vts[k + 1] = vts[k] + (oldVTS[i + 1] - oldVTS[i])
+                }
+            }
         }
         vertOther = IntArray(cap(old.vertOther.size, vertStart[n])); vertEdge = IntArray(cap(old.vertEdge.size, vertStart[n]))
         vertexTriangles = IntArray(cap(old.vertexTriangles.size, vertexTriStart[n]))
-        for (i in 0 until old.body.count) {
-            val j = pNew[i]
-            if (j < 0) continue
-            var w = vertStart[j]
-            for (s in old.vertStart[i] until old.vertStart[i + 1]) {
-                vertOther[w] = pNew[old.vertOther[s]]; vertEdge[w] = eNew[old.vertEdge[s]]; w++
+        run {
+            // Строки оставшихся вершин куска лежат подряд и в прежних массивах.
+            val oldVS = old.vertStart; val oldOther = old.vertOther; val oldEdge = old.vertEdge
+            val other = vertOther; val edge = vertEdge
+            lengthsBeforeLoop(oldVS.size or oldOther.size or oldEdge.size or other.size or edge.size or pNew.size or eNew.size)
+            for (r in 0 until vr.count) {
+                val f = vr.runFrom(r); val src = oldVS[f]; val dst = vertStart[vr.runTo(r)]
+                val len = oldVS[f + vr.runLen(r)] - src
+                for (s in 0 until len) other[dst + s] = pNew[oldOther[src + s]]
+                for (s in 0 until len) edge[dst + s] = eNew[oldEdge[src + s]]
             }
-            w = vertexTriStart[j]
-            for (s in old.vertexTriStart[i] until old.vertexTriStart[i + 1]) {
-                val corner = old.vertexTriangles[s]
-                vertexTriangles[w++] = 3 * tNew[corner / 3] + corner % 3
+            val oldVTS = old.vertexTriStart; val oldCorners = old.vertexTriangles; val corners = vertexTriangles
+            lengthsBeforeLoop(oldVTS.size or oldCorners.size or corners.size or tNew.size)
+            for (r in 0 until vr.count) {
+                val f = vr.runFrom(r); val src = oldVTS[f]; val dst = vertexTriStart[vr.runTo(r)]
+                val len = oldVTS[f + vr.runLen(r)] - src
+                for (s in 0 until len) { val corner = oldCorners[src + s]; corners[dst + s] = 3 * tNew[corner / 3] + corner % 3 }
             }
         }
         liveTriangleCount = 0
