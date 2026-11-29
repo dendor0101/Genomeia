@@ -225,7 +225,7 @@ impl BodyState {
         layout.build_dispatch_order();
         // Порядок по цветам включили после сборки — место под раскраску заводится, как при сборке (красится лениво).
         if self.cfg.color_order_on {
-            if layout.color_mask.is_empty() || layout.links.color_items.is_empty() {
+            if layout.color_mask.is_empty() || !layout.links.colors_on || !layout.areas.colors_on {
                 layout.enable_colors(n);
             } else {
                 layout.grow_color_mask(n);

@@ -90,4 +90,28 @@ class RustBlockAppendParityTest {
     fun appendedBlocksWithWorkersMatch() {
         RustScenes.Pair(RustScenes.withWorkers(4), contacts = true).use { scene(it) }
     }
+
+    /**
+     * Первое тело мира без треугольников (верёвка — решётка в один ряд), потом тело с треугольниками (сцена
+     * `BlockAppendOracleTest.trianglesAfterRopeFirstBody` основной сессии, 29.11.2026, коммит 6ea8be49). При сборке
+     * наборы площадей пусты, а порядок по цветам включён: дописанному телу нужно место под раскраску площадей — без него
+     * решатель падал на первом же тике (Kotlin — AIOOBE в coloredAreas, Rust — выход за границу в color_order).
+     */
+    @Test
+    fun trianglesAfterRopeFirstBody() {
+        RustScenes.Pair(contacts = true).use { p ->
+            val st = p.k.state
+            val rope = body(0f, 0f, 12, 1)
+            p.k.addBody(rope); p.r.addBody(rope)
+            assertTrue("у верёвки нет треугольников", st.triCount == 0)
+            val cloth = body(0.6f, 0.2f, 6, 5)
+            p.k.addBody(cloth); p.r.addBody(cloth)
+            assertTrue("у второго тела есть треугольники", st.triCount > 0)
+            assertTrue("порядок по цветам выключен — тест не проверяет своё", st.colorOrderOn)
+            p.check("после тела с треугольниками")
+            assertTrue("раскладка Rust по месту ≠ полной сборке", p.r.blocksMatchFullBuild())
+            repeat(5) { p.step("после тела с треугольниками") }
+            assertTrue("после шагов: раскладка Rust по месту ≠ полной сборке", p.r.blocksMatchFullBuild())
+        }
+    }
 }

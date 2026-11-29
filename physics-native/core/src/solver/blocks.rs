@@ -343,6 +343,11 @@ pub struct DenseBlockIndex {
     pub color_items: Vec<i32>,
     pub color_count: Vec<i32>,
     color_stale: Vec<bool>,
+    /// Порядок по цветам включён ([enable_colors]) — отдельным признаком, а не непустым [color_items] (`colorsOn`,
+    /// Kotlin 6ea8be49): у набора без единого элемента (первое тело мира — верёвка, треугольников нет) массив пуст и при
+    /// включённом порядке, и тело с треугольниками, дописанное потом, оставалось без места под раскраску — решатель
+    /// падал на первом тике. Полная сборка заводила место заново на каждом теле.
+    pub colors_on: bool,
     /// Конец занятой части [items] (`itemsEnd`): за ним — место под сегменты дописанных наборов. ДОПИСЫВАНИЕ (задача
     /// «без пересборок мира», 28.11.2026): новое тело получает свои наборы, их сегменты ложатся в конец [items]
     /// ([append_segments]); сегменты старых наборов не трогаются. Сегменты наборов не обязаны лежать подряд в порядке
@@ -366,6 +371,7 @@ impl DenseBlockIndex {
             color_items: Vec::new(),
             color_count: vec![0; blocks],
             color_stale: vec![true; blocks],
+            colors_on: false,
             items_end: 0,
         }
     }
@@ -429,9 +435,9 @@ impl DenseBlockIndex {
         self.position.resize(capacity, -1);
         if self.items.len() < capacity {
             self.items.resize(capacity, 0);
-            if !self.color_items.is_empty() {
-                self.color_items.resize(capacity, 0);
-            }
+        }
+        if self.colors_on && self.color_items.len() < self.items.len() {
+            self.color_items.resize(self.items.len(), 0);
         }
     }
 
@@ -454,9 +460,9 @@ impl DenseBlockIndex {
         if offset as usize > self.items.len() {
             let cap = (offset as usize).max(self.items.len() * 2);
             self.items.resize(cap, 0);
-            if !self.color_items.is_empty() {
-                self.color_items.resize(cap, 0);
-            }
+        }
+        if self.colors_on && self.color_items.len() < self.items.len() {
+            self.color_items.resize(self.items.len(), 0);
         }
         self.items_end = offset;
         for id in from_id..to_id {
@@ -478,6 +484,7 @@ impl DenseBlockIndex {
 
     /// `enableColors`: место под порядок по цветам. Только при сборке раскладки, в одном потоке.
     pub fn enable_colors(&mut self) {
+        self.colors_on = true;
         if self.color_items.len() != self.items.len() {
             self.color_items = vec![0; self.items.len()];
         }
