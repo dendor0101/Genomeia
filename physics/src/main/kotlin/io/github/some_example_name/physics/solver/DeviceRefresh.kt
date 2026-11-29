@@ -123,9 +123,8 @@ fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRa
     val cellGroup = prev.cellGroup?.let { g.i(it, n) }; val noContact = prev.noContact?.let { g.b(it, n) }
     val pr = ct.pierceReach; val pm = ct.pierceMove
     // Границы отсева ведёт карта: после тика Kotlin — его числа целиком; у новых частиц — его числа (хвост).
-    val pFrom = if (resync) 0 else prev.pierceReach.size
-    for (i in pFrom until minOf(n, reach.size)) reach[i] = if (i < pr.size) pr[i] else 0.0f
-    for (i in (if (resync) 0 else prev.pierceMove.size) until minOf(n, move.size)) move[i] = if (i < pm.size) pm[i] else 0.0f
+    copyPadded(pr, reach, if (resync) 0 else prev.pierceReach.size, minOf(n, reach.size))
+    copyPadded(pm, move, if (resync) 0 else prev.pierceMove.size, minOf(n, move.size))
     r.particles.forEach { a, b ->
         for (i in a until minOf(b + 1, restStart.size)) restStart[i] = rp.start[minOf(i, rp.start.size - 1)]
         if (pierce) {
@@ -165,8 +164,10 @@ fun BodyState.exportPlasticPatch(prev: PlasticExport, r: RefreshRanges, resync: 
     val conGone = g.b(prev.conGone, m); val triOff = g.b(prev.triOff, t)
     val holdC = g.b(prev.conHold, m); val holdT = g.b(prev.triHold, t)
     if (resync) {
-        for (c in 0 until minOf(m, holdC.size)) holdC[c] = if (c < conHold.size) conHold[c] else 0
-        for (k in 0 until minOf(t, holdT.size)) holdT[k] = if (k < triHold.size) triHold[k] else 0
+        val hc = minOf(m, holdC.size); val hcs = minOf(hc, conHold.size)
+        System.arraycopy(conHold, 0, holdC, 0, hcs); java.util.Arrays.fill(holdC, hcs, hc, 0)
+        val ht = minOf(t, holdT.size); val hts = minOf(ht, triHold.size)
+        System.arraycopy(triHold, 0, holdT, 0, hts); java.util.Arrays.fill(holdT, hts, ht, 0)
     }
     r.links.forEach { a, b ->
         for (c in a until minOf(b, m)) {
@@ -273,6 +274,46 @@ fun BodyState.fillParticles(e: SubstepExport, from: Int, to: Int) {
     // учёт импульса: вне групп — мёртвые клетки. Корни групп (parent) — не по кускам: у бодрствующих их ставит начало тика
     // (momentum_begin), а у спящих их не читает ни одно ядро (слияние касанием идёт только между частицами с массой).
     for (i in from until to) e.momentum.outside[i] = if (cellDead[i]) 1 else 0
+}
+
+/**
+ * ПОСЛЕ ТИКА KOTLIN (resync, 29.11): только то, что карта ведёт сама, — частицы [[from], [to]): положения, скорости, касание
+ * пола, мягкий старт касаний, учёт импульса (снимок скоростей и цели), среда (дрожь тика, место покоя). Топология и материал
+ * идут по журналу ([fillParticles]); прежде resync переписывал целиком и их (на миллионе частиц — проходы по 25 массивам, с
+ * вызовом на каждую частицу у радиуса касания). Те же массивы устройство заливает в resync целиком (CudaSubstep.upload).
+ */
+fun BodyState.fillParticleState(e: SubstepExport, from: Int, to: Int) {
+    if (to <= from) return
+    val k = to - from
+    System.arraycopy(px, from, e.px, from, k); System.arraycopy(py, from, e.py, from, k)
+    System.arraycopy(prevX, from, e.prevX, from, k); System.arraycopy(prevY, from, e.prevY, from, k)
+    System.arraycopy(vx, from, e.vx, from, k); System.arraycopy(vy, from, e.vy, from, k)
+    for (i in from until to) e.inContact[i] = if (inContact[i]) 1 else 0
+    copyPadded(contactRamp, e.contactRamp, from, minOf(to, e.contactRamp.size))
+    val v = e.vel; val tm = tickMomentum
+    copyPadded(tm.beforeX, v.beforeX, from, to); copyPadded(tm.beforeY, v.beforeY, from, to)
+    copyPadded(tm.targetX, v.targetX, from, to); copyPadded(tm.targetY, v.targetY, from, to); copyPadded(tm.targetL, v.targetL, from, to)
+    val g = e.drag
+    fillPadded(tickJitterX, g.tickJitterX, from, to, 0.0f); fillPadded(tickJitterY, g.tickJitterY, from, to, 0.0f)
+    fillPadded(sleepAnchorX, g.sleepAnchorX, from, to, 0.0f); fillPadded(sleepAnchorY, g.sleepAnchorY, from, to, 0.0f)
+}
+
+/**
+ * После тика Kotlin (resync): связи и треугольники — только то, что карта ведёт сама: длины и площади покоя (пластичность,
+ * дорастание), множители клеток, мягкость, волокно, цели дорастания, волокно треугольников. Массивы со своей длиной — целиком.
+ */
+fun BodyState.fillConstraintState(e: SubstepExport) {
+    val m = minOf(conCount, e.conRest.size)
+    System.arraycopy(conRest, 0, e.conRest, 0, m)
+    if (conCellScale.size >= e.conA.size) System.arraycopy(conCellScale, 0, e.conCellScale, 0, m) else java.util.Arrays.fill(e.conCellScale, 0, m, 1.0f)
+    if (conSoftness.size >= e.conA.size) System.arraycopy(conSoftness, 0, e.conSoftness, 0, m) else java.util.Arrays.fill(e.conSoftness, 0, m, 1.0f)
+    if (e.conFiberC2.isNotEmpty()) copyPadded(conFiberC2, e.conFiberC2, 0, e.conFiberC2.size)
+    copyPadded(conGrowTarget, e.conGrowTarget, 0, e.conGrowTarget.size)
+    val t = minOf(triCount, e.triRest2.size)
+    System.arraycopy(triRestArea2, 0, e.triRest2, 0, t)
+    copyPadded(triCellScale, e.triCellScale, 0, e.triCellScale.size); copyPadded(triSoftness, e.triSoftness, 0, e.triSoftness.size)
+    val f = e.triFiberById; val src = triFiberById
+    for (id in 0 until minOf(f.size, src.size)) f[id] = if (src[id]) 1 else 0
 }
 
 /**

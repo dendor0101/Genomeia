@@ -320,16 +320,12 @@ fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges
     val e = assembleSubstep(h, layout, prev, prev.links, prev.areas, prev.bends, prev.flaps, prev.limStart, prev.limItems,
         prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles, grow)
     prepareAwakeSpans()
-    if (resync) {
-        fillParticles(e, 0, n); fillLinks(e, 0, conCount); fillTriangles(e, 0, triCount)
-        // Волокно треугольников по постоянному номеру пишет вход тика — тоже состояние карты.
-        fillTriangleIds(e, 0, maxOf(e.triAliveById.size, e.triFiberById.size))
-    } else {
-        r.particles.forEach { a, b -> fillParticles(e, a, b) }
-        r.links.forEach { a, b -> fillLinks(e, a, b) }
-        r.triangles.forEach { a, b -> fillTriangles(e, a, b) }
-        r.triangleIds.forEach { a, b -> fillTriangleIds(e, a, b) }
-    }
+    // После тика Kotlin — сперва всё, что карта ведёт сама, целиком (копией массивов); топология и материал — по журналу.
+    if (resync) { fillParticleState(e, 0, n); fillConstraintState(e) }
+    r.particles.forEach { a, b -> fillParticles(e, a, b) }
+    r.links.forEach { a, b -> fillLinks(e, a, b) }
+    r.triangles.forEach { a, b -> fillTriangles(e, a, b) }
+    r.triangleIds.forEach { a, b -> fillTriangleIds(e, a, b) }
     r.bends.forEach { a, b -> fillBendSlots(e, a, b) }
     r.flaps.forEach { a, b -> fillFlapSlots(e, a, b) }
     r.edges.forEach { a, b -> fillEdgeSlots(e, a, b) }
