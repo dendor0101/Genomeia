@@ -21,7 +21,8 @@ import kotlin.math.sqrt
  */
 /** Части дописывания тела для разбора времени (BodyState.dbgAppendNs, EventCostBench). */
 val DBG_APPEND_PARTS = arrayOf("перенумерация", "описание мира", "массивы частиц", "кости и мышцы", "рёбра",
-    "списки связей", "организмы и сон", "пары покоя", "контур", "компоненты", "контакты", "блоки")
+    "списки связей", "организмы и сон", "пары покоя", "контур", "компоненты", "контакты", "давление и импульс", "блоки",
+    "временные связи")
 
 internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null) {
     check(n > 0) { "первое тело загружается load, дописывается — следующее" }
@@ -252,31 +253,29 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     ct.group = cellGroup
     ct.updateSurface(localSurface, fresh, addN)
     ct.organismOf = organismOf
+    dbgSealMinR = ct.minContactRadius
+    lap(10)
     if (contactPressure.size != n) contactPressure = FloatArray(n)
     if (contactPressureN.size != n) contactPressureN = IntArray(n)
     ct.pressure = contactPressure; ct.pressureN = contactPressureN
-    dbgSealMinR = ct.minContactRadius
     internalMom?.resize(n) ?: run { internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale) }
-    lap(10)
+    lap(11)
 
-    // --- решатель: блоки — по новому телу (appendConstraintBlocks); полной сборкой — только если в списках есть
-    // погибшие с прошлой упаковки (она положила бы их в блоки снова, см. BodyState.blocksHoldDead) ---
+    // --- решатель: блоки — по новому телу (appendConstraintBlocks), всегда ---
+    // До нового закона (29.11.2026, «всё локально») при погибших с прошлой упаковки блоки собирались заново на весь мир
+    // (полная сборка клала их записи в блоки снова, как у прежней раскладки), а ближайшая упаковка шла полной, чтобы их
+    // снять: S24 100k — 19 мс вызова и 19 мс шага после. Погибших в блоках нет и так: их вынимают в момент гибели.
     planSweepLazily()
-    if (constraintBlocks != null && tearQueueN == 0 && baked.trianglesGone == 0) {
+    if (constraintBlocks != null) {
         appendConstraintBlocks(n0, con0, tri0, b0, bend0, flap0, edge0)
         // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
         parallelPhysicsState = null
-    } else {
-        constraintBlocks = null
-        initializeConstraintBlocks()
-    }
+    } else initializeConstraintBlocks()
+    lap(12)
     // Временные связи роста нового тела: какая клетка какие снимает (TempLinks.kt).
     rebuildTempRetire()
-    // Погибшие с прошлой упаковки снова в блоках (сборка блоков берёт все записи списков): снимет их только сдвиг
-    // полной упаковки — ближайшая будет полной (rebuildAfterTear).
-    if (tearQueueN > 0 || baked.trianglesGone > 0) blocksHoldDead = true
     structureVersion++
-    lap(11)
+    lap(13)
 }
 
 /**

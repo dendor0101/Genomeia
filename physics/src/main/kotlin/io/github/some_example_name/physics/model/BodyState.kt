@@ -1021,12 +1021,6 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var edgeSettled = BooleanArray(0)
     var triSettled = BooleanArray(0)
-    /**
-     * Дописанное тело застало в списках погибших с прошлой упаковки: полная пересборка блоков положила их записи в блоки
-     * снова (они там и в прежней раскладке, и раскраска их учитывает), а снимет их только сдвиг полной упаковки — по
-     * номерам. Ближайшая упаковка тогда — полная (rebuildAfterTear).
-     */
-    var blocksHoldDead = false
 
     /**
      * ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (DeferredPacking.kt, recordTail*). Полная упаковка сдвигала записи на тике

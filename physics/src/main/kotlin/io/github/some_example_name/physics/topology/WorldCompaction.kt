@@ -147,7 +147,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
     // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0
-    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
     collectTornMarks()
     if (triGrowTarget.isNotEmpty()) triGrowTarget = pick(triGrowTarget, tNew, minOf(old.triCount, triGrowTarget.size), def.triCount)
     var m = 0
