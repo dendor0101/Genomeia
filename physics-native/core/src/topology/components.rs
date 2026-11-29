@@ -28,19 +28,6 @@ impl LocalComponents {
     pub fn new(n: usize, count: i32) -> LocalComponents {
         LocalComponents { seen: vec![0; n], front_a: vec![0; n], front_b: vec![0; n], stamp: 0, count }
     }
-
-    /// Мир дорос до [n] частиц и [count] организмов (новое тело; задача «без пересборок мира», 29.11.2026) — без новых
-    /// массивов на весь мир, как `localComponents.count = organismCount` у Kotlin. Пометки прежних обходов меньше
-    /// нынешней `stamp` и для следующего обхода — «не видели», как нули новых мест: разбиение то же.
-    pub fn grow(&mut self, n: usize, count: i32) {
-        if self.seen.len() < n {
-            self.seen.resize(n, 0);
-            self.front_a.resize(n, 0);
-            self.front_b.resize(n, 0);
-        }
-        self.count = count;
-    }
-
     pub fn add_cell(v: usize, of: &[i32], size: &mut [i32], mass: &mut [f32], rest_inv_mass: &[f32]) {
         let o = of[v] as usize;
         size[o] += 1;

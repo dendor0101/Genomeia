@@ -1055,12 +1055,12 @@ impl BoundaryContacts {
         self.frc_s.resize(new_n, 0.0);
         self.frc_z.resize(new_n, 0);
         self.frc_stamp.resize(new_n, -1);
-        // Без новых массивов на весь мир (задача «без пересборок мира», 29.11.2026; `grow` в BoundaryContacts.kt):
-        // кандидаты повреждений между тиками пусты (grow их чистит), черновик степеней (cfg_deg) обнуляется перед
-        // каждым чтением, дерево радиуса уже держит радиусы прежних частиц (у новых он 0), сетки очищает ближайшая
-        // полная перестройка (bp_valid = false ниже).
-        self.damage.grow(new_n);
-        self.start_deep.grow(new_n);
+        // Без прохода по всему миру (задача «без пересборок мира», 29.11.2026; `grow` в BoundaryContacts.kt): дерево
+        // радиуса уже держит радиусы прежних частиц (у новых он 0), сетки очищает ближайшая полная перестройка
+        // (bp_valid = false ниже). Нулевые массивы (кандидаты повреждений, черновик степеней) — заново: свежий нулевой
+        // массив в Rust почти бесплатен (память отдаётся лениво), а рост с копированием — нет (замер 29.11 на A21s).
+        self.damage = ContactDamageCandidates::new(new_n);
+        self.start_deep = ContactDamageCandidates::new(new_n);
         self.on_bound.resize(new_n, false);
         self.vert_slot.resize(new_n, -1);
         if self.verts.len() < new_n {
@@ -1069,9 +1069,7 @@ impl BoundaryContacts {
         self.prev_radius.resize(new_n, 0.0);
         self.prev_bound.resize(new_n, false);
         self.prev_deg.resize(new_n, 0);
-        if self.cfg_deg.len() < new_n + 1 {
-            self.cfg_deg.resize(new_n + 1, 0);
-        }
+        self.cfg_deg = vec![0; new_n + 1];
         self.moved_mark.resize(new_n, 0);
         self.radius_minimum.grow(new_n, &self.contact_radius);
         for g in self.shards.iter_mut() {

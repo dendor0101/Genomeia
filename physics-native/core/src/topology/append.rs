@@ -347,7 +347,9 @@ impl BodyState {
             self.baked.clear_dirty();
         }
         lap!(8);
-        self.local_components.grow(n, self.organism_count as i32);
+        // Заново, а не ростом: свежий нулевой массив в Rust почти бесплатен (память отдаётся лениво), а рост с
+        // копированием — нет (замер 29.11 на A21s: «компоненты» 0.03 мс заново против 0.36 ростом).
+        self.local_components = LocalComponents::new(n, self.organism_count as i32);
         lap!(9);
 
         // --- касания ---
@@ -451,10 +453,7 @@ impl BodyState {
             self.org_sleep_drift2.resize(n, 0.0);
         }
         self.organism_of.resize(n, 0);
-        // Очередь обхода организмов — черновик (пишется перед чтением): растёт без нового массива на весь мир.
-        if self.org_queue.len() < n {
-            self.org_queue.resize(n, 0);
-        }
+        self.org_queue = vec![0; n];
         if self.org_prev.len() >= n0 {
             self.org_prev.resize(n, 0);
             self.org_seed.resize(n, 0);

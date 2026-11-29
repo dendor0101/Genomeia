@@ -607,17 +607,6 @@ impl ContactDamageCandidates {
     pub fn new(capacity: usize) -> ContactDamageCandidates {
         ContactDamageCandidates { ids: vec![0; capacity], marked: vec![false; capacity], count: 0 }
     }
-
-    /// `grow`: мир дописал частицы до [n] (BoundaryContacts::grow) — список пуст, как новый (прежде он и заводился
-    /// новым), а место растёт без нового выделения на весь мир при каждом теле.
-    pub fn grow(&mut self, n: usize) {
-        self.clear();
-        if self.marked.len() < n {
-            self.ids.resize(n, 0);
-            self.marked.resize(n, false);
-        }
-    }
-
     #[inline]
     pub fn add(&mut self, v: i32) {
         if self.marked[v as usize] {
