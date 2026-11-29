@@ -96,6 +96,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuMemFreeHost = fn("cuMemFreeHost", T_PTR)
     private val cuMemcpyHtoD = fn("cuMemcpyHtoD_v2", T_U64, T_PTR, T_U64)
     private val cuMemcpyDtoH = fn("cuMemcpyDtoH_v2", T_PTR, T_U64, T_U64)
+    private val cuMemcpyDtoD = fn("cuMemcpyDtoD_v2", T_U64, T_U64, T_U64)
     private val cuLaunchKernel = fn("cuLaunchKernel", T_PTR, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_PTR, T_PTR, T_PTR)
     private val cuEventCreate = fn("cuEventCreate", T_PTR, T_U32)
     private val cuEventRecord = fn("cuEventRecord", T_PTR, T_PTR)
@@ -238,6 +239,9 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     fun freeHost(buf: java.nio.ByteBuffer) { live(); call(cuMemFreeHost, MemoryUtil.memAddress0(buf)) }
     fun free(ptr: Long) { live(); if (ptr != 0L) { readsLive = false; call(cuMemFree, ptr) } }
     fun upload(dst: Long, src: ByteBuffer, bytes: Long) { live(); readsLive = false; call(cuMemcpyHtoD, dst, MemoryUtil.memAddress(src), bytes) }
+
+    /** [bytes] байт карты из [src] в [dst] — копией на самой карте (поток по умолчанию). */
+    fun copy(dst: Long, src: Long, bytes: Long) { live(); readsLive = false; if (bytes > 0) call(cuMemcpyDtoD, dst, src, bytes) }
 
     /** [count] байт карты с [dst] — значением [value] (заливка на самой карте, без копирования с хоста). */
     fun memsetD8(dst: Long, value: Int, count: Long) { live(); readsLive = false; if (count > 0) call(cuMemsetD8, dst, (value and 0xFF).toLong(), count) }

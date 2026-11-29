@@ -28,6 +28,56 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
         if (!deviceTwins("столкновение, $speed связи за тик") { contactWorld(pool, speed = speed).first }) return false
         if (!deviceTwins("поезд в стенку, $speed связи за тик") { wallWorld(pool, speed = speed).first }) return false
     }
+    // Выключатель посреди прогона (кусок 30): широкую фазу, которую держала карта, Kotlin забирает и ведёт дальше по месту.
+    if (!deviceSwitchTwins("столкновение, 0.5 связи за тик") { contactWorld(pool, speed = 0.5).first }) return false
+    if (!deviceSwitchTwins("рост тел геномов") { growthWorld(pool)!!.first }) return false
+    return true
+}
+
+/**
+ * Выключатель посреди прогона (кусок 30): карта ведёт мир, на тике [off] её выключают — широкую фазу, которую она держала,
+ * Kotlin забирает (CudaTickDevice.releaseBroadphase) и дальше ведёт по месту сам, — на тике [on] включают новое устройство.
+ * Без переноса Kotlin продолжил бы по своим прежним данным с годными признаками. Побитово с миром только Kotlin: хэш физики
+ * каждый тик, снимок мира в конце.
+ */
+private fun deviceSwitchTwins(scene: String, off: Int = 15, on: Int = 25, build: () -> StandWorld): Boolean {
+    val a = build(); val b = build()
+    val first = CudaTickDevice(); val second = CudaTickDevice()
+    a.world.tickDevice = first
+    try {
+        for (t in 0 until DEVICE_TICKS) {
+            if (t == off) { a.world.tickDevice = null; first.close() }
+            if (t == on) a.world.tickDevice = second
+            a.step(); b.step()
+            val sa = a.world.state; val sb = b.world.state
+            val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
+            val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
+            if (ha != hb || sa.n != sb.n) {
+                println("CUDA_SUBSTEP выключатель ($scene), тик ${t + 1}: хэш физики — с картой $ha, Kotlin $hb; до выключения: " +
+                    "${first.report()}; после включения: ${second.report()}")
+                whereDiffers(sa, sb)
+                return false
+            }
+        }
+        val wa = snapshot(a.world); val wb = snapshot(b.world)
+        if (!wa.contentEquals(wb)) {
+            val at = (0 until minOf(wa.size, wb.size)).firstOrNull { wa[it] != wb[it] } ?: minOf(wa.size, wb.size)
+            println("CUDA_SUBSTEP выключатель ($scene): снимок мира расходится с байта $at (длина ${wa.size} и ${wb.size})")
+            whereDiffers(a.world.state, b.world.state)
+            return false
+        }
+    } finally {
+        a.world.tickDevice = null
+        first.close(); second.close()
+    }
+    if (first.deviceTicks == 0L || second.deviceTicks == 0L) {
+        println("CUDA_SUBSTEP выключатель ($scene): карта не взяла тиков до выключения или после включения — не проверено; " +
+            "${first.report()}; ${second.report()}")
+        return false
+    }
+    println("CUDA_SUBSTEP выключатель ($scene): карта на тиках 1–$off и ${on + 1}–$DEVICE_TICKS (на карте ${first.deviceTicks} и " +
+        "${second.deviceTicks}; широкая фаза осталась на карте при заливке ${first.bpKept + second.bpKept} раз), между ними Kotlin — " +
+        "побитово с миром Kotlin: хэш физики каждый тик, снимок мира в конце")
     return true
 }
 

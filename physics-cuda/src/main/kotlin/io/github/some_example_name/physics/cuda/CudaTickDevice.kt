@@ -22,6 +22,9 @@ import io.github.some_example_name.physics.exportTickInput
 import io.github.some_example_name.physics.finishDeviceTick
 import io.github.some_example_name.physics.importDeviceBroadphase
 import io.github.some_example_name.physics.importDeviceBroadphaseMidTick
+import io.github.some_example_name.physics.broadphaseOnDevice
+import io.github.some_example_name.physics.broadphaseReset
+import io.github.some_example_name.physics.deviceKeepsBroadphase
 import io.github.some_example_name.physics.sleepStamp
 import io.github.some_example_name.physics.structureStamp
 import io.github.some_example_name.physics.velocityFastNow
@@ -82,7 +85,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
 
     override fun tick(world: PhysicsWorld): Boolean {
         // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
-        if (world !== lastWorld) { lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST }
+        if (world !== lastWorld) { releaseBroadphase(); lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST }
         val st = world.state
         st.deviceTickBegin()
         val r = st.deviceTickRefusal()
@@ -106,15 +109,19 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             st.sleepStamp() != sleepVer -> UPLOAD_SLEEP
             st.deviceVersion != version -> UPLOAD_VERSION
             constants != constantsStamp -> UPLOAD_CONSTANTS
+            // Признаки широкой фазы Kotlin сбрасывают только события, а они меняют и счётчики выше. Сброшены без них — карта
+            // без заливки повела бы её дальше по месту, а Kotlin перестроил бы: заливка (кусок 30; не должна случаться).
+            st.broadphaseReset() -> UPLOAD_BROADPHASE
             else -> -1
         }
         if (upWhy >= 0) {
             uploadWhy[upWhy]++
             val t = System.nanoTime()
-            // Выгрузка берёт широкую фазу у Kotlin: если её вела карта — сперва с карты (кусок 29), тогда заливка идёт без
-            // полной перестройки, как продолжил бы Kotlin без карты.
-            st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
-            c.start(st); uploads++
+            // Широкую фазу вела карта и её данные нужны ближайшему обновлению — они остаются на карте (кусок 30); прежде
+            // (кусок 29) ехали в Kotlin и обратно. Иначе обновление полное (или данные у Kotlin): переносить нечего.
+            val keep = st.deviceKeepsBroadphase()
+            if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+            c.start(st, keep); uploads++
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
             constantsStamp = constants
             stale = false
@@ -227,9 +234,11 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
                         fast: Boolean, s: Int): Boolean {
         val t0 = System.nanoTime()
-        // Заливка от начала тика: широкая фаза — из снимка карты на начало тика (кусок 29), как её держал бы Kotlin.
-        st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
-        c.start(st); uploads++; uploadWhy[UPLOAD_MID_START]++
+        // Заливка от начала тика: широкая фаза — снимок карты на начало тика (кусок 29), как её держал бы Kotlin; держит её
+        // карта — откат к снимку на самой карте (кусок 30), иначе переносить нечего.
+        val keep = st.deviceKeepsBroadphase()
+        if (keep) bpRestored++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
+        c.start(st, keep, restore = true); uploads++; uploadWhy[UPLOAD_MID_START]++
         stale = true; staleWhy = UPLOAD_MID
         val t1 = System.nanoTime()
         c.tickTo(input, joints, fast, s)
@@ -332,7 +341,24 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private fun graphCounts(): LongArray = chain?.let { longArrayOf(it.graphsKept, it.graphsUpdated, it.nodesUpdated, it.graphsStale, it.captures) }
         ?: graphsSeen
 
+    /**
+     * Широкая фаза мира, которую держит карта, — обратно в Kotlin (кусок 29–30): карта уходит ([close]) или берёт другой мир.
+     * Без этого Kotlin повёл бы её дальше по своим прежним данным с годными признаками.
+     */
+    private fun releaseBroadphase() {
+        val w = lastWorld ?: return
+        val g = gpu ?: return
+        if (!w.state.broadphaseOnDevice()) return
+        open()
+        w.state.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+    }
+
+    /** Заливок, при которых широкая фаза осталась на карте; тиков с событием посреди тика, где она откатилась к снимку там же. */
+    var bpKept = 0L; private set
+    var bpRestored = 0L; private set
+
     override fun close() {
+        releaseBroadphase()
         chain?.let {
             exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
             graphsSeen = graphCounts()
@@ -353,7 +379,8 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
         "заливок $uploads (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
             .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
-        "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}), отказов " +
+        "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}; широкая фаза осталась на " +
+        "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +
         (1 until refusals.size).filter { refusals[it] > 0 }
             .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" } +
         "; время: " + timeReport()
@@ -373,8 +400,10 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         const val UPLOAD_VERSION = 7
         const val UPLOAD_CONSTANTS = 8
         const val UPLOAD_MID_START = 9
+        const val UPLOAD_BROADPHASE = 10
         val UPLOAD_NAMES = arrayOf("первая", "после отказа", "после отброшенного тика", "после события посреди тика",
-            "число частиц", "топология", "сон", "материал или мышь", "постоянные мира", "начало тика с событием")
+            "число частиц", "топология", "сон", "материал или мышь", "постоянные мира", "начало тика с событием",
+            "широкая фаза сброшена без события")
         /** Части заливки (CudaTick.exportParts, uploadNs). */
         val UPLOAD_PARTS = arrayOf("мир", "широкая фаза", "касания", "пластичность и сон")
         /** Флаги карты — события физики: топология (ERR_EVENT 4, ERR_CONTACT_EVENT 512) и удар по спящему (2048). */

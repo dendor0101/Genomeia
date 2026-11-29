@@ -1543,8 +1543,30 @@ class BoundaryContacts(
      * перенесут ([importBroadphase]). Признаки годности ставятся, как поставило бы обновление пар этого тика здесь; события
      * между тиками сбрасывают их как обычно. Прежде после каждого тика карты широкая фаза сбрасывалась целиком — и следующее
      * обновление (у карты или у Kotlin) перестраивало её полностью: другие пары, чем у обновления по месту без карты.
+     *
+     * Между тиками из широкой фазы здесь читает только updateSurface — отметки неподвижной сетки и обратные массы
+     * ([touchesStatic]), и они должны быть как после тика здесь (кусок 30). [invMass] — массив, который получил бы prepare
+     * этого тика (null — тик ещё продолжит Kotlin, prepare поставит сам). Неподвижная сетка была недействительна — карта
+     * собрала её на первом обновлении тика из вершин контура с нулевой обратной массой (контур и массы за тик на карте не
+     * меняются), и отметки ставятся по тому же правилу. Прежде отметки оставались от прошлой сборки здесь или от переноса
+     * с карты, а массы — от прошлого тика Kotlin (или их не было — тогда задета любая поверхность), и решение «собирать ли
+     * неподвижную сетку заново» могло разойтись с решением Kotlin без карты.
      */
-    internal fun broadphaseOnDevice() { bpValid = true; staticValid = true; heldByDevice = true }
+    internal fun broadphaseOnDevice(invMass: FloatArray?) {
+        if (invMass != null) {
+            if (!staticValid) markStatic(invMass)
+            lastInvMass = invMass
+        }
+        bpValid = true; staticValid = true; heldByDevice = true
+    }
+
+    /** Отметки неподвижной сетки, как их ставит rebuildStaticGrid: все вершины контура в области (иначе на карту не берут). */
+    private fun markStatic(invMass: FloatArray) {
+        if (inStatic.size != n) inStatic = BooleanArray(n) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        var count = 0
+        for (a in 0 until vertCount) { val v = verts[a]; if (invMass[v] <= 0.0f) { inStatic[v] = true; count++ } }
+        staticCount = count; inStaticAny = count > 0
+    }
 
     /** Данные широкой фазы — на карте ([broadphaseOnDevice]), здесь — прежние до [importBroadphase]. */
     internal var heldByDevice = false; private set

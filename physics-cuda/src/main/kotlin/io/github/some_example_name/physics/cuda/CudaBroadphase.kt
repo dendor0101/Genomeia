@@ -77,15 +77,33 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
      * с запасом от нынешних чисел, но не меньше [minEntries], [minStatic], [minPairs]; не хватило — обновление повторяется
      * с нужным местом ([update]). Флаг 128 (ERR_BP_ROOM) — партнёров у одной клетки больше BP_CAND, 256 (ERR_BP_DUAL) —
      * клетка в обеих сетках сразу: поиск соседей на карте опирается на то, что у Kotlin так не бывает.
+     *
+     * Выгрузка с keep (кусок 30, цепочка тика): данные широкой фазы держит карта — привязки, подвижные, записи обеих сеток и
+     * старые пары остаются в своих слотах пула (UploadPool.keep), их числа — с карты. Как у выгрузки Kotlin, при полной
+     * перестройке подвижные, их сетка и старые пары пустые (числа — ноль: перестройка их не читает, а запись вершины, ушедшей
+     * с контура, иначе осталась бы в сетке), неподвижная сетка — своя (keep только при годной, deviceKeepsBroadphase).
      */
     fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0, resident: Boolean = false) {
+        val onCard = x.keep && resident
+        val onCardCount = IntArray(COUNTS)
+        if (onCard) {
+            check(residentState && x.contactRadius.size == n) {
+                "широкая фаза на карте не залита цепочкой или на другое число частиц ($n, а в мире ${x.contactRadius.size})"
+            }
+            cu.readInts(dCount, onCardCount)
+            if (x.full) { onCardCount[MOVERS] = 0; onCardCount[GRID] = 0; onCardCount[OLD] = 0 }
+        }
         pool.begin()
         ex = x
-        n = x.bpX.size; verts = x.verts.size; oldN = x.pairA.size
+        n = x.contactRadius.size; verts = x.verts.size
+        val gridN = if (onCard) onCardCount[GRID] else x.gridKey.size
+        val staticN = if (onCard) onCardCount[STATIC] else x.staticKey.size
+        val moversN = if (onCard) onCardCount[MOVERS] else x.movers.size
+        oldN = if (onCard) onCardCount[OLD] else x.pairA.size
         // В цепочке тика ([resident]) залить заново с нужным местом нечем: место — с большим запасом (след клетки на оси
         // мира бывает в DDA_MAX ячеек), нехватка — ошибка тика ([overflow]).
-        roomEntries = maxOf(if (resident) 2 * (x.gridKey.size + 8 * verts) + 16 * DDA_MAX else 2 * (x.gridKey.size + 4 * verts) + 1024, minEntries)
-        roomStatic = maxOf(x.staticKey.size + (if (resident) 8 else 4) * verts + 1024, minStatic)
+        roomEntries = maxOf(if (resident) 2 * (gridN + 8 * verts) + 16 * DDA_MAX else 2 * (gridN + 4 * verts) + 1024, minEntries)
+        roomStatic = maxOf(staticN + (if (resident) 8 else 4) * verts + 1024, minStatic)
         // Пар у вершины контура единицы (сцены касаний — до 2–4 в толпе): 16 на вершину — запас, а не 64 (на миллионе частиц
         // место под пары и касания — гигабайты карты).
         roomPairs = maxOf(if (resident) 4 * oldN + 16 * verts + 65536 else 2 * oldN + 48 * verts + 1024, minPairs)
@@ -106,27 +124,37 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         fun bz(count: Int) = keep(pool.zeros(count.toLong()))
         fun lz(count: Int) = keep(pool.zeros(8L * count))
         fun iRoom(a: IntArray, room: Int) = keep(pool.intsRoom(a, room))
+        // Держит карта (кусок 30): слот с прежним содержимым — [live] элементов по [elem] байт из места [room].
+        fun held(room: Int, live: Int, elem: Int) = keep(pool.keep(elem.toLong() * room, elem.toLong() * live))
         // Порядок — как поля PairWorld в pairs.cuh.
-        dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep); bz(n); cf(x.contactRadius)
+        if (onCard) { dBpX = held(n, n, 4); dBpY = held(n, n, 4); dBpSweep = held(n, n, 4) }
+        else { dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep) }
+        bz(n); cf(x.contactRadius)
         ci(x.verts); dVflag = iz(v1); dVstart = iz(v1)
-        dMoverKey = l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1); dMoverAux = iz(v1)
+        dMoverKey = if (onCard) held(v1, moversN, 8) else l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1)
+        dMoverAux = iz(v1)
         dMoverKey2 = lz(v1); dMoverAux2 = iz(v1); iz(v1)
-        b(ByteArray(n).also { for (v in x.movers) it[v] = 1 })
-        dGKey = l(x.gridKey, roomEntries); dGV = iRoom(x.gridV, roomEntries)
+        if (onCard) held(n, n, 1) else b(ByteArray(n).also { for (v in x.movers) it[v] = 1 })
+        if (onCard) { dGKey = held(roomEntries, gridN, 8); dGV = held(roomEntries, gridN, 4) }
+        else { dGKey = l(x.gridKey, roomEntries); dGV = iRoom(x.gridV, roomEntries) }
         dGKey2 = lz(roomEntries); dGV2 = iz(roomEntries); dGFlag = iz(roomEntries)
         dGStart = iz(roomEntries); dNCount = iz(v1); dNStart = iz(v1)
         dNKey = lz(roomEntries); dNV = iz(roomEntries); dNKey2 = lz(roomEntries)
         dNV2 = iz(roomEntries)
-        dSKey = l(x.staticKey, roomStatic); dSV = iRoom(x.staticV, roomStatic); dSKey2 = lz(roomStatic)
+        if (onCard) { dSKey = held(roomStatic, staticN, 8); dSV = held(roomStatic, staticN, 4) }
+        else { dSKey = l(x.staticKey, roomStatic); dSV = iRoom(x.staticV, roomStatic) }
+        dSKey2 = lz(roomStatic)
         dSV2 = iz(roomStatic)
-        dOldA = iRoom(x.pairA, oldCap); dOldB = iRoom(x.pairB, oldCap); dPFlag = iz(oldCap); dPStart = iz(oldCap)
+        if (onCard) { dOldA = held(oldCap, oldN, 4); dOldB = held(oldCap, oldN, 4) }
+        else { dOldA = iRoom(x.pairA, oldCap); dOldB = iRoom(x.pairB, oldCap) }
+        dPFlag = iz(oldCap); dPStart = iz(oldCap)
         lz(oldCap)
         dQNew = iz(v1); dQLow = iz(v1); dQNewStart = iz(v1); dQLowStart = iz(v1)
         lz(roomPairs); dLowKey = lz(roomPairs); dLowKey2 = lz(roomPairs)
         dZero = iz(roomPairs); dZero2 = iz(roomPairs); dPairA = iz(roomPairs); dPairB = iz(roomPairs)
         ci(x.adjStart); ci(x.adjEnd); ci(x.adj); ci(x.cellGroup ?: IntArray(0)); ci(x.restStart); ci(x.restOther); cb(x.restTouch)
         val count = IntArray(COUNTS)
-        count[MOVERS] = x.movers.size; count[GRID] = x.gridKey.size; count[STATIC] = x.staticKey.size; count[OLD] = oldN
+        count[MOVERS] = moversN; count[GRID] = gridN; count[STATIC] = staticN; count[OLD] = oldN
         count[FULL] = x.full.i()
         dCount = i(count)
         // Сканы — по месту самого длинного сканируемого массива (вершины, записи сетки, старые пары), плитками по 4096.
@@ -142,10 +170,16 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         val floats = floatArrayOf(x.cellSize, x.bpMargin)
         pool.flush()
         writeWorld(p, ints, floats)
-        // Записи сеток у Kotlin — в порядке его хеш-таблиц; поиск на карте — двоичный, по упорядоченным.
+        residentState = resident
+        // Записи сеток у Kotlin — в порядке его хеш-таблиц; поиск на карте — двоичный, по упорядоченным. Свои у карты уже
+        // упорядочены.
+        if (onCard) return
         sort(dGKey, dGV, dGKey2, dGV2, GRID, roomEntries)
         sort(dSKey, dSV, dSKey2, dSV2, STATIC, roomStatic)
     }
+
+    /** Последняя заливка — цепочкой тика ([upload] с resident): широкая фаза на карте живёт между тиками. */
+    private var residentState = false
 
     private fun Boolean.i() = if (this) 1 else 0
 
@@ -283,6 +317,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
     private var oldCap = 0
     private val setFullKernel = fn("bp_set_full")
     private val snapshotKernel = fn("bp_snapshot")
+    private val restoreKernel = fn("bp_restore")
     private var snapX = 0L; private var snapY = 0L; private var snapSweep = 0L; private var snapMovers = 0L
     private var snapGKey = 0L; private var snapGV = 0L; private var snapSKey = 0L; private var snapSV = 0L
     private var snapPairA = 0L; private var snapPairB = 0L; private var snapCount = 0L
@@ -298,6 +333,21 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         cu.launch(snapshotKernel, minOf((room + THREADS - 1) / THREADS, CudaSubstep.GRID_CAP), THREADS, 0,
             KernelArgs(stack, 11).ptr(snapX).ptr(snapY).ptr(snapSweep).ptr(snapMovers).ptr(snapGKey).ptr(snapGV)
                 .ptr(snapSKey).ptr(snapSV).ptr(snapPairA).ptr(snapPairB).ptr(snapCount).done())
+    }
+
+    /**
+     * Состояние на начало тика — обратно из снимка (кусок 30, bp_restore): тик с событием посреди тика карта считает заново
+     * с начала, и широкая фаза начала тика остаётся на карте, а не едет через Kotlin туда и обратно. Звать до заливки
+     * ([upload] с keep): та может выделить слоты снимка заново.
+     */
+    fun restoreSnapshot() {
+        check(residentState) { "широкая фаза на карте не залита цепочкой тика" }
+        MemoryStack.stackPush().use { stack ->
+            val room = maxOf(n, roomEntries, roomStatic, roomPairs, 1)
+            cu.launch(restoreKernel, minOf((room + THREADS - 1) / THREADS, CudaSubstep.GRID_CAP), THREADS, 0,
+                KernelArgs(stack, 11).ptr(snapX).ptr(snapY).ptr(snapSweep).ptr(snapMovers).ptr(snapGKey).ptr(snapGV)
+                    .ptr(snapSKey).ptr(snapSV).ptr(snapPairA).ptr(snapPairB).ptr(snapCount).done())
+        }
     }
 
     /**

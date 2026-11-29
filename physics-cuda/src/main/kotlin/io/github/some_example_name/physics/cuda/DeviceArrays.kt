@@ -253,6 +253,27 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     /** Слот только что взят и заливается не сверкой (или его пишут ядра) — копии хоста больше нет. */
     private fun lost(p: Long): Long { shadowLen[next - 1] = -1; return p }
 
+    /**
+     * Следующий слот не меньше [bytes] байт, содержимое которого карта держит между заливками (широкая фаза, кусок 30):
+     * первые [live] байт остаются и тогда, когда места мало и слот выделяется заново, — копией на самой карте. Слоту не с
+     * чего остаться (его ещё не было) — ошибка: держать на карте нечего.
+     */
+    fun keep(bytes: Long, live: Long): Long {
+        val k = next
+        check(k < ptr.size && ptr[k] != 0L) { "слот $k пула ни разу не заливался: держать на карте нечего" }
+        next++
+        if (bytes > room[k]) {
+            val r = maxOf(bytes + bytes / 8, 64L)
+            val p = cu.alloc(r)
+            cu.copy(p, ptr[k], minOf(live, room[k]))
+            cu.streamSync(0L) // копия идёт в потоке по умолчанию: прежний слот освобождается после неё
+            cu.free(ptr[k])
+            ptr[k] = p; room[k] = r
+        }
+        shadowLen[k] = -1
+        return ptr[k]
+    }
+
     // Целиком: массив, который пишут ядра (или хост между заливками) — сразу в буфер копии.
     fun floats(a: FloatArray): Long = take(4L * a.size).also { stage.floats(it, a); copied += 4L * a.size }
     fun ints(a: IntArray): Long = take(4L * a.size).also { stage.ints(it, a); copied += 4L * a.size }

@@ -42,9 +42,14 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
 
     /**
      * Залить мир [st] (между тиками: после тика Kotlin или в начале). Записанные графы тика остаются, но до первого запуска
-     * после заливки каждый сверяется сухим прогоном (кусок 25, [tickGraph]).
+     * после заливки каждый сверяется сухим прогоном (кусок 25, [tickGraph]). [keepBroadphase] — данные широкой фазы держит
+     * карта (кусок 30, BodyState.deviceKeepsBroadphase): выгрузка их не несёт, слоты остаются; [restore] — сперва вернуть их
+     * к снимку на начало тика (тик с событием посреди тика считается заново с начала).
      */
-    fun start(st: BodyState) {
+    fun start(st: BodyState, keepBroadphase: Boolean = false, restore: Boolean = false) {
+        val keep = keepBroadphase && st.contactsOn && st.contacts != null
+        // До заливки: та может выделить слоты снимка заново.
+        if (keep && restore) gpu.broadphase.restoreSnapshot()
         ticksSinceStart = 0
         // Время — только для отчёта (exportNs, uploadNs), на логику не влияет.
         var t = System.nanoTime()
@@ -55,10 +60,13 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
-            val px = st.exportContactPairs()
+            val px = st.exportContactPairs(keep)
             t2 = System.nanoTime(); exportNs += t2 - t; exportParts[1] += t2 - t
             gpu.limitFixedTo(px.verts)
             gpu.broadphase.upload(px, resident = true)
+            // Заливка могла выделить слоты снимка заново, а отброшенный тик (у Kotlin) берёт широкую фазу оттуда: начало тика
+            // — снова в снимок (кусок 30).
+            if (keep && restore) gpu.broadphase.snapshot()
             t = System.nanoTime(); uploadNs[1] += t - t2
             val cx = st.exportContacts(chain = true); val prepare = st.exportContactPrepare(chain = true)
             t2 = System.nanoTime(); exportNs += t2 - t; exportParts[2] += t2 - t

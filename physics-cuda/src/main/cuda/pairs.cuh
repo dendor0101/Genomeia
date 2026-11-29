@@ -204,6 +204,23 @@ extern "C" __global__ void bp_snapshot(float* sx, float* sy, float* sSweep, unsi
     if (blockIdx.x == 0 && threadIdx.x < BP_COUNTS) sCount[threadIdx.x] = P.count[threadIdx.x];
 }
 
+// The copy of bp_snapshot back (piece 30): a tick with an event in its middle is counted by the card again from its start
+// (CudaTickDevice.midTick), and the state of the broad phase at the start of the tick stays on the card instead of a trip
+// through Kotlin. The bounds are the counts of the copy (the live counts are rewritten by block 0 meanwhile). The moved
+// flags are scratch (an upload clears them, an update sets them for its contour cells); the mover flags change only in a
+// full update, and the tick counted again begins with the same update as the dropped one (the same flags of Kotlin).
+extern "C" __global__ void bp_restore(const float* sx, const float* sy, const float* sSweep,
+                                      const unsigned long long* sMovers, const unsigned long long* sGKey, const int* sGV,
+                                      const unsigned long long* sSKey, const int* sSV, const int* sPairA,
+                                      const int* sPairB, const int* sCount) {
+    GRID_EACH(i, P.n) { P.bpX[i] = sx[i]; P.bpY[i] = sy[i]; P.bpSweep[i] = sSweep[i]; }
+    GRID_EACH(i, sCount[BP_MOVERS]) P.moverKey[i] = sMovers[i];
+    GRID_EACH(i, sCount[BP_GRID]) { P.gKey[i] = sGKey[i]; P.gV[i] = sGV[i]; }
+    GRID_EACH(i, sCount[BP_STATIC]) { P.sKey[i] = sSKey[i]; P.sV[i] = sSV[i]; }
+    GRID_EACH(i, sCount[BP_OLD]) { P.oldA[i] = sPairA[i]; P.oldB[i] = sPairB[i]; }
+    if (blockIdx.x == 0 && threadIdx.x < BP_COUNTS) P.count[threadIdx.x] = sCount[threadIdx.x];
+}
+
 // A full rebuild: the moved flags of all contour cells cleared, the movable ones flagged (movers, sorted next).
 extern "C" __global__ void bp_begin() {
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
