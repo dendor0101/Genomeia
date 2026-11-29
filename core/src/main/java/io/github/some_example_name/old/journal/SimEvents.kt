@@ -66,3 +66,15 @@ data class WorldSaveCommitted(val slot: String) : SimEvent {
 data object WorldStopped : SimEvent {
     override val name get() = "WorldStopped"
 }
+
+/**
+ * Физика мира с этого тика — на видеокарте ([gpu], CUDA) или на процессоре. Пишется в начале тика при смене (и в первом тике
+ * сессии): с вариантом Б событий посреди тика (CUDA_PORT.md в ветке cuda-physics) биты мира на карте и на процессоре
+ * расходятся на первом тике с разрывом или гибелью, и повтор должен считать на том же. При повторе устройство берётся
+ * отсюда, а не из настроек игрока; какая карта и драйвер — в манифесте отчёта (physics.device).
+ */
+@Serializable
+data class PhysicsDeviceUsed(val gpu: Boolean) : SimEvent {
+    override val name get() = "PhysicsDeviceUsed"
+    override val detail get() = if (gpu) "карта" else "процессор"
+}

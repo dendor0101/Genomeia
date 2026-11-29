@@ -252,6 +252,9 @@ object BugReports {
         // Движок физики (RustEngine): мир у Kotlin и Rust побитово один, повтор идёт на любом — поле, чтобы знать, на
         // чём случились падение или тормоза. Отчёты до 27.11 его не знают.
         values["physics.engine"] = runCatching { io.github.some_example_name.physics.RustEngine.name }.getOrDefault("?")
+        // Чем считалась физика мира (карта и драйвер или процессор, закон событий посреди тика): с вариантом Б на карте биты
+        // мира другие, чем на процессоре, и повтор считает на том же (журнал PhysicsDeviceUsed). Отчёты до 30.11 его не знают.
+        values["physics.device"] = runCatching { io.github.some_example_name.old.core.PhysicsDevice.description() }.getOrDefault("?")
         values["kind"] = kind.label
         values["created"] = iso.format(time)
         values["session.started"] = iso.format(sessionStartedAt)

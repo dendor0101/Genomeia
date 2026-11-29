@@ -39,6 +39,8 @@ import io.github.some_example_name.old.systems.genomics.OrganismSpawner
 import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.journal.CommandSource
 import io.github.some_example_name.old.journal.ControllerKeys
+import io.github.some_example_name.old.journal.PhysicsDeviceUsed
+import io.github.some_example_name.old.core.PhysicsDevice
 import io.github.some_example_name.old.journal.Fnv
 import io.github.some_example_name.old.journal.SessionJournal
 import io.github.some_example_name.old.journal.SessionStarted
@@ -197,6 +199,7 @@ class SimulationSystem(
         simulationData.timeSimulation += DELTA_SIM_TICK_TIME
 
         latchControllerKeys()
+        latchPhysicsDevice()
 
         applyPeriodicStress()
 
@@ -674,6 +677,32 @@ class SimulationSystem(
         val keys = simulationData.controllerKeys
         for (i in keys.indices) keys[i] = mask and (1 shl i) != 0
 
+    }
+
+    /** Чем считалась физика мира до этого тика в этой сессии (null — сессия только началась: выбор пишется в журнал). */
+    private var lastPhysicsGpu: Boolean? = null
+    private var physicsEpoch = -1
+
+    /**
+     * Физика мира на этот тик — на видеокарте или на процессоре, в однопоточном начале тика, как клавиши контроллера. С
+     * вариантом Б событий посреди тика (CUDA_PORT.md) биты мира на карте и на процессоре расходятся, поэтому выбор — часть
+     * повтора: он пишется в журнал при смене и в первом тике сессии (PhysicsDeviceUsed), а при повторе берётся оттуда, а не
+     * из настроек игрока (их повтор не читает). Записано то, чем мир считался на деле: карта могла не завестись.
+     */
+    private fun latchPhysicsDevice() {
+        val epoch = SessionJournal.epoch
+        val tick = simulationData.tickCounter
+        if (epoch != physicsEpoch) { physicsEpoch = epoch; lastPhysicsGpu = null }
+        // Повтор: как в записи; ключ разработчика -Dgenomeia.gpuPhysics — сильнее записи (повтор на другом намеренно).
+        val recorded = if (BugReplay.isActive) BugReplay.gpuPhysicsAt(epoch, tick) else null
+        val want = if (BugReplay.isActive) PhysicsDevice.forcedChoice ?: recorded ?: (lastPhysicsGpu ?: false)
+                   else PhysicsDevice.wanted
+        val used = worldPhysics.chooseDevice(want)
+        if (recorded != null && used != recorded) BugReplay.noteDevice(recorded, used)
+        if (used != lastPhysicsGpu) {
+            lastPhysicsGpu = used
+            SessionJournal.recordSim(CommandSource.SYSTEM, PhysicsDeviceUsed(used), epoch, tick)
+        }
     }
 
     fun initMap() {

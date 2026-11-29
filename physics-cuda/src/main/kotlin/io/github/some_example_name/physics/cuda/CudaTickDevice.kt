@@ -100,6 +100,16 @@ class CudaTickDevice(
     /** Название карты (после первого тика). */
     val deviceName: String get() = cu?.let { it.deviceName(dev) } ?: "—"
 
+    /**
+     * Для отчёта о баге: карта и драйвер (CUDA версии драйвера) и закон событий посреди тика. До первого тика карта ещё не
+     * открыта — тогда её спрашивают отдельно (cardName).
+     */
+    override val description: String get() {
+        val d = cu
+        val card = if (d != null) "${d.deviceName(dev)}, драйвер CUDA ${cudaVersion(d.driverVersion)}" else cardName()
+        return "CUDA: $card, события посреди тика — " + if (eventsOn) "вариант Б" else "по-старому (биты как у Kotlin)"
+    }
+
     /** Заливок по причинам (номера UPLOAD_*, имена — UPLOAD_NAMES) — для отчёта. */
     val uploadWhy = LongArray(UPLOAD_NAMES.size)
     /** Почему мир карты устарел ([stale]): первая заливка, отказ, отброшенный тик или событие посреди тика. */
@@ -726,6 +736,14 @@ class CudaTickDevice(
         val UPLOAD_PARTS = arrayOf("мир", "широкая фаза", "касания", "пластичность и сон")
         /** Флаги карты — события физики: топология (ERR_EVENT 4, ERR_CONTACT_EVENT 512) и удар по спящему (2048). */
         private const val EVENT_FLAGS = 4 or 512 or 2048
+
+        /** Версия драйвера CUDA числом cuDriverGetVersion (12090) — строкой «12.9». */
+        fun cudaVersion(v: Int): String = "${v / 1000}.${(v % 1000) / 10}"
+
+        /** Карта 0 и драйвер — без устройства тика (для отчёта о баге до первого тика); нет карты — «—». */
+        fun cardName(): String = try {
+            CudaDriver.open().use { "${it.deviceName(it.device(0))}, драйвер CUDA ${cudaVersion(it.driverVersion)}" }
+        } catch (t: Throwable) { "—" }
 
         /** Есть ли карта NVIDIA с драйвером и ядра в сборке: открыть драйвер и найти устройство 0. */
         fun available(): Boolean = try {
