@@ -149,55 +149,85 @@ impl BodyState {
         gone
     }
 
-    /// `relabelPackDeferred`.
+    /// `relabelPackDeferred`. Сдвиг идёт кусками (Kotlin 806f1522, 29.11.2026): живые записи между двумя мёртвыми едут
+    /// одним `copy_within` на массив, поштучно — только то, что зависит от номера (новый номер, цепочка ребра, место в
+    /// блоках). Итог тот же по построению: записи едут вниз в том же порядке, переносы в блоках — в том же порядке
+    /// номеров (индексы блоков связей и пределов — разные структуры, поэтому «сначала все переносы куска одного, потом
+    /// другого» итог не меняет).
     pub fn relabel_pack_deferred(&mut self) {
         if self.deferred_dead_cons == 0 && self.deferred_dead_tris == 0 {
             return;
         }
+        let es = std::mem::take(&mut self.edge_settled);
+        let edge_settled = |e: i32| (e as usize) < es.len() && es[e as usize];
         // 1. Полный список связей (по ходу тика его не читают; нужен сборкам мира и снимку).
         {
-            let mut m = 0usize;
-            for k in 0..self.lnk_count {
-                let e = self.lnk_edge[k];
-                if (e as usize) < self.edge_settled.len() && self.edge_settled[e as usize] {
-                    continue;
+            let count = self.lnk_count;
+            let (mut m, mut k) = (0usize, 0usize);
+            while k < count {
+                while k < count && edge_settled(self.lnk_edge[k]) {
+                    k += 1;
                 }
-                if m != k {
-                    self.lnk_a[m] = self.lnk_a[k];
-                    self.lnk_b[m] = self.lnk_b[k];
-                    self.lnk_edge[m] = e;
+                let from = k;
+                while k < count && !edge_settled(self.lnk_edge[k]) {
+                    k += 1;
                 }
-                m += 1;
+                let len = k - from;
+                if len > 0 && m != from {
+                    self.lnk_a.copy_within(from..k, m);
+                    self.lnk_b.copy_within(from..k, m);
+                    self.lnk_edge.copy_within(from..k, m);
+                }
+                m += len;
             }
             self.lnk_count = m;
         }
         // 2. Треугольники. tri_inverted едет с записью (полная упаковка его гасит — здесь поведение не трогаем).
         if self.deferred_dead_tris > 0 {
-            let mut m = 0usize;
-            for k in 0..self.tri_count {
-                let id = self.tri_id[k];
-                if (id as usize) < self.tri_settled.len() && self.tri_settled[id as usize] {
-                    continue;
+            let ts = std::mem::take(&mut self.tri_settled);
+            let tri_settled = |id: i32| (id as usize) < ts.len() && ts[id as usize];
+            let count = self.tri_count;
+            let hold_n = self.tri_hold.len();
+            let (mut m, mut k) = (0usize, 0usize);
+            while k < count {
+                while k < count && tri_settled(self.tri_id[k]) {
+                    k += 1;
                 }
-                if m != k {
+                let from = k;
+                while k < count && !tri_settled(self.tri_id[k]) {
+                    k += 1;
+                }
+                let len = k - from;
+                if len > 0 && m != from {
+                    self.tri_a.copy_within(from..k, m);
+                    self.tri_b.copy_within(from..k, m);
+                    self.tri_c.copy_within(from..k, m);
+                    // Необязательный массив — в пределах своей длины, как поштучное «если запись в массиве».
+                    let h = len.min(hold_n.saturating_sub(from));
+                    if h > 0 {
+                        self.tri_hold.copy_within(from..from + h, m);
+                    }
+                    self.tri_rest_area2.copy_within(from..k, m);
+                    self.tri_muscle.copy_within(from..k, m);
+                    self.tri_id.copy_within(from..k, m);
+                    self.tri_cell_scale.copy_within(from..k, m);
+                    self.tri_softness.copy_within(from..k, m);
+                    self.tri_inverted.copy_within(from..k, m);
+                    // moveTriangleRun: переносы в индексе площадей, потом места треугольников (номера описания — уже на
+                    // новых местах).
                     if let Some(cb) = self.constraint_blocks.as_mut() {
-                        cb.move_triangle(k as i32, m as i32, id as usize);
+                        for j in 0..len {
+                            cb.areas.move_item((from + j) as i32, (m + j) as i32);
+                        }
+                        for j in 0..len {
+                            let id = self.tri_id[m + j] as usize;
+                            cb.triangle_slot[id] = (m + j) as i32;
+                        }
                     }
-                    self.tri_a[m] = self.tri_a[k];
-                    self.tri_b[m] = self.tri_b[k];
-                    self.tri_c[m] = self.tri_c[k];
-                    if self.tri_hold.len() > k {
-                        self.tri_hold[m] = self.tri_hold[k];
-                    }
-                    self.tri_rest_area2[m] = self.tri_rest_area2[k];
-                    self.tri_muscle[m] = self.tri_muscle[k];
-                    self.tri_id[m] = id;
-                    self.tri_cell_scale[m] = self.tri_cell_scale[k];
-                    self.tri_softness[m] = self.tri_softness[k];
-                    self.tri_inverted[m] = self.tri_inverted[k];
                 }
-                m += 1;
+                m += len;
             }
+            self.tri_settled = ts;
             // Хвост — как у прежней раскладки: tri_inverted там погашен (compact_triangles), tri_hold — с тиков упаковок.
             self.tri_inverted[m..self.tri_count].fill(false);
             self.tri_count = m;
@@ -208,48 +238,87 @@ impl BodyState {
         }
         // 3. Связи решателя: номер c → new_index[c]; пометки, граница и сухожилие едут значениями.
         if self.deferred_dead_cons > 0 {
-            let mut new_index = vec![0i32; self.con_count];
-            let mut m = 0usize;
-            for c in 0..self.con_count {
-                let e = self.con_edge[c];
-                if (e as usize) < self.edge_settled.len() && self.edge_settled[e as usize] {
+            let count = self.con_count;
+            let mut new_index = std::mem::take(&mut self.relabel_index);
+            if new_index.len() < count {
+                let cap = count.max(new_index.len() + (new_index.len() >> 1)).max(64);
+                new_index.resize(cap, 0);
+            }
+            let (hold_n, fiber_n, grow_n, age_n) =
+                (self.con_hold.len(), self.con_fiber_c2.len(), self.con_grow_target.len(), self.con_grow_age.len());
+            let (mut m, mut c) = (0usize, 0usize);
+            while c < count {
+                while c < count && edge_settled(self.con_edge[c]) {
                     new_index[c] = -1;
-                    continue;
+                    c += 1;
                 }
-                if m != c {
+                let from = c;
+                while c < count && !edge_settled(self.con_edge[c]) {
+                    c += 1;
+                }
+                let len = c - from;
+                if len > 0 && m != from {
+                    // moveConstraintRun: связи, потом пределы — разные индексы.
                     if let Some(cb) = self.constraint_blocks.as_mut() {
-                        cb.move_constraint(c as i32, m as i32);
+                        for j in 0..len {
+                            cb.links.move_item((from + j) as i32, (m + j) as i32);
+                        }
+                        for j in 0..len {
+                            cb.limits.move_item((from + j) as i32, (m + j) as i32);
+                        }
                     }
-                    self.con_a[m] = self.con_a[c];
-                    self.con_b[m] = self.con_b[c];
-                    self.con_rest[m] = self.con_rest[c];
-                    self.con_dead[m] = self.con_dead[c];
-                    if self.con_hold.len() > c {
-                        self.con_hold[m] = self.con_hold[c];
+                    self.con_a.copy_within(from..c, m);
+                    self.con_b.copy_within(from..c, m);
+                    self.con_rest.copy_within(from..c, m);
+                    self.con_dead.copy_within(from..c, m);
+                    self.con_muscle.copy_within(from..c, m);
+                    self.con_edge.copy_within(from..c, m);
+                    self.con_cell_scale.copy_within(from..c, m);
+                    self.con_softness.copy_within(from..c, m);
+                    self.link_torn.copy_within(from..c, m);
+                    self.con_boundary.copy_within(from..c, m);
+                    self.con_tendon.copy_within(from..c, m);
+                    self.con_next_for_edge.copy_within(from..c, m);
+                    // Необязательные и короткие массивы — в пределах своей длины.
+                    let h = len.min(hold_n.saturating_sub(from));
+                    if h > 0 {
+                        self.con_hold.copy_within(from..from + h, m);
                     }
-                    self.con_muscle[m] = self.con_muscle[c];
-                    self.con_edge[m] = e;
-                    self.con_cell_scale[m] = self.con_cell_scale[c];
-                    self.con_softness[m] = self.con_softness[c];
-                    if self.con_fiber_c2.len() > c {
-                        self.con_fiber_c2[m] = self.con_fiber_c2[c];
+                    let f = len.min(fiber_n.saturating_sub(from));
+                    if f > 0 {
+                        self.con_fiber_c2.copy_within(from..from + f, m);
                     }
-                    if self.con_grow_target.len() > c {
-                        self.con_grow_target[m] = self.con_grow_target[c];
+                    let g = len.min(grow_n.saturating_sub(from));
+                    if g > 0 {
+                        self.con_grow_target.copy_within(from..from + g, m);
                     }
-                    if self.con_grow_age.len() > c {
-                        self.con_grow_age[m] = self.con_grow_age[c];
+                    let a = len.min(age_n.saturating_sub(from));
+                    if a > 0 {
+                        self.con_grow_age.copy_within(from..from + a, m);
                     }
-                    self.link_torn[m] = self.link_torn[c];
-                    self.con_boundary[m] = self.con_boundary[c];
-                    self.con_tendon[m] = self.con_tendon[c];
+                    // Цепочка ребра — те же связи в том же порядке, с новыми номерами: голова — старшая связь ребра,
+                    // ссылка — на предыдущую. Ребро гибнет целиком, поэтому у живой связи вся цепочка живая, а
+                    // предыдущая уже перенумерована (номер меньше). Прежде — полная сборка цепочек по всем связям.
+                    for j in 0..len {
+                        let (p, old) = (m + j, from + j);
+                        new_index[old] = p as i32;
+                        let nx = self.con_next_for_edge[p];
+                        self.con_next_for_edge[p] = if nx < 0 { -1 } else { new_index[nx as usize] };
+                        let e = self.con_edge[p] as usize;
+                        if self.con_of_edge[e] == old as i32 {
+                            self.con_of_edge[e] = p as i32;
+                        }
+                    }
+                } else {
+                    for j in 0..len {
+                        new_index[from + j] = (from + j) as i32;
+                    }
                 }
-                new_index[c] = m as i32;
-                m += 1;
+                m += len;
             }
             // Хвост — свободные места, как после полной упаковки: следующее тело займёт их со своей целью дорастания.
             if self.con_grow_target.len() > m {
-                let end = self.con_count.min(self.con_grow_target.len());
+                let end = count.min(self.con_grow_target.len());
                 if end > m {
                     self.con_grow_target[m..end].fill(0.0);
                 }
@@ -259,14 +328,8 @@ impl BodyState {
             if let Some(cb) = self.constraint_blocks.as_mut() {
                 cb.links.pack_dirty();
             }
-            // Цепочки связей ребра — в порядке номеров, как строит их полная упаковка (тот же порядок, новые номера).
-            self.con_of_edge.fill(-1);
-            for c in 0..self.con_count {
-                let e = self.con_edge[c] as usize;
-                self.con_next_for_edge[c] = self.con_of_edge[e];
-                self.con_of_edge[e] = c as i32;
-            }
-            self.boundary_link_limits.remap(&new_index);
+            // Цепочки связей ребра уже в том виде, что строит полная упаковка: в порядке номеров, новые номера (выше).
+            self.boundary_link_limits.remap(&new_index[..count]);
             let mut q = 0usize;
             for k in 0..self.torn_mark_n {
                 let c = new_index[self.torn_marks[k] as usize];
@@ -276,7 +339,9 @@ impl BodyState {
                 }
             }
             self.torn_mark_n = q;
+            self.relabel_index = new_index;
         }
+        self.edge_settled = es;
         self.deferred_dead_cons = 0;
         self.deferred_dead_tris = 0;
     }
