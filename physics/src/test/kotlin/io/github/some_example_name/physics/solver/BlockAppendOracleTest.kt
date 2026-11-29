@@ -116,4 +116,25 @@ class BlockAppendOracleTest {
         }
         assertTrue("путь по месту не пройден ни разу ($incremental)", incremental >= 5)
     }
+
+    /**
+     * Первое тело мира без треугольников (верёвка — решётка в один ряд), потом тело с треугольниками. При сборке наборы
+     * площадей пусты, а порядок по цветам включён: дописанному телу нужно место под раскраску площадей. До 29.11.2026
+     * дописывание его не заводило, и решатель падал в coloredAreas на первом же тике (стенды prim/rope12-vs-disc6,
+     * xgeo/thin/rope20: 78 сцен каталога).
+     */
+    @Test fun trianglesAfterRopeFirstBody() {
+        val world = PhysicsWorld(PhysicsConfig(), scale = RustScenes.SCALE)
+        val st = world.state
+        st.quiet = true
+        world.addBody(body(0f, 0f, 12, 1))
+        assertEquals("у верёвки нет треугольников", 0, st.triCount)
+        world.addBody(body(0.6f, 0.2f, 6, 5))
+        assertTrue("у второго тела есть треугольники", st.triCount > 0)
+        assertSame(st, "после тела с треугольниками")
+        repeat(5) { world.step() }
+        val a = st.constraintBlocks!!
+        if (st.colorOrderOn) assertTrue("место под раскраску площадей", a.areas.colorItems.size >= a.areas.items.size)
+        assertSame(st, "после шагов")
+    }
 }

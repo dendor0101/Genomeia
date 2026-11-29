@@ -157,7 +157,7 @@ internal fun BodyState.appendConstraintBlocks(n0: Int, con0: Int, tri0: Int, bon
     computeSerialBlocksFrom(layout, firstNewRunBlock, n0)
     layout.buildDispatchOrder()
     // Порядок по цветам включили после сборки — место под раскраску заводится, как при сборке (красится лениво).
-    if (colorOrderOn) { if (layout.colorMask.isEmpty() || layout.links.colorItems.isEmpty()) layout.enableColors(n) else layout.growColorMask(n) }
+    if (colorOrderOn) { if (layout.colorMask.isEmpty() || !layout.links.colorsOn || !layout.areas.colorsOn) layout.enableColors(n) else layout.growColorMask(n) }
 }
 
 /** Внутренние ограничения блока подряд; швы исполняются один раз после обеих
