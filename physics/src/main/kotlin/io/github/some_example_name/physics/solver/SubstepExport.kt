@@ -241,18 +241,27 @@ class TickInputExport(
 )
 
 /** Выгрузка обхода блоков на шаге [h] (см. SubstepExport). */
-fun BodyState.exportSubstep(h: Float): SubstepExport {
+/**
+ * Выгрузка мира для карты. С [cache] (его держит устройство тика между выгрузками, кусок 28) планы шагов связей, площадей,
+ * изгибов, створок и вязкости пересобираются только у наборов, чья версия сменилась; без него — у всех.
+ */
+fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): SubstepExport {
     val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
     val buckets = layout.buckets
     val hs = h * SLOW_CONSTRAINT_PERIOD
+    val lv = layout.layoutVersion; val co = colorOrderOn
     val ca = conA; val cb = conB
-    val links = stepsOver(layout) { b -> linkOrder(layout, b) }.build(ca, cb)
+    val links = stepsOver(layout) { b -> linkOrder(layout, b) }
+        .build(ca, cb, null, cache?.links?.also { it.prepare(layout.links, lv, co, buckets) }, layout.links.bucketVersion)
     val ta = triA; val tb = triB; val tc = triC
-    val areas = stepsOver(layout) { b -> areaOrder(layout, b) }.build(ta, tb, tc)
+    val areas = stepsOver(layout) { b -> areaOrder(layout, b) }
+        .build(ta, tb, tc, cache?.areas?.also { it.prepare(layout.areas, lv, co, buckets) }, layout.areas.bucketVersion)
     val ba = bendA; val bb = bendB
-    val bends = stepsOver(layout) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }.build(ba, bb)
+    val bends = stepsOver(layout) { b -> listOrder(layout.bends, b, colorOrderOn) { coloredBends(layout, b) } }
+        .build(ba, bb, null, cache?.bends?.also { it.prepare(layout.bends, lv, co, buckets) }, layout.bends.bucketVersion)
     val fa = flapA; val fb = flapB; val fv = flapV
-    val flaps = stepsOver(layout) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }.build(fa, fb, fv)
+    val flaps = stepsOver(layout) { b -> listOrder(layout.flaps, b, colorOrderOn) { coloredFlaps(layout, b) } }
+        .build(fa, fb, fv, cache?.flaps?.also { it.prepare(layout.flaps, lv, co, buckets) }, layout.flaps.bucketVersion)
     // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
     val boneStart = IntArray(buckets + 1)
     val boneList = ArrayList<Int>()
@@ -326,7 +335,7 @@ fun BodyState.exportSubstep(h: Float): SubstepExport {
         tear = linkTearStrain, tendonTear = linkTearStrain * tendonTear, membraneTear = membraneTearStrain,
         sealMinR2 = 2.0f * dbgSealMinR, linkStep = LINK_MAX_STEP * linkScale,
         minX = boundsMinX, maxX = boundsMaxX, minY = boundsMinY, maxY = boundsMaxY,
-        vel = exportVelocity(h, layout),
+        vel = exportVelocity(h, layout, cache?.viscosity),
         drag = exportDrag(h, layout),
         momentum = exportChunks().let { (from, to) ->
             MomentumExport(
@@ -478,7 +487,7 @@ private fun BodyState.exportDrag(h: Float, layout: ConstraintBlocks): DragExport
     )
 }
 
-private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks): VelocityExport {
+private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks, cache: StepsCache? = null): VelocityExport {
     prepareAwakeSpans()
     val awake = ByteArray(n)
     val s = sleep
@@ -499,7 +508,9 @@ private fun BodyState.exportVelocity(h: Float, layout: ConstraintBlocks): Veloci
         cellHomeX = perParticle(cellHomeX, 0.0f), cellHomeY = perParticle(cellHomeY, 0.0f),
         beforeX = tm.beforeX.copyOf(n), beforeY = tm.beforeY.copyOf(n),
         targetX = tm.targetX.copyOf(n), targetY = tm.targetY.copyOf(n), targetL = tm.targetL.copyOf(n),
-        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build(ca, cb),
+        // Вязкость идёт по тому же списку связей набора (в порядке списка, без цветов) — та же версия набора.
+        viscosity = stepsOver(layout) { b -> viscOrder(layout, b) }.build(ca, cb, null,
+            cache?.also { it.prepare(layout.links, layout.layoutVersion, false, layout.buckets) }, layout.links.bucketVersion),
         gripOn = gripOn, clampOn = !dbgNoClamp, mediumOn = !dbgIsoDragOff, gravityOn = environment.gravityY != 0.0f,
         invH = 1.0f / h, maxV = maxV, maxV2 = maxV * maxV, gravityDv = environment.gravityY * h,
         keep = keep, dragHTick = environment.mediumDrag * hTick, viscK = viscK,
@@ -543,13 +554,50 @@ private inline fun listOrder(index: BlockIndex, b: Int, colorOn: Boolean, colore
 }
 
 /** Шаги стадии по всем наборам: номера набора — в порядке [order]. */
+/**
+ * Кэш планов шагов выгрузки по наборам (кусок 28, задача «без пересборок мира»). Шаги набора зависят только от его списка
+ * (состав и порядок; при порядке по цветам — раскраска, а её Kotlin считает по одному набору: маска цветов на входе и на
+ * выходе нулевая) и от концов ограничений, которые при жизни ограничения не меняются (перенос записи — тоже смена
+ * набора). Kotlin двигает версию набора (bucketVersion) на любой смене его состава или порядка, поэтому набор с прежней
+ * версией берёт шаги отсюда, без подсчёта уровней. Смена раскладки — новый объект списка, layoutVersion (дописано тело:
+ * новые наборы, номера швов сдвинуты) или порядка по цветам — кэш заново целиком: версия по номеру набора после сдвига
+ * швов может случайно совпасть с версией прежнего набора с этим номером.
+ */
+class StepsCache {
+    private var list: Any? = null
+    private var layoutVersion = -1
+    private var colors = false
+    internal var version = IntArray(0); private set
+    internal var levels = arrayOfNulls<IntArray>(0); private set
+    internal var items = arrayOfNulls<IntArray>(0); private set
+    /** Наборов, взятых из кэша и посчитанных заново, с начала — для отчёта о цене выгрузки. */
+    var reused = 0L; internal set
+    var built = 0L; internal set
+
+    /** Кэш под список [list] раскладки версии [layoutVersion] из [buckets] наборов; другой — заново пустой. */
+    internal fun prepare(list: Any, layoutVersion: Int, colors: Boolean, buckets: Int) {
+        if (this.list === list && this.layoutVersion == layoutVersion && this.colors == colors && levels.size == buckets) return
+        this.list = list; this.layoutVersion = layoutVersion; this.colors = colors
+        version = IntArray(buckets); levels = arrayOfNulls(buckets); items = arrayOfNulls(buckets)
+    }
+}
+
+/** Кэши планов шагов выгрузки по стадиям (кусок 28): держит устройство тика между выгрузками. */
+class SubstepExportCache {
+    val links = StepsCache(); val areas = StepsCache(); val bends = StepsCache(); val flaps = StepsCache(); val viscosity = StepsCache()
+    /** Наборов из кэша и посчитанных заново — по всем стадиям. */
+    val reused: Long get() = links.reused + areas.reused + bends.reused + flaps.reused + viscosity.reused
+    val built: Long get() = links.built + areas.built + bends.built + flaps.built + viscosity.built
+}
+
 private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> IntArray) {
     /**
      * Частицы ограничения id — [pa][id], [pb][id] и третья [pc][id], если [pc] есть и pc[id] >= 0. Одна небольшая функция
      * на все стадии (не встраиваемая, без лямбды на элемент): так её быстро компилирует JIT — встроенная в огромную
      * exportSubstep, выгрузка мира в 142 тыс. частиц шла ~230 мс (замер 28.11, заливка после каждого события).
+     * С [cache] (и версиями наборов [versions]) набор с прежней версией берёт шаги из кэша (кусок 28).
      */
-    fun build(pa: IntArray, pb: IntArray, pc: IntArray? = null): StageSteps {
+    fun build(pa: IntArray, pb: IntArray, pc: IntArray? = null, cache: StepsCache? = null, versions: IntArray? = null): StageSteps {
         val lastLevel = IntArray(n)
         val stamp = IntArray(n) { -1 }
         val parts = IntArray(4)
@@ -563,6 +611,20 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
         var levelAt = IntArray(16)
         for (b in 0 until buckets) {
             bucketGroup[b] = startN
+            if (cache != null) {
+                val lv = cache.levels[b]
+                if (lv != null && cache.version[b] == versions!![b]) {
+                    // Набор не менялся с прошлой выгрузки: его шаги — из кэша (начала шагов — от начала набора).
+                    val its = cache.items[b]!!
+                    if (starts.size < startN + lv.size + 1) starts = starts.copyOf(maxOf(startN + lv.size + 1, 2 * starts.size))
+                    for (l in lv.indices) starts[startN++] = itemN + lv[l]
+                    if (items.size < itemN + its.size) items = items.copyOf(maxOf(itemN + its.size, 2 * items.size))
+                    System.arraycopy(its, 0, items, itemN, its.size)
+                    itemN += its.size
+                    cache.reused++
+                    continue
+                }
+            }
             val ids = order(b)
             if (levelOf.size < ids.size) levelOf = IntArray(maxOf(ids.size, 2 * levelOf.size))
             var levels = 0
@@ -585,7 +647,13 @@ private class StepsBuilder(val n: Int, val buckets: Int, val order: (Int) -> Int
             if (starts.size < startN + levels + 1) starts = starts.copyOf(maxOf(startN + levels + 1, 2 * starts.size))
             for (l in 0 until levels) starts[startN++] = itemN + levelAt[l]
             if (items.size < itemN + ids.size) items = items.copyOf(maxOf(itemN + ids.size, 2 * items.size))
+            if (cache != null) {
+                cache.levels[b] = IntArray(levels) { levelAt[it] }
+                cache.version[b] = versions!![b]
+                cache.built++
+            }
             for (k in ids.indices) { val l = levelOf[k]; items[itemN + levelAt[l]] = ids[k]; levelAt[l]++ }
+            if (cache != null) cache.items[b] = items.copyOfRange(itemN, itemN + ids.size)
             itemN += ids.size
         }
         bucketGroup[buckets] = startN

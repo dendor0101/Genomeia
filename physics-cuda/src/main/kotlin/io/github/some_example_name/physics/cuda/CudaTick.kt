@@ -48,7 +48,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         ticksSinceStart = 0
         // Время — только для отчёта (exportNs, uploadNs), на логику не влияет.
         var t = System.nanoTime()
-        val ex = st.exportSubstep(h); val blocked = st.momentumSnapshot().blocked
+        val ex = st.exportSubstep(h, exportCache); val blocked = st.momentumSnapshot().blocked
         var t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
         gpu.upload(ex, blocked)
         t = System.nanoTime(); uploadNs[0] += t - t2
@@ -75,6 +75,12 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         uploadNs[3] += System.nanoTime() - t2
         for (g in graphs.values) g.checked = false
     }
+
+    /**
+     * Планы шагов прошлых выгрузок по наборам (кусок 28): следующая выгрузка пересобирает их только у наборов, чья версия
+     * сменилась (событие задевает один-два набора из сотен).
+     */
+    val exportCache = io.github.some_example_name.physics.SubstepExportCache()
 
     /**
      * Цена заливок по частям (нс за все заливки, только для отчёта): выгрузка у Kotlin и копия на карту — мир (частицы и

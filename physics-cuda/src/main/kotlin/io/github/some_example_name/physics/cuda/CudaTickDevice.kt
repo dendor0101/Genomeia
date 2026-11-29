@@ -180,9 +180,12 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val ex = chain?.exportParts ?: exportPartsSeen; val up = chain?.uploadNs ?: uploadPartsSeen
         val parts = UPLOAD_PARTS.indices.joinToString(", ") { "${UPLOAD_PARTS[it]} ${each(ex[it], uploads)}/${each(up[it], uploads)}" }
         val bytes = gpu?.uploadBytes ?: bytesSeen
+        // Планы шагов по наборам (кусок 28): взяты из кэша прошлой выгрузки / посчитаны заново, по всем стадиям.
+        val steps = chain?.exportCache?.let { longArrayOf(it.reused, it.built) } ?: stepsSeen
         return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по ${each(timeUpload, uploadsTimed)} мс; выгрузка у Kotlin во всех " +
             "${uploads} заливках в среднем ${each(exportAll, uploads)} мс; по частям выгрузка/копия: $parts; на карту залито " +
-            "%.1f МБ, сверено и не залито %.1f МБ), входы ${ms(timeIn)}, ".format(bytes[0] / 1e6, bytes[1] / 1e6) +
+            "%.1f МБ, сверено и не залито %.1f МБ; ".format(bytes[0] / 1e6, bytes[1] / 1e6) +
+            "наборов в планах шагов из кэша ${steps[0]}, заново ${steps[1]}), входы ${ms(timeIn)}, " +
             "тик карты ${ms(timeGpu)} (из них первые после заливки: с записью графа $firstTicks шт. по ${each(timeFirst, firstTicks)} " +
             "мс, сверенным графом $firstKeptTicks шт. по ${each(timeFirstKept, firstKeptTicks)} мс; прочие с записью " +
             "графа $captureTicks шт. по ${each(timeCapture, captureTicks)} мс), приём итога ${ms(timeAccept)}, конец тика " +
@@ -308,6 +311,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private var exportPartsSeen = LongArray(UPLOAD_PARTS.size); private var uploadPartsSeen = LongArray(UPLOAD_PARTS.size)
     private var graphsSeen = LongArray(5)
     private var bytesSeen = LongArray(2)
+    private var stepsSeen = LongArray(2)
 
     /** Сверки графов тика после заливок: годен как есть, поправлен (узлов), негоден, записей всего. */
     private fun graphCounts(): LongArray = chain?.let { longArrayOf(it.graphsKept, it.graphsUpdated, it.nodesUpdated, it.graphsStale, it.captures) }
@@ -317,6 +321,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         chain?.let {
             exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
             graphsSeen = graphCounts()
+            stepsSeen = longArrayOf(it.exportCache.reused, it.exportCache.built)
         }
         gpu?.let { bytesSeen = it.uploadBytes }
         chain?.close(); chain = null
