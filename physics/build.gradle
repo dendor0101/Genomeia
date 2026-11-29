@@ -203,6 +203,10 @@ test {
   if (cargo != null) {
     dependsOn 'cargoBuild'
     systemProperty 'genomeia.physics.native', physicsNativeLib.absolutePath
+    // Библиотека Rust — вход тестов ПО СОДЕРЖИМОМУ (29.11.2026, нашла merge-float): путь в системном свойстве Gradle
+    // сравнивает как строку, и после правки только кода Rust cargoBuild пересобирал библиотеку, а :physics:test
+    // оставался «актуальным» — сверки Kotlin–Rust не гонялись против новой библиотеки, а проверка выглядела зелёной.
+    inputs.files(physicsNativeLib).withPropertyName('rustLibrary').withPathSensitivity(PathSensitivity.NONE)
   }
   // Сверка гоняет миры по 10k+ частиц в двух реализациях сразу.
   maxHeapSize = '2g'
