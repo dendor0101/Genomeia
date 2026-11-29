@@ -331,11 +331,17 @@ class PhysicsWorld(
      * bodyMuscleFirst — меняются. Производные структуры собираются заново, как при
      * загрузке, — даже если удалять нечего. Зовётся между тиками.
      */
-    fun compact() = mirrored({ it.compact() }) {
+    fun compact() = mirrored({ it.compact() }) { compactKotlin(canonical = false) }
+
+    /**
+     * [canonical] — производное полной сборкой, как при чтении снимка (запись снимка, [writeKotlin]); иначе блоки решателя
+     * переезжают (закон «всё локально», 30.11.2026: уплотнение — перенумерация, BlockTransfer.kt).
+     */
+    private fun compactKotlin(canonical: Boolean) {
         val removed = BooleanArray(state.n)
         for (id in 0 until bodyIds) if (bodyStateOf[id].toInt() == 2)
             java.util.Arrays.fill(removed, bodyFirstOf[id], bodyFirstOf[id] + bodyCountOf[id], true)
-        state.compactWorld(removed)
+        state.compactWorld(removed, canonical)
         var particlesBefore = 0; var musclesBefore = 0
         for (id in 0 until bodyIds) when (bodyStateOf[id].toInt()) {
             1 -> { bodyFirstOf[id] -= particlesBefore; bodyMuscleFirstOf[id] -= musclesBefore }
@@ -625,7 +631,7 @@ class PhysicsWorld(
 
     private fun writeKotlin(out: java.io.DataOutput) {
         require(state.n > 0) { "пустой мир не пишется" }
-        compact()     // и журналы событий: номера частиц в них — до уплотнения
+        compactKotlin(canonical = true)     // и журналы событий: номера частиц в них — до уплотнения
         out.writeInt(SNAPSHOT_MAGIC); out.writeInt(SNAPSHOT_VERSION)
         out.writeUTF(materialKey())
         val scale = state.worldScale!!

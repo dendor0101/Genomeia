@@ -79,6 +79,31 @@ private val fields = ("n px py prevX prevY vx vy invMass restInvMass matchWeight
     "cellUnborn conGrowTarget triGrowTarget growEdges growEdgeN growTris growTriN").split(' ')
 
 /**
+ * Живая длина рабочих списков решателя: поле → поле с числом записей. За длиной — ёмкость (Capacity.kt) и остатки сдвигов
+ * на месте (упаковка по месту и уплотнение, 28–29.11.2026): у двух миров с разной историей они разные, а на следующие тики
+ * не влияют — новое тело пишет свои записи само. До 30.11 сверка шла с отбросом хвоста нулей, и CompactCheck падал на
+ * этих хвостах.
+ */
+internal val liveOf: Map<String, String> = buildMap {
+    for (f in "conA conB conRest conMuscle conEdge conHold linkTorn conDead conGrowTarget".split(' ')) put(f, "conCount")
+    for (f in "triA triB triC triRestArea2 triId triMuscle triHold triGrowTarget".split(' ')) put(f, "triCount")
+    for (f in "lnkA lnkB lnkEdge".split(' ')) put(f, "lnkCount")
+    for (f in "bendA bendB bendRest bendLevel".split(' ')) put(f, "bendCount")
+    for (f in "boundA boundB boundOpp".split(' ')) put(f, "boundCount")
+    put("growEdges", "growEdgeN"); put("growTris", "growTriN"); put("tearQueue", "tearQueueN")
+}
+
+/** Первые [count] элементов массива [v] (короче — весь). */
+internal fun liveCopy(v: Any, count: Int): Any = when (v) {
+    is IntArray -> v.copyOf(minOf(count, v.size))
+    is FloatArray -> v.copyOf(minOf(count, v.size))
+    is BooleanArray -> v.copyOf(minOf(count, v.size))
+    is ByteArray -> v.copyOf(minOf(count, v.size))
+    is LongArray -> v.copyOf(minOf(count, v.size))
+    else -> v
+}
+
+/**
  * Снимок состояния решателя по отражению: поля из списка (по живой длине, а не по
  * ёмкости — ёмкость массивов у двух миров законно разная) и вложенные объекты
  * топологии, контактов, контура, сна и блоков.
@@ -96,7 +121,8 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
     for (name in fields) {
         val v = field(state, name)
         if (v === Unit) continue
-        result[name] = digestLive(v, state)
+        val count = liveOf[name]?.let { field(state, it) as Int }
+        result[name] = digestLive(if (count != null && v != null) liveCopy(v, count) else v, state)
     }
     fun nested(prefix: String, value: Any?, depth: Int) {
         if (value == null || depth > 3) return
@@ -111,6 +137,10 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
             f.isAccessible = true
             val v = f.get(value) ?: continue
             val key = "$prefix.${f.name}"
+            // Список со счётчиком рядом (поле «имяN», например contacts.pending и pendingN): живая часть — до счётчика, за
+            // ним остатки прошлых подшагов (30.11.2026; счётчик сверяется отдельно).
+            val live = (v as? IntArray)?.let { arr -> liveCounter(value, f.name)?.let { arr.copyOf(minOf(it, arr.size)) } }
+            if (live != null) { result[key] = digestLive(live, state); continue }
             if (v is Number || v is Boolean || v.javaClass.isArray) {
                 if (v is Array<*> && v.isNotEmpty() && v[0] !is DoubleArray && v[0] !is FloatArray && v[0] !is IntArray) continue
                 result[key] = digestLive(v, state)
@@ -124,6 +154,17 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
     nested("localBoundary", state.localBoundary, 0)
     nested("sleep", state.sleep, 0)
     return result
+}
+
+/** Счётчик живой части списка [name] у [owner] — целое поле «[name]N» того же класса, если оно есть. */
+private fun liveCounter(owner: Any, name: String): Int? {
+    var c: Class<*>? = owner.javaClass
+    while (c != null) {
+        val f = try { c.getDeclaredField(name + "N") } catch (_: NoSuchFieldException) { null }
+        if (f != null && f.type == Int::class.javaPrimitiveType) return f.apply { isAccessible = true }.getInt(owner)
+        c = c.superclass
+    }
+    return null
 }
 
 /**

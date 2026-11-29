@@ -42,14 +42,20 @@ internal fun BodyState.subLap(k: Int) {
  * их рёбра, треугольники, связи, кости, мышцы и организмы не задевают остальные).
  * Зовётся между тиками. Стоимость — порядка мира: проход по всем массивам и пересборка
  * производного, как при загрузке, но без запекания пар покоя.
+ *
+ * [canonical] — производное полной сборкой, как при загрузке снимка (запись снимка: «известная точка»). Иначе
+ * (удаление тел, закон «всё локально» с 30.11.2026) блоки решателя переезжают с раскраской (BlockTransfer.kt).
  */
-internal fun BodyState.compactWorld(removed: BooleanArray) {
+internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = false) {
     // Отложенные разрывы удалённого тела (removeBody) доигрываются сейчас: тогда в рабочих
     // списках не остаётся его записей, и очередь разрывов пуста.
     var lapT = System.nanoTime()
     fun lap(k: Int) { val now = System.nanoTime(); dbgCompactNs[k] = now - lapT; lapT = now }
     if (tearsPending) rebuildTimed()
     splitDirtyBones()
+    // Блоки — в прежних номерах до самого переноса: дальше их никто не правит (номера списков уже новые).
+    val oldBlocks = if (canonical) null else constraintBlocks
+    constraintBlocks = null
     lap(0)
     val nOld = n
     require(removed.size >= nOld) { "removed — по частице мира" }
@@ -161,8 +167,13 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     // --- рабочие списки: ёмкость по полному описанию, как при загрузке, хвост пуст ---
     subLap(0)
     compactLinks(pNew, eNew)
-    compactConstraints(pNew, eNew, mNew, def.linkCount)
-    compactTriangleList(pNew, tNew, mNew)
+    val conOld = conCount; val triOld = triCount
+    val conRuns = compactConstraints(pNew, eNew, mNew, def.linkCount)
+    val triRuns = compactTriangleList(pNew, tNew, mNew)
+    val maps = oldBlocks?.let {
+        CompactMaps(it, pNew, nOld, IntArray(conOld).also { m -> conRuns.mapInto(m, conOld) },
+            IntArray(triOld).also { m -> triRuns.mapInto(m, triOld) }, bNew)
+    }
     // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
     // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0
@@ -191,7 +202,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     lap(3)
     restPairs = restPairs?.keep(pNew, nNew)
     sleep.compact(oNew, orgCount, pNew, n)
-    rebuildDerived(localSurface, pNew, ::lap)
+    rebuildDerived(localSurface, pNew, ::lap, maps)
 }
 
 /**
@@ -204,9 +215,10 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
  *
  * [oldSurface] с [pNew] — строки поверхности переезжают фильтром (уплотнение); null —
  * поверхность считается заново по всем клеткам (загрузка; CompactCheck сверяет, что это
- * одно и то же).
+ * одно и то же). [transfer] — блоки решателя переносом (BlockTransfer.kt), null — полной сборкой.
  */
-internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?, lap: (Int) -> Unit = {}) {
+internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?, lap: (Int) -> Unit = {},
+                                      transfer: CompactMaps? = null) {
     subLap(-1)
     fractureOrientation = FractureOrientation(body, baked)
     conOfEdge = IntArray(baked.edgeCount).also { java.util.Arrays.fill(it, -1) }
@@ -283,7 +295,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     subLap(5)
     planSweepLazily()
     constraintBlocks = null
-    initializeConstraintBlocks()
+    if (transfer != null) transferConstraintBlocks(transfer.blocks, transfer) else initializeConstraintBlocks()
     subLap(6)
     // Номера рёбер новые (уплотнение) или прочитаны заново (снимок): указатель временных связей роста — заново.
     rebuildTempRetire()
@@ -355,8 +367,8 @@ private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray) {
     lnkCount = runs.kept
 }
 
-/** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. */
-private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: IntArray, cap: Int) {
+/** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. Куски — для переноса блоков. */
+private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: IntArray, cap: Int): KeptRuns {
     val grow = if (conGrowTarget.isNotEmpty()) FloatArray(cap) else conGrowTarget
     val growAge = if (conGrowAge.isNotEmpty()) ByteArray(cap) else conGrowAge
     val holdOn = conHold.isNotEmpty()
@@ -383,10 +395,11 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
     // Граница и сухожилие — заново по оставшимся (rebuildDerived); прежде — новые массивы, хвост — false.
     java.util.Arrays.fill(conBoundary, false); java.util.Arrays.fill(conTendon, false)
     conCount = m
+    return runs
 }
 
-/** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. */
-private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray) {
+/** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. Куски — для переноса блоков. */
+private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray): KeptRuns {
     val holdOn = triHold.isNotEmpty()
     val runs = KeptRuns()
     val tA = triA; val ids = triId
@@ -406,6 +419,7 @@ private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: 
     java.util.Arrays.fill(triInverted, m, triInverted.size, false)
     if (holdOn) java.util.Arrays.fill(triHold, m, triHold.size, 0)
     triCount = m
+    return runs
 }
 
 /** Номера в значениях [a] на [0, count) — по карте [values]; −1 остаётся −1 (кость, мышца, организм частицы). */
@@ -446,6 +460,12 @@ internal class KeptRuns {
             while (i < size && map[i] >= 0) i++
             add(f, i - f)
         }
+    }
+
+    /** Карта номеров на [0, size): [dst][прежний] — новый или −1 (перенос блоков решателя, BlockTransfer.kt). */
+    fun mapInto(dst: IntArray, size: Int) {
+        java.util.Arrays.fill(dst, 0, size, -1)
+        for (k in 0 until count) { val f = from[k]; val t = to[k]; for (j in 0 until len[k]) dst[f + j] = t + j }
     }
 
     /** Массив любого примитивного типа — кусками вниз. */

@@ -49,7 +49,10 @@ fun main(args: Array<String>) {
     val bytes = write(w)
     val l = read(bytes, config, null)
     val lp = read(bytes, config, PhysicsWorkers.shared(workers))
-    var ok = sameFields(w, l, "после чтения")
+    // Поля и биты — порознь: разошедшееся поле печатается, а тики идут дальше, чтобы было видно, расходятся ли миры
+    // (до 30.11.2026 расхождение полей обрывало проверку до первого тика, и о битах она молчала).
+    var fieldsOk = sameFields(w, l, "после чтения")
+    var ok = true
     var l2: PhysicsWorld? = null
     var worlds = listOf(w, l, lp)
     for (k in 1..after) {
@@ -58,7 +61,7 @@ fun main(args: Array<String>) {
             // Второе поколение: пишут все (запись каноническая и в пишущем), L2 — из снимка L.
             write(w); write(lp)
             val again = read(write(l), config, null)
-            ok = sameFields(l, again, "второе поколение")
+            fieldsOk = sameFields(l, again, "второе поколение") && fieldsOk
             l2 = again; worlds = listOf(w, l, lp, again)
         }
         sc.tick(worlds)
@@ -68,10 +71,12 @@ fun main(args: Array<String>) {
             ok = false
         }
     }
+    println("SNAPSHOT: поля после чтения ${if (fieldsOk) "совпали" else "разошлись (выше)"}")
     val st = w.state
     println("SNAPSHOT: снимок ${bytes.size / 1024} КБ на тике $snapAt, ${w.particleCount} частиц, организмов ${w.organismCount}, " +
         "порвано ${st.tornTotal}, свободных ${w.freeCount}, нерождённых ${(0 until w.particleCount).count { w.isUnborn(it) }}, " +
         "дальше $after тиков W = L = Lp${if (l2 != null) " = L2" else ""} побитово: $ok")
+    ok = ok && fieldsOk
     println(if (ok) "SNAPSHOT OK" else "SNAPSHOT FAILED")
     if (!ok) kotlin.system.exitProcess(1)
 }
@@ -241,6 +246,17 @@ private fun digestAll(root: BodyState): Map<String, Long> {
                     // Список пределов контура: живая часть — count, хвост за ней reset не чистит.
                     key == "state.boundaryLinkLimits.ids" -> out[key] = digest((v as IntArray).copyOf(f.declaringClass
                         .getDeclaredField("count").apply { isAccessible = true }.getInt(o)))
+                    // Рабочие списки решателя — по живой длине (AppendCheck.liveOf; 30.11.2026).
+                    path == "state" && f.name in liveOf && v.javaClass.isArray -> {
+                        val countField = liveOf.getValue(f.name)
+                        var cc: Class<*>? = o.javaClass
+                        var count = -1
+                        while (cc != null && count < 0) {
+                            try { count = cc.getDeclaredField(countField).apply { isAccessible = true }.getInt(o) } catch (_: NoSuchFieldException) {}
+                            cc = cc.superclass
+                        }
+                        out[key] = digest(if (count >= 0) liveCopy(v, count) else v)
+                    }
                     v is Number || v is Boolean -> out[key] = digest(v)
                     v.javaClass.isArray -> out[key] = digest(v)
                     v.javaClass.packageName.startsWith("io.github.some_example_name.physics") -> visit(key, v, depth + 1)
