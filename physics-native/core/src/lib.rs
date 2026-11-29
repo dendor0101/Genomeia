@@ -2,6 +2,7 @@
 //! Kotlin — эталон: те же порядок операций с плавающей точкой, те же типы (float, а где в Kotlin double — f64),
 //! без FMA и fast-math. Статус переноса по файлам — RUST_PORT.md в корне репозитория.
 
+pub mod capacity;
 pub mod config;
 pub mod contacts;
 pub mod damage;

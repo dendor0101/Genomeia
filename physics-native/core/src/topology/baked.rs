@@ -4,6 +4,7 @@
 //! Описание тела здесь не хранится: методы, которым оно нужно, получают его параметром
 //! (в Kotlin это поле `body`, общее с BodyState, — та же единственная копия).
 
+use crate::capacity::cap_vec;
 use crate::definition::BodyDefinition;
 use crate::jmath::{coerce_inf, sqrtf, strict_acos};
 
@@ -590,12 +591,13 @@ impl BakedTopology {
             }
         }
         self.edge_count = m;
-        self.edge_keys = vec![0; m];
-        self.use_init = vec![0; m];
-        self.tri_use = vec![0; m];
-        self.edge_dead = vec![false; m];
-        self.edge_unborn = vec![false; if old.edge_unborn.len() >= old.edge_count { m } else { 0 }];
-        self.edge_tri_start = vec![0; m + 1];
+        // С запасом ёмкости (crate::capacity): следующее новое тело дописывает рёбра и треугольники без копии всех.
+        self.edge_keys = cap_vec(0, m);
+        self.use_init = cap_vec(0, m);
+        self.tri_use = cap_vec(0, m);
+        self.edge_dead = cap_vec(false, m);
+        self.edge_unborn = cap_vec(false, if old.edge_unborn.len() >= old.edge_count { m } else { 0 });
+        self.edge_tri_start = cap_vec(0, m + 1);
         for e in 0..old.edge_count {
             let k = e_new[e];
             if k < 0 {
@@ -611,7 +613,7 @@ impl BakedTopology {
             }
             self.edge_tri_start[k + 1] = self.edge_tri_start[k] + (old.edge_tri_start[e + 1] - old.edge_tri_start[e]);
         }
-        self.edge_tris = vec![0; self.edge_tri_start[m] as usize];
+        self.edge_tris = cap_vec(0, self.edge_tri_start[m] as usize);
         for e in 0..old.edge_count {
             let k = e_new[e];
             if k < 0 {
@@ -623,7 +625,7 @@ impl BakedTopology {
                 w += 1;
             }
         }
-        self.link_edge = vec![0; body.link_count()];
+        self.link_edge = cap_vec(0, body.link_count());
         {
             let mut l = 0usize;
             for o in 0..link_kept.len() {
@@ -633,11 +635,11 @@ impl BakedTopology {
                 }
             }
         }
-        self.tri_edge = vec![0; tc * 3];
-        self.rest_angles = vec![0.0; tc * 3];
-        self.tri_alive = vec![false; tc];
-        self.inverted_ticks = vec![0; tc];
-        self.tri_unborn = vec![false; if old.tri_unborn.len() >= old_body.tri_count() { tc } else { 0 }];
+        self.tri_edge = cap_vec(0, tc * 3);
+        self.rest_angles = cap_vec(0.0, tc * 3);
+        self.tri_alive = cap_vec(false, tc);
+        self.inverted_ticks = cap_vec(0, tc);
+        self.tri_unborn = cap_vec(false, if old.tri_unborn.len() >= old_body.tri_count() { tc } else { 0 });
         for t in 0..old_body.tri_count() {
             let k = t_new[t];
             if k < 0 {
@@ -655,8 +657,8 @@ impl BakedTopology {
                 self.tri_unborn[k] = old.tri_unborn[t];
             }
         }
-        self.vert_start = vec![0; n + 1];
-        self.vertex_tri_start = vec![0; n + 1];
+        self.vert_start = cap_vec(0, n + 1);
+        self.vertex_tri_start = cap_vec(0, n + 1);
         for i in 0..old_body.count() {
             let j = p_new[i];
             if j < 0 {
@@ -667,9 +669,9 @@ impl BakedTopology {
             self.vertex_tri_start[j + 1] =
                 self.vertex_tri_start[j] + (old.vertex_tri_start[i + 1] - old.vertex_tri_start[i]);
         }
-        self.vert_other = vec![0; self.vert_start[n] as usize];
-        self.vert_edge = vec![0; self.vert_start[n] as usize];
-        self.vertex_triangles = vec![0; self.vertex_tri_start[n] as usize];
+        self.vert_other = cap_vec(0, self.vert_start[n] as usize);
+        self.vert_edge = cap_vec(0, self.vert_start[n] as usize);
+        self.vertex_triangles = cap_vec(0, self.vertex_tri_start[n] as usize);
         for i in 0..old_body.count() {
             let j = p_new[i];
             if j < 0 {
@@ -702,8 +704,8 @@ impl BakedTopology {
                 self.bare_edges += 1;
             }
         }
-        self.dirty_vertices = vec![0; n];
-        self.dirty = vec![false; n];
+        self.dirty_vertices = cap_vec(0, n);
+        self.dirty = cap_vec(false, n);
         self.dirty_count = 0;
     }
 
