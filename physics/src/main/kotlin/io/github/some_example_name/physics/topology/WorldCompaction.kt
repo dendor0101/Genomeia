@@ -400,12 +400,17 @@ private fun remapValues(a: IntArray, count: Int, values: IntArray) {
  * [to[k], …), по порядку и без зазоров, всего [kept]. Места только уменьшаются (to ≤ from), куски идут по возрастанию,
  * поэтому сдвиг на месте ничего не затирает до чтения (System.arraycopy сам разбирает перекрытие внутри куска).
  */
-private class KeptRuns {
+internal class KeptRuns {
     var count = 0; private set
     var kept = 0; private set
     private var from = IntArray(16)
     private var to = IntArray(16)
     private var len = IntArray(16)
+
+    /** Кусок [k]: прежнее начало, новое начало, длина (топология строит по ним строки, BakedTopology.compactFrom). */
+    fun runFrom(k: Int): Int = from[k]
+    fun runTo(k: Int): Int = to[k]
+    fun runLen(k: Int): Int = len[k]
 
     fun add(f: Int, l: Int) {
         if (count == from.size) { from = from.copyOf(count * 2); to = to.copyOf(count * 2); len = len.copyOf(count * 2) }
