@@ -293,7 +293,11 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     private inline fun typedShadow(kind: Int, n: Int, make: (Int) -> Any, grow: (Any, Int) -> Any, size: (Any) -> Int): Any {
         val k = next - 1
         val old = shadow[k]
-        if (shadowKind[k] != kind || old == null) { shadowLen[k] = -1; shadowKind[k] = kind; return make(maxOf(n, 16)).also { shadow[k] = it } }
+        // Слот в этой заливке — другого вида, чем в прошлой (у касаний набор массивов зависит от режима): копии нет.
+        if (shadowKind[k] != kind || old == null) {
+            (old as? java.nio.ByteBuffer)?.let { MemoryUtil.memFree(it) }
+            shadowLen[k] = -1; shadowKind[k] = kind; return make(maxOf(n, 16)).also { shadow[k] = it }
+        }
         if (size(old) < n) return grow(old, maxOf(n, size(old) + size(old) / 8)).also { shadow[k] = it }
         return old
     }
@@ -332,7 +336,8 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     /** Сверка байт массива в [scratch] ([bytes] байт) с байтовой копией слота (float и double — биты как есть). */
     private fun rawDiff(p: Long, bytes: Int) {
         val k = next - 1
-        if (shadowKind[k] != SH_RAW) { shadowLen[k] = -1; shadowKind[k] = SH_RAW }
+        // Слот в прошлой заливке был другого вида (массив int или байт JVM): копии нет.
+        if (shadowKind[k] != SH_RAW) { shadowLen[k] = -1; shadowKind[k] = SH_RAW; if (shadow[k] !is java.nio.ByteBuffer) shadow[k] = null }
         var sh = shadow[k] as java.nio.ByteBuffer?
         if (sh == null || sh.capacity() < bytes) {
             val grown = MemoryUtil.memAlloc(maxOf(bytes, room[k].toInt(), 16))
