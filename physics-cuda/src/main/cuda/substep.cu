@@ -33,6 +33,10 @@
 
 // Field order is the layout the host writes (CudaSubstep.writeWorld): all pointers first (8 bytes each), then ints,
 // then floats (4 bytes each). Keep both in the same order; world_probe checks the ends of each group.
+//
+// A span of a bucket (the steps of a stage, the limit list, the bones) or of an organism (its pairs) is X[b] until
+// XEnd[b]. With the contiguous layout of a whole upload XEnd is X shifted by one; the plans of the buckets can also lie on
+// the card in places of their own, then XEnd is an array of its own (the world is patched bucket by bucket, 29.11).
 struct DeviceWorld {
     // particles
     float* px; float* py; float* prevX; float* prevY; float* vx; float* vy;
@@ -44,24 +48,24 @@ struct DeviceWorld {
     const int* conA; const int* conB; float* conRest; const int* conMuscle; const unsigned char* conDead;
     const unsigned char* conBoundary; float* conCellScale; float* conSoftness; float* conFiberC2;
     float* muscleScaleOf; float* conGrowTarget; const unsigned char* conTendon;
-    const int* linkGroup; const int* linkGroupStart; const int* linkItems;
+    const int* linkGroup; const int* linkGroupEnd; const int* linkGroupStart; const int* linkItems;
     // triangle areas (rest area, cell scale, softness and fiber - the same)
     const int* triA; const int* triB; const int* triC; float* triRest2; const int* triMuscle;
     float* triCellScale; float* triSoftness; const unsigned char* triAliveById; const int* triId;
     unsigned char* triFiberById;
-    const int* areaGroup; const int* areaGroupStart; const int* areaItems;
+    const int* areaGroup; const int* areaGroupEnd; const int* areaGroupStart; const int* areaItems;
     // bends
     const int* bendA; const int* bendB; const float* bendRest;
-    const int* bendGroup; const int* bendGroupStart; const int* bendItems;
+    const int* bendGroup; const int* bendGroupEnd; const int* bendGroupStart; const int* bendItems;
     // flaps
     const int* flapA; const int* flapB; const int* flapV; const float* flapRest; const float* contactRamp;
     const float* bodyX; const float* bodyY;
-    const int* flapGroup; const int* flapGroupStart; const int* flapItems;
+    const int* flapGroup; const int* flapGroupEnd; const int* flapGroupStart; const int* flapItems;
     // bones
-    const int* boneStart; const int* boneList; const int* memberStart; const int* members;
+    const int* boneStart; const int* boneEnd; const int* boneList; const int* memberStart; const int* members;
     const float* boneQx; const float* boneQy; const float* matchWeight; float* boneDx; float* boneDy;
     // length limits: the list of each bucket (BlockIndex.dense order) at limStart[b]; its near list at the same offset
-    const int* limStart; const int* limItems; int* nearItems; int* nearCount;
+    const int* limStart; const int* limEnd; const int* limItems; int* nearItems; int* nearCount;
     // results
     int* err; int* eventAt; int* capHits;
     // velocities and medium (piece 2): awake particles, drag scale, grip, the momentum accounting of the tick, statistics
@@ -69,14 +73,14 @@ struct DeviceWorld {
     const float* cellGrip; const float* cellHomeCompliance; const float* cellHomeX; const float* cellHomeY;
     float* beforeX; float* beforeY; double* targetX; double* targetY; double* targetL;
     int* speedCapHits; int* peakSpeed2;
-    const int* viscGroup; const int* viscGroupStart; const int* viscItems;
+    const int* viscGroup; const int* viscGroupEnd; const int* viscGroupStart; const int* viscItems;
     // medium drag once a tick (piece 2b): per particle, per organism, pairs "chunk x organism", contour edges by buckets
     const int* organismOf; float* jitterX; float* jitterY; float* anchorX; float* anchorY;
     const float* organismMass; float* flowVX; float* flowVY; float* comAccX; float* comAccY; const unsigned char* calmZero;
     float* orgDrift2;
-    const int* pairOrg; const int* pairFrom; const int* pairTo; const int* orgPairStart;
+    const int* pairOrg; const int* pairFrom; const int* pairTo; const int* orgPairStart; const int* orgPairEnd;
     double* pairSumX; double* pairSumY; unsigned char* pairHas; float* pairDrift;
-    const int* edgeGroup; const int* edgeGroupStart; const int* edgeItems; const int* boundA; const int* boundB;
+    const int* edgeGroup; const int* edgeGroupEnd; const int* edgeGroupStart; const int* edgeItems; const int* boundA; const int* boundB;
     // momentum accounting of the tick (piece 3; groups merged by contacts - piece 5e): groups (root per particle, first
     // particle per organism), the group sums by root particle as in TickMomentum; the chunks of the sums (PassChunks) with
     // the runs "chunk x group" (root, 6 momentum sums - then the inertia in the first, blocking), the last particle of
@@ -87,7 +91,7 @@ struct DeviceWorld {
     const int* chunkFrom; const int* chunkTo; int* chunkRuns; int* runRoot; double* runSum; unsigned char* runBlocked;
     int* groupLast;
     // orientation of the contour (piece 5a): edges with their inner vertex by buckets, in steps; turned triangles counted
-    const int* orientGroup; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
+    const int* orientGroup; const int* orientGroupEnd; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
     const signed char* orientation; int* orientHits;
     // particles of the contacts of this substep and their whole bones (markVelocityTouched, piece 5d): the fast velocity
     // pass finishes them after the restitution
@@ -288,7 +292,7 @@ __device__ __forceinline__ IntegrateData integrateData() {
 template <class V>
 __device__ __forceinline__ void stepsAreas(const V& v, int b) {
     const AreaData A = areaData();
-    for (int g = W.areaGroup[b]; g < W.areaGroup[b + 1]; g++) {
+    for (int g = W.areaGroup[b]; g < W.areaGroupEnd[b]; g++) {
         areaStep(v, W.areaItems, W.areaGroupStart[g], W.areaGroupStart[g + 1], A, W.err);
         __syncthreads();
     }
@@ -297,7 +301,7 @@ __device__ __forceinline__ void stepsAreas(const V& v, int b) {
 template <class V>
 __device__ __forceinline__ void stepsBends(const V& v, int b) {
     const BendData B = bendData();
-    for (int g = W.bendGroup[b]; g < W.bendGroup[b + 1]; g++) {
+    for (int g = W.bendGroup[b]; g < W.bendGroupEnd[b]; g++) {
         bendStep(v, W.bendItems, W.bendGroupStart[g], W.bendGroupStart[g + 1], B);
         __syncthreads();
     }
@@ -306,7 +310,7 @@ __device__ __forceinline__ void stepsBends(const V& v, int b) {
 template <class V>
 __device__ __forceinline__ void stepsFlaps(const V& v, int b) {
     const FlapData F = flapData();
-    for (int g = W.flapGroup[b]; g < W.flapGroup[b + 1]; g++) {
+    for (int g = W.flapGroup[b]; g < W.flapGroupEnd[b]; g++) {
         flapStep(v, W.flapItems, W.flapGroupStart[g], W.flapGroupStart[g + 1], F);
         __syncthreads();
     }
@@ -319,7 +323,7 @@ __device__ __forceinline__ bool limits(const V& v, int b, int stage, unsigned ch
     const LimitData D = limitData();
     const int at = W.limStart[b];
     const int* items = W.limItems + at;
-    int count = W.limStart[b + 1] - at;
+    int count = W.limEnd[b] - at;
     bool collect = false;
     if (stage == STAGE_LIMITS_EARLY) collect = true;
     else if (stage == STAGE_LIMITS_LATE) {
@@ -365,7 +369,7 @@ __device__ __forceinline__ bool stage(const V& v, int b, int which, bool backwar
     switch (which) {
         case STAGE_LINKS: {
             const LinkData L = linkData();
-            linkSteps(v, W.linkGroup, W.linkGroupStart, W.linkItems, b, backwards, L, W.err);
+            linkSteps(v, W.linkGroup, W.linkGroupEnd, W.linkGroupStart, W.linkItems, b, backwards, L, W.err);
             return true;
         }
         case STAGE_FLAPS: stepsFlaps(v, b); return true;
@@ -374,7 +378,7 @@ __device__ __forceinline__ bool stage(const V& v, int b, int which, bool backwar
         case STAGE_BONES: {
             const BoneData B = boneData();
             __syncthreads(); // the scratch of the bones is the scratch of the limits: the last limit pass is read out
-            bonesCoop(v, W.boneList, W.boneStart[b], W.boneStart[b + 1], B, S.bone);
+            bonesCoop(v, W.boneList, W.boneStart[b], W.boneEnd[b], B, S.bone);
             return true;
         }
         case STAGE_LIMITS_EARLY: case STAGE_LIMITS_LATE: case STAGE_LIMITS_GLOBAL:
@@ -554,7 +558,7 @@ extern "C" __global__ void viscosity_pass(int seams) {
     ViscData D;
     D.conA = W.conA; D.conB = W.conB; D.conDead = W.conDead; D.invMass = W.invMass; D.px = W.px; D.py = W.py;
     D.vx = W.vx; D.vy = W.vy; D.k = W.viscK;
-    for (int g = W.viscGroup[b]; g < W.viscGroup[b + 1]; g++) {
+    for (int g = W.viscGroup[b]; g < W.viscGroupEnd[b]; g++) {
         viscStep(W.viscItems, W.viscGroupStart[g], W.viscGroupStart[g + 1], D);
         __syncthreads();
     }
@@ -627,7 +631,7 @@ extern "C" __global__ void drag_flow() {
     const int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= W.organismCount) return;
     float drift = 0.0f, ax = 0.0f, ay = 0.0f;
-    for (int p = W.orgPairStart[o]; p < W.orgPairStart[o + 1]; p++) {
+    for (int p = W.orgPairStart[o]; p < W.orgPairEnd[o]; p++) {
         if (W.pairDrift[p] > drift) drift = W.pairDrift[p];
         if (W.pairHas[p]) {
             ax = __fadd_rn(ax, __double2float_rn(W.pairSumX[p]));
@@ -684,7 +688,7 @@ extern "C" __global__ void drag_edges_blocks() {
     __syncthreads();
     const EdgeShared v = {sx, sy, svx, svy, first};
     const EdgeData D = edgeData();
-    for (int s = W.edgeGroup[b]; s < W.edgeGroup[b + 1]; s++) {
+    for (int s = W.edgeGroup[b]; s < W.edgeGroupEnd[b]; s++) {
         dragEdgeStep(v, W.edgeItems, W.edgeGroupStart[s], W.edgeGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -697,7 +701,7 @@ extern "C" __global__ void drag_edges_seams() {
     if (!W.dragOn || !W.active[b]) return;
     const EdgeGlobal v = {W.px, W.py, W.vx, W.vy};
     const EdgeData D = edgeData();
-    for (int s = W.edgeGroup[b]; s < W.edgeGroup[b + 1]; s++) {
+    for (int s = W.edgeGroup[b]; s < W.edgeGroupEnd[b]; s++) {
         dragEdgeStep(v, W.edgeItems, W.edgeGroupStart[s], W.edgeGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -716,7 +720,7 @@ extern "C" __global__ void momentum_first() {
     const int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= W.organismCount) return;
     int first = -1;
-    for (int p = W.orgPairStart[o]; p < W.orgPairStart[o + 1] && first < 0; p++) {
+    for (int p = W.orgPairStart[o]; p < W.orgPairEnd[o] && first < 0; p++) {
         for (int i = W.pairFrom[p]; i < W.pairTo[p]; i++) {
             if (W.organismOf[i] == o && !W.outside[i]) { first = i; break; }
         }
@@ -1091,7 +1095,7 @@ __device__ __forceinline__ OrientData orientData() {
 // steps cost a barrier each: orient_blocks 3.8 ms a tick, 28.11).
 __device__ __forceinline__ bool orientAny(int b, const OrientData& D) {
     int any = 0;
-    const int from = W.orientGroupStart[W.orientGroup[b]], to = W.orientGroupStart[W.orientGroup[b + 1]];
+    const int from = W.orientGroupStart[W.orientGroup[b]], to = W.orientGroupStart[W.orientGroupEnd[b]];
     for (int x = from + threadIdx.x; x < to && !any; x += blockDim.x) {
         const int k = W.orientItems[x];
         const int gc = D.opp[k];
@@ -1118,7 +1122,7 @@ extern "C" __global__ void orient_blocks() {
     if (!loadBlock(b, false, sx, sy, sw, sdirty, &first, &count)) return;
     const SharedView v = {sx, sy, sw, first};
     const OrientData D = orientData();
-    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+    for (int s = W.orientGroup[b]; s < W.orientGroupEnd[b]; s++) {
         orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -1132,7 +1136,7 @@ extern "C" __global__ void orient_seams() {
     const OrientData D = orientData();
     if (!orientAny(b, D)) return;
     const GlobalView v = {W.px, W.py, W.invMass};
-    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+    for (int s = W.orientGroup[b]; s < W.orientGroupEnd[b]; s++) {
         orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
         __syncthreads();
     }

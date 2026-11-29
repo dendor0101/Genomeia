@@ -238,6 +238,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         fun bz(count: Int) = worldPool.zeros(count.toLong()).also { p.add(it) }
         fun dz(count: Int) = worldPool.zeros(8L * count).also { p.add(it) }
         fun ifill(count: Int, value: Int) = worldPool.fill32(count, value).also { p.add(it) }
+        // Конец отрезка набора (линии, кости, пары организма): у сплошной раскладки — следующее начало, то есть тот же массив
+        // со сдвигом на одно число (ядра читают его отдельным полем, чтобы планы наборов могли лежать на карте по местам).
+        fun end() { p.add(p.last() + 4L) }
         // Порядок — как поля DeviceWorld в substep.cu.
         // частицы
         dPx = f(e.px); dPy = f(e.py); dPrevX = f(e.prevX); dPrevY = f(e.prevY); dVx = f(e.vx); dVy = f(e.vy)
@@ -250,24 +253,24 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         ci(e.conA); ci(e.conB); dConRest = f(e.conRest); ci(e.conMuscle); cb(e.conDead)
         cb(e.conBoundary); dConCellScale = f(e.conCellScale); f(e.conSoftness); f(e.conFiberC2)
         dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget); cb(e.conTendon)
-        ci(e.links.bucketGroup); ci(e.links.groupStart); ci(e.links.items)
+        ci(e.links.bucketGroup); end(); ci(e.links.groupStart); ci(e.links.items)
         // площади
         ci(e.triA); ci(e.triB); ci(e.triC); dTriRest2 = f(e.triRest2); ci(e.triMuscle)
         dTriCellScale = f(e.triCellScale); f(e.triSoftness); cb(e.triAliveById); ci(e.triId)
         b(e.triFiberById)
-        ci(e.areas.bucketGroup); ci(e.areas.groupStart); ci(e.areas.items)
+        ci(e.areas.bucketGroup); end(); ci(e.areas.groupStart); ci(e.areas.items)
         // изгибы
         ci(e.bendA); ci(e.bendB); cf(e.bendRest)
-        ci(e.bends.bucketGroup); ci(e.bends.groupStart); ci(e.bends.items)
+        ci(e.bends.bucketGroup); end(); ci(e.bends.groupStart); ci(e.bends.items)
         // створки; мягкий старт касаний хост пишет каждый тик (writeGrowth) — целиком
         ci(e.flapA); ci(e.flapB); ci(e.flapV); cf(e.flapRest); dContactRamp = f(e.contactRamp)
         cf(e.bodyX); cf(e.bodyY)
-        ci(e.flaps.bucketGroup); ci(e.flaps.groupStart); ci(e.flaps.items)
+        ci(e.flaps.bucketGroup); end(); ci(e.flaps.groupStart); ci(e.flaps.items)
         // кости
-        ci(e.boneStart); ci(e.boneList); ci(e.memberStart); ci(e.members)
+        ci(e.boneStart); end(); ci(e.boneList); ci(e.memberStart); ci(e.members)
         cf(e.boneQx); cf(e.boneQy); cf(e.matchWeight); fz(e.members.size); fz(e.members.size)
         // пределы длины
-        ci(e.limStart); ci(e.limItems); dNearItems = iz(e.limItems.size); dNearCount = iz(e.bucketCount)
+        ci(e.limStart); end(); ci(e.limItems); dNearItems = iz(e.limItems.size); dNearCount = iz(e.bucketCount)
         // результаты
         dErr = iz(1); dEventAt = ifill(e.bucketCount, -1); dCapHits = iz(1)
         dErrAt = worldPool.zeros(4L * SUBSTEPS) // не поле DeviceWorld: флаги после каждого подшага (err_at)
@@ -277,7 +280,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         cf(v.cellGrip); cf(v.cellHomeCompliance); cf(v.cellHomeX); cf(v.cellHomeY)
         dBeforeX = f(v.beforeX); dBeforeY = f(v.beforeY); dTargetX = d(v.targetX); dTargetY = d(v.targetY); dTargetL = d(v.targetL)
         dSpeedCaps = iz(1); dPeak = iz(1)
-        ci(v.viscosity.bucketGroup); ci(v.viscosity.groupStart); ci(v.viscosity.items)
+        ci(v.viscosity.bucketGroup); end(); ci(v.viscosity.groupStart); ci(v.viscosity.items)
         // сопротивление среды раз в тик; суммы импульса организмов (comAcc) — рабочие: до первого прохода на карте нули;
         // «серия покоя не началась» хост пишет каждый тик (writeCalmZero) — целиком
         val g = e.drag
@@ -286,9 +289,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         cf(g.organismMass); dFlowVX = f(g.flowVX); dFlowVY = f(g.flowVY)
         dComAccX = fz(orgs); dComAccY = fz(orgs); dCalmZero = b(g.calmZero)
         dOrgDrift2 = fz(orgs)
-        ci(g.pairOrg); ci(g.pairFrom); ci(g.pairTo); ci(g.orgPairStart)
+        ci(g.pairOrg); ci(g.pairFrom); ci(g.pairTo); ci(g.orgPairStart); end()
         dz(pairs); dz(pairs); bz(pairs); fz(pairs)
-        ci(g.edges.bucketGroup); ci(g.edges.groupStart); ci(g.edges.items); ci(g.boundA); ci(g.boundB)
+        ci(g.edges.bucketGroup); end(); ci(g.edges.groupStart); ci(g.edges.items); ci(g.boundA); ci(g.boundB)
         // учёт импульса за тик: суммы групп по корню (как у TickMomentum); куски сумм, число отрезков «кусок × группа» в
         // куске и сами отрезки на местах chunkFrom + номер (корень, шесть сумм, удержание) — рабочие; последняя частица
         // группы (−1 — до сплющивания)
@@ -301,7 +304,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         ifill(e.n, -1)
         // ориентация контура
         val o = e.orient
-        ci(o.steps.bucketGroup); ci(o.steps.groupStart); ci(o.steps.items); ci(o.boundOpp); cb(o.orientation)
+        ci(o.steps.bucketGroup); end(); ci(o.steps.groupStart); ci(o.steps.items); ci(o.boundOpp); cb(o.orientation)
         dOrientHits = iz(1)
         // частицы касаний для скоростей (кусок 5г): помечает markTouched, до того — никто
         bz(e.n)

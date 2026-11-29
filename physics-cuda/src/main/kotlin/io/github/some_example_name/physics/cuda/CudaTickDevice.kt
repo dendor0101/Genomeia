@@ -125,7 +125,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
             structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
             constantsStamp = constants
             stale = false
-            tUp = System.nanoTime() - t; timeUpload += tUp; uploadsTimed++
+            tUp = System.nanoTime() - t; timeUpload += tUp; uploadsTimed++; timeUploadAll += tUp
         } else {
             g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
             g.writeCalmZero(st.sleep.calmTicks)
@@ -144,6 +144,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         g.gatherTickResults()
         val tAfter = System.nanoTime()
         timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
+        timeInAll += tGpu - tStart - tUp; timeGpuAll += tAfter - tGpu
         // Первый тик после заливки (с записью графа или сверенным графом) и прочие тики с записью графа.
         if (firstTick) {
             if (c.captures != captures) { timeFirst += tAfter - tGpu; firstTicks++ } else { timeFirstKept += tAfter - tGpu; firstKeptTicks++ }
@@ -157,7 +158,9 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
                 // Kotlin продолжает тик с той же фазы обновления, что у тика целиком (с нечётного разошлись бы биты).
                 val s = g.firstErrStep()
                 val from = s - s % 2
-                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) { timeMid += System.nanoTime() - tAfter; return true }
+                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) {
+                    timeMid += System.nanoTime() - tAfter; timeMidAll += System.nanoTime() - tAfter; return true
+                }
             }
             // Тик целиком считает Kotlin от начала тика: широкая фаза — из снимка карты на начало тика (кусок 29).
             st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
@@ -167,6 +170,7 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
         val tAccepted = System.nanoTime()
         st.finishDeviceTick(c.sweepBackwards)
         timeAccept += tAccepted - tAfter; timeTail += System.nanoTime() - tAccepted
+        timeAcceptAll += tAccepted - tAfter; timeTailAll += System.nanoTime() - tAccepted
         deviceTicks++
         return true
     }
@@ -178,6 +182,14 @@ class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
     private var timeFirst = 0L; private var firstTicks = 0L; private var timeCapture = 0L; private var captureTicks = 0L
     private var timeFirstKept = 0L; private var firstKeptTicks = 0L
     private var midTimed = 0L
+
+    /**
+     * Время по частям с начала работы (нс, только для замеров): заливки, входы тика, тик карты, приём итога, конец тика у
+     * процессора, тики с событием посреди тика; разность двух снимков — цена тиков между ними (стенд событий, CudaEventBench).
+     */
+    fun partsNs(): LongArray = longArrayOf(timeUploadAll, timeInAll, timeGpuAll, timeAcceptAll, timeTailAll, timeMidAll)
+    private var timeUploadAll = 0L; private var timeInAll = 0L; private var timeGpuAll = 0L
+    private var timeAcceptAll = 0L; private var timeTailAll = 0L; private var timeMidAll = 0L
 
     /** Начать замер времени по частям заново (после разогрева: первая заливка и запись графа — разовая цена). */
     fun resetTimes() {

@@ -81,11 +81,13 @@ __device__ __forceinline__ void linkStep(const V& v, const int* items, int from,
     }
 }
 
-// All steps of the links of bucket b: forward, or backward from the last step (sweepBackwards).
+// All steps of the links of bucket b: forward, or backward from the last step (sweepBackwards). The steps of bucket b are
+// group[b] until groupEnd[b]; the items of step g are groupStart[g] until groupStart[g + 1] (the step after the last one of a
+// bucket holds its end): with contiguous buckets groupEnd is group + 1, with buckets in places on the card - its own array.
 template <class V>
-__device__ __forceinline__ void linkSteps(const V& v, const int* group, const int* groupStart, const int* items, int b,
+__device__ __forceinline__ void linkSteps(const V& v, const int* group, const int* groupEnd, const int* groupStart, const int* items, int b,
                                           bool backwards, const LinkData& L, int* err) {
-    const int g0 = group[b], groups = group[b + 1] - g0;
+    const int g0 = group[b], groups = groupEnd[b] - g0;
     for (int s = 0; s < groups; s++) {
         const int g = backwards ? g0 + groups - 1 - s : g0 + s;
         linkStep(v, items, groupStart[g], groupStart[g + 1], L, err);

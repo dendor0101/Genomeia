@@ -42,7 +42,7 @@ extern "C" __global__ void block_links(
     L.conBoundary = conBoundary; L.conCellScale = conCellScale; L.conSoftness = conSoftness; L.conFiberC2 = conFiberC2;
     L.muscleScaleOf = muscleScaleOf; L.fiberSize = fiberSize; L.kind = kind; L.alpha = alpha; L.fiberK = fiberK; L.law = law;
     const SharedView v = {sx, sy, sw, first};
-    linkSteps(v, blockGroup, groupStart, linkOf, b, backwards != 0, L, err);
+    linkSteps(v, blockGroup, blockGroup + 1, groupStart, linkOf, b, backwards != 0, L, err);
     for (int q = threadIdx.x; q < count; q += blockDim.x) {
         px[first + q] = sx[q]; py[first + q] = sy[q];
     }

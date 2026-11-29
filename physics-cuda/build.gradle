@@ -103,6 +103,20 @@ tasks.register('cudaSubstepCheck', JavaExec) {
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
 }
 
+// Цена событий мира на карте (задание автора 29.11: события инкрементально и локально): вызов и шаг после каждого события
+// против шага без событий, сборка мира. Миллион — мимо Gradle под сторожем памяти (-Xmx30g).
+// gradlew --no-daemon :physics-cuda:cudaEventBench -Pcells=20000 -Prounds=8
+tasks.register('cudaEventBench', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: цена событий мира (гибель, разрыв, рождение, свободная частица, новое тело, удаление, уплотнение) — вызов и шаг после'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaEventBenchKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('rounds') ?: '8', project.findProperty('workers') ?: '8']
+}
+
 // Путь классов модуля в build/cuda/classpath.txt — для запуска java мимо Gradle (большие миры под сторожем памяти).
 tasks.register('writeCudaClasspath') {
   group = 'build'
