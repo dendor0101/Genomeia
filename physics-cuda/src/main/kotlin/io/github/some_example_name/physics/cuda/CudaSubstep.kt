@@ -161,11 +161,15 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val contactBytes: Long
     private val jointAddress: Long
     private val jointBytes: Long
+    private val eventsAddress: Long
+    private val eventsBytes: Long
+    private val eventsProbeKernel = cu.function(module, "events_probe")
     init {
         val (a, b) = cu.global(module, "W"); worldAddress = a; worldBytes = b
         val (c, d) = cu.global(module, "T"); tickAddress = c; tickBytes = d
         val (f, g) = cu.global(module, "C"); contactAddress = f; contactBytes = g
         val (j, k) = cu.global(module, "J"); jointAddress = j; jointBytes = k
+        val (ea, eb) = cu.global(module, "EV"); eventsAddress = ea; eventsBytes = eb
         // Виды касаний в contact.cuh записаны числами: сверка с законом.
         check(SubstepExport.CONTACT_KIND_SOFT.toInt() == 0 && SubstepExport.CONTACT_KIND_FIXED.toInt() == 1 &&
             SubstepExport.CONTACT_KIND_PUSHED.toInt() == 2 && SubstepExport.CONTACT_KIND_OWN.toInt() == 3 &&
@@ -191,6 +195,117 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val contactPool = UploadPool(cu, uploadStage)
     private val plasticPool = UploadPool(cu, uploadStage)
     private val sleepPool = UploadPool(cu, uploadStage)
+    private val edgePool = UploadPool(cu, uploadStage)
+
+    // --- вариант Б событий посреди тика (решение автора 29.11; block.cuh edgeEvent, CUDA_PORT.md) ---
+
+    /**
+     * События посреди тика по варианту Б: разрыв и раздавливание в проходе пределов длины карта делает сразу (гасит связи и
+     * треугольники ребра), а список событий подшага забирает хост — остальное делает Kotlin (DeviceTick.applyDeviceTears).
+     * false — по-старому: событие останавливает набор (флаг 4), тик у Kotlin. Ставит устройство тика до заливки.
+     */
+    var eventsOn = false
+    private var dEvents = 0L; private var dEventCount = 0L; private var eventCap = 0
+    private var dConEdge = 0L; private var dConOfEdge = 0L; private var dConNext = 0L
+    private var dEdgeTriStart = 0L; private var dEdgeTris = 0L
+    private var eventsProbed = false
+
+    /**
+     * Рёбра для гибели на карте (вариант Б): ребро связи, связи ребра цепочкой, треугольники ребра. Меняются только с новым
+     * телом и упаковкой списков (у упаковки другое число связей — заливка целиком): по кускам — отрезки связей [links], у
+     * массивов по ребру — тот же объект (ничего) или сверкой (новое тело: хвост).
+     */
+    fun uploadEdges(conEdge: IntArray, conOfEdge: IntArray, conNext: IntArray, triStart: IntArray, tris: IntArray,
+                    links: IndexRuns?) {
+        edgePool.begin()
+        dConEdge = edgePool.constIntsRuns(conEdge, links); dConNext = edgePool.constIntsRuns(conNext, links)
+        val none = if (links != null) IndexRuns() else null
+        // Голова цепочки связей ребра меняется по месту и вне отрезков связей (рождение связи, упаковка по месту ставит −1
+        // погибшему ребру) — всегда сверкой (у миллиона частиц ~12 МБ сравнения). Треугольники рёбер — запечённая топология:
+        // тот же объект или новое тело (другой объект — сверкой).
+        dConOfEdge = edgePool.constIntsRuns(conOfEdge, null)
+        dEdgeTriStart = edgePool.constIntsRuns(triStart, none); dEdgeTris = edgePool.constIntsRuns(tris, none)
+        edgePool.flush()
+        // Список событий подшага: место — по числу связей с запасом (больше — флаг ERR_EVENT_ROOM, тик у Kotlin).
+        val cap = maxOf(4096, e.conA.size / 32)
+        if (cap > eventCap) {
+            cu.free(dEvents); if (dEventCount == 0L) dEventCount = cu.alloc(4L)
+            dEvents = cu.alloc(4L * cap); eventCap = cap
+        }
+        clearEvents()
+    }
+
+    /** EventWorld на карту (после заливки пластичности: у неё отметки «выбыло» для гибели на месте). */
+    fun writeEvents() {
+        val on = eventsOn && dConEdge != 0L && dEvents != 0L
+        val ptrs = longArrayOf(dEvents, dEventCount, dConEdge, dConOfEdge, dConNext, dEdgeTriStart, dEdgeTris, dConGone)
+        val ints = intArrayOf(if (on) 1 else 0, eventCap)
+        val size = 8L * ptrs.size + 4L * ints.size
+        check(size == eventsBytes) { "EventWorld: на карте $eventsBytes байт, а у хоста $size — поля разошлись с substep.cu" }
+        val buf = MemoryUtil.memCalloc(size.toInt()).order(ByteOrder.LITTLE_ENDIAN)
+        try {
+            for (p in ptrs) buf.putLong(p)
+            for (v in ints) buf.putInt(v)
+            buf.flip()
+            cu.upload(eventsAddress, buf, size)
+        } finally { MemoryUtil.memFree(buf) }
+        if (!eventsProbed) {
+            val out = cu.alloc(8L)
+            try {
+                MemoryStack.stackPush().use { stack -> cu.launch(eventsProbeKernel, 1, 1, 0, KernelArgs(stack, 1).ptr(out).done()) }
+                val got = IntArray(2); cu.readInts(out, got)
+                check(got[0] == 8 * ptrs.size && got[1].toLong() == size) {
+                    "EventWorld: на карте поле on с ${got[0]}, размер ${got[1]}; у хоста ${8 * ptrs.size} и $size"
+                }
+            } finally { cu.free(out) }
+            eventsProbed = true
+        }
+    }
+
+    /** События подшага (вариант Б): (связь shl 3) or вид, как записала карта (порядок — атомиков); больше места — null. */
+    fun readEvents(): IntArray? {
+        if (dEventCount == 0L) return IntArray(0)
+        val c = IntArray(1); cu.readInts(dEventCount, c)
+        val count = c[0]
+        if (count > eventCap) return null
+        val out = IntArray(count)
+        if (count > 0) cu.readInts(dEvents, out, count)
+        return out
+    }
+
+    /** Список событий — снова пуст (перед подшагом). */
+    fun clearEvents() { if (dEventCount != 0L) cu.writeInts(dEventCount, intArrayOf(0)) }
+
+    /** Остановка тика после подшага (haltAt в substep.cu): ядра тика выходят сразу, пока он стоит. */
+    private val haltAddress: Long = cu.global(module, "haltAt").first
+
+    /** Остановки нет: тик на карте снова идёт (перед каждым тиком и после того, как хост забрал остановку). */
+    fun clearHalt() = cu.memsetD32(haltAddress, 0, 1)
+
+    /** После какого подшага карта стоит (номер + 1; 0 — не стоит). Читать после конца тика на карте. */
+    fun haltedAt(): Int { val a = IntArray(1); cu.readInts(haltAddress, a); return a[0] }
+
+    /** Направление обхода касаний меняется каждый подшаг (CT_SWEEP_FLIP): вариант Б восстанавливает его после остановки. */
+    val chainFlips: Boolean get() = ce?.sweepFlip == true && cb != null
+
+    /**
+     * Заливка посреди тика (вариант Б, CudaTick.midPatch): массивы, которые ведёт карта, и её рабочая память остаются
+     * (UploadPool.midTick), липучки и вход тика — тоже. Ставит CudaTick на время заливки.
+     */
+    var midTick = false
+
+    /** Слотов, которые заливка посреди тика не смогла удержать (UploadPool.midMissed), — тогда тик дальше не карты. */
+    val midMissed: Int get() = worldPool.midMissed + contactPool.midMissed + plasticPool.midMissed
+
+    /**
+     * Карта погасила связи и треугольники событий (вариант Б), а Kotlin их не принял (тик отдан ему, список событий не
+     * влез): копии хоста этих массивов на карте больше не верны — следующая заливка зальёт их целиком.
+     */
+    fun forgetEventKills() {
+        worldPool.forget(dConDeadSlot); worldPool.forget(dTriAliveSlot); plasticPool.forget(dConGone)
+    }
+
+    private var dConDeadSlot = 0L; private var dTriAliveSlot = 0L
 
     /** Байт заливок: залито копией и сверено без заливки (были те же) — для отчёта о цене (кусок 26). */
     val uploadBytes: LongArray get() = longArrayOf(
@@ -223,7 +338,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
      * мира сбрасываются: их концы — номера частиц того мира ([joints] — после заливки).
      */
     fun upload(export: SubstepExport, blocked: BooleanArray? = null, patch: RefreshRanges? = null, resync: Boolean = false) {
-        clearJoints()
+        // Посреди тика ([midTick]) липучки тика остаются: их залил вход тика.
+        if (!midTick) clearJoints()
         e = export
         fixedPossible = false
         for (i in 0 until export.n) if (export.invMass[i] <= 0.0f) { fixedPossible = true; break }
@@ -249,6 +365,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // связей, треугольников, мест изгибов, створок и рёбер контура); малое — целиком.
         worldPool.begin()
         worldPool.grownFrom = grownFrom
+        worldPool.midTick = midTick
         val p = ArrayList<Long>()
         val pP = patch?.particles; val pL = patch?.links; val pT = patch?.triangles; val pI = patch?.triangleIds
         val pB = patch?.bends; val pF = patch?.flaps; val pE = patch?.edges
@@ -257,6 +374,9 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         val sP = if (resync) null else pP; val sL = if (resync) null else pL; val sT = if (resync) null else pT
         val sI = if (resync) null else pI
         fun f(a: FloatArray, r: IndexRuns? = null) = worldPool.floatsRuns(a, r).also { p.add(it) }
+        // Множители клеток: посреди тика Kotlin меняет их сам (кольца мышц у концов погибшего ребра, killEdge) — отрезки
+        // задетых тел [force] идут на карту и тогда (плавность входа тика с подшага s + 1 пишет их снова, как у Kotlin).
+        fun fs(a: FloatArray, r: IndexRuns?, force: IndexRuns?) = worldPool.floatsRuns(a, r, force).also { p.add(it) }
         fun i(a: IntArray, r: IndexRuns? = null) = worldPool.intsRuns(a, r).also { p.add(it) }
         fun b(a: ByteArray, r: IndexRuns? = null) = worldPool.bytesRuns(a, r).also { p.add(it) }
         fun d(a: DoubleArray, r: IndexRuns? = null) = worldPool.doublesRuns(a, r).also { p.add(it) }
@@ -287,20 +407,22 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         } else sP.forEach { from, to -> for (k in from until to) blockedBytes[k] = if (blocked != null && k < blocked.size && blocked[k]) 1 else 0 }
         // Порядок — как поля DeviceWorld в substep.cu.
         // частицы
-        dPx = f(e.px, sP); dPy = f(e.py, sP); dPrevX = f(e.prevX, sP); dPrevY = f(e.prevY, sP); dVx = f(e.vx, sP); dVy = f(e.vy, sP)
+        val fm = if (midTick) forceMotion else null
+        dPx = fs(e.px, sP, fm); dPy = fs(e.py, sP, fm); dPrevX = f(e.prevX, sP); dPrevY = f(e.prevY, sP)
+        dVx = fs(e.vx, sP, fm); dVy = fs(e.vy, sP, fm)
         cf(e.invMass, pP); cf(e.radius, pP); dInContact = b(e.inContact, sP); ci(e.boneOf, pP); cf(e.contactRadius, pP)
         dBlocked = b(blockedBytes, sP)
         dBoneHit = bz(e.memberStart.size - 1); bz(e.n)
         // наборы
         ci(e.firstParticle); cb(e.active)
         // связи
-        ci(e.conA, pL); ci(e.conB, pL); dConRest = f(e.conRest, sL); ci(e.conMuscle, pL); cb(e.conDead, pL)
-        cb(e.conBoundary, pL); dConCellScale = f(e.conCellScale, sL); f(e.conSoftness, sL); f(e.conFiberC2, sL)
+        ci(e.conA, pL); ci(e.conB, pL); dConRest = f(e.conRest, sL); ci(e.conMuscle, pL); dConDeadSlot = cb(e.conDead, pL)
+        cb(e.conBoundary, pL); dConCellScale = fs(e.conCellScale, sL, pL); f(e.conSoftness, sL); f(e.conFiberC2, sL)
         dMuscleScale = f(e.muscleScaleOf); dGrowTarget = f(e.conGrowTarget, sL); cb(e.conTendon, pL)
         plan(plans[PLAN_LINKS])
         // площади
         ci(e.triA, pT); ci(e.triB, pT); ci(e.triC, pT); dTriRest2 = f(e.triRest2, sT); ci(e.triMuscle, pT)
-        dTriCellScale = f(e.triCellScale, sT); f(e.triSoftness, sT); cb(e.triAliveById, pI); ci(e.triId, pT)
+        dTriCellScale = fs(e.triCellScale, sT, pT); f(e.triSoftness, sT); dTriAliveSlot = cb(e.triAliveById, pI); ci(e.triId, pT)
         b(e.triFiberById, sI)
         plan(plans[PLAN_AREAS])
         // изгибы
@@ -357,9 +479,11 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // частицы касаний для скоростей (кусок 5г): помечает markTouched, до того — никто
         bz(e.n)
         worldPool.flush()
+        worldPool.midTick = false
         writeWorld(p)
-        // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их.
-        tickInput(e.tick)
+        // Списки плавности на момент выгрузки: после входов тика полная заливка (тик с рождением) несёт и их. Посреди тика
+        // ([midTick]) вход тика уже на карте и применён.
+        if (!midTick) tickInput(e.tick)
     }
 
     /** Планы шагов стадий по наборам на местах (PLAN_* — :physics, SubstepExport.kt) и списки пределов длины. */
@@ -497,6 +621,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
                       resync: Boolean = false) {
         contactPool.begin()
         contactPool.grownFrom = grownFrom
+        // Посреди тика (вариант Б): давление, границы отсева, списки и счётчики касаний — карты, как есть.
+        contactPool.midTick = midTick
         ce = x; cb = build
         require(chain == null || build != null) { "цепочке тика нужна подготовка касаний" }
         val m = if (build != null) 0 else x.count
@@ -615,11 +741,32 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         ctFloats = floatArrayOf(x.killDepth, x.minBoneArm2, x.cap, x.omegaPair, x.compliance, e.h, x.restitution,
             build?.ccdCore ?: 0.0f, build?.ccdGate ?: 0.0f, build?.minMove ?: 0.0f)
         contactPool.flush()
+        contactPool.midTick = false
         writeContactWorld()
     }
 
     private var dPReach = 0L; private var dPMove = 0L; private var dPierceA = 0L; private var dPierceB = 0L
     private var dPierceState = 0L
+
+    /**
+     * Пробитые за подшаг рёбра в цепочке (вариант Б, кусок 2): в списке карты — после лежавших там с заливки (pierceN0), в
+     * порядке списка (по парам, без повторов — как у Kotlin). Концы рёбер.
+     */
+    fun chainPierceNew(): Pair<IntArray, IntArray> {
+        if (dPierceState == 0L || ctInts.size <= 18) return IntArray(0) to IntArray(0)
+        val s = IntArray(2); cu.readInts(dPierceState, s)
+        val from = ctInts[18]
+        if (s[1] <= from) return IntArray(0) to IntArray(0)
+        val a = IntArray(s[1]); val b = IntArray(s[1])
+        cu.readInts(dPierceA, a, s[1]); cu.readInts(dPierceB, b, s[1])
+        return a.copyOfRange(from, s[1]) to b.copyOfRange(from, s[1])
+    }
+
+    /**
+     * Заливка посреди тика после гибели касанием или пробоя (вариант Б, кусок 2): положения и скорости задетых тел — от
+     * Kotlin (их устройство перенесло с карты, учёт сдвинул отломки и заморозил погибших). null — массивы карты как есть.
+     */
+    var forceMotion: IndexRuns? = null
 
     /**
      * Поиск пробоя на карте (findPierce, кусок 5з; после [contactCcd] — по положениям после обрезки): границы отсева, когда
@@ -1059,6 +1206,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     fun plasticUpload(p: PlasticExport, patch: RefreshRanges? = null, resync: Boolean = false) {
         plasticPool.begin()
         plasticPool.grownFrom = grownFrom
+        plasticPool.midTick = midTick
         plastic = p
         // Мёртвые рёбра ядра только читают — сверкой (кусок 26); выдержки пишут — целиком (после тика Kotlin, [resync], —
         // тоже: их посчитал он).
@@ -1067,6 +1215,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         dConHold = plasticPool.bytesRuns(p.conHold, if (resync) null else patch?.links)
         dTriHold = plasticPool.bytesRuns(p.triHold, if (resync) null else patch?.triangles)
         plasticPool.flush()
+        plasticPool.midTick = false
     }
 
     private var dTriOff = 0L
@@ -1490,6 +1639,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
 
     fun readVelocities(vx: FloatArray, vy: FloatArray) { cu.readFloats(dVx, vx, e.n); cu.readFloats(dVy, vy, e.n) }
 
+    /** Запас среды организмов на карте (после среды последнего подшага — уже нового тика). */
+    fun readFlows(flowVX: FloatArray, flowVY: FloatArray) {
+        val m = e.drag.organismCount
+        if (m > 0) { cu.readFloats(dFlowVX, flowVX, m); cu.readFloats(dFlowVY, flowVY, m) }
+    }
+
     /** Учёт импульса за тик на карте: снимок скоростей и накопленный внешний импульс. */
     fun readMomentum(beforeX: FloatArray, beforeY: FloatArray, targetX: DoubleArray, targetY: DoubleArray, targetL: DoubleArray) {
         cu.readFloats(dBeforeX, beforeX, e.n); cu.readFloats(dBeforeY, beforeY, e.n)
@@ -1653,6 +1808,8 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         clearJoints()
         plasticPool.free()
         sleepPool.free(); dSleepBits = 0L
+        edgePool.free(); dConEdge = 0L; dConOfEdge = 0L; dConNext = 0L; dEdgeTriStart = 0L; dEdgeTris = 0L
+        cu.free(dEvents); cu.free(dEventCount); dEvents = 0L; dEventCount = 0L; eventCap = 0
         uploadStage.free()
         broadphase.close()
         cu.unload(module)

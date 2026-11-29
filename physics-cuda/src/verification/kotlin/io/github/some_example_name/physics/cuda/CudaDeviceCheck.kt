@@ -35,6 +35,12 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     // Выключатель посреди прогона (кусок 30): широкую фазу, которую держала карта, Kotlin забирает и ведёт дальше по месту.
     if (!deviceSwitchTwins("столкновение, 0.5 связи за тик") { contactWorld(pool, speed = 0.5).first }) return false
     if (!deviceSwitchTwins("рост тел геномов") { growthWorld(pool)!!.first }) return false
+    // Вариант Б (29–30.11): события посреди тика карта делает сама — побитово с эталоном варианта Б в Kotlin и две карты
+    // побитово друг с другом. Сцены — те, где у старого пути были события посреди тика: на 3 связи за тик столкновение даёт
+    // разрывы пределов, на 10 у столкновения и поезда в стенку — гибель касанием и пробой (поезд на 3 событий не даёт).
+    if (!deviceBTwins("столкновение, 3.0 связи за тик") { contactWorld(pool, speed = 3.0).first }) return false
+    if (!deviceBTwins("столкновение, 10.0 связи за тик") { contactWorld(pool, speed = 10.0).first }) return false
+    if (!deviceBTwins("поезд в стенку, 10.0 связи за тик") { wallWorld(pool, speed = 10.0).first }) return false
     return true
 }
 
@@ -46,7 +52,7 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
  */
 private fun deviceSwitchTwins(scene: String, off: Int = 15, on: Int = 25, build: () -> StandWorld): Boolean {
     val a = build(); val b = build()
-    val first = CudaTickDevice(); val second = CudaTickDevice()
+    val first = CudaTickDevice(eventsOn = false); val second = CudaTickDevice(eventsOn = false)
     a.world.tickDevice = first
     try {
         for (t in 0 until DEVICE_TICKS) {
@@ -98,7 +104,7 @@ private const val EVENT_TICKS = 48
 private fun deviceEventTwins(pool: PhysicsWorkers?, scene: String = "события между тиками",
                              schedule: IntArray = EventScene.ALL, ticks: Int = EVENT_TICKS, minGrown: Int = 0): Boolean {
     val a = EventScene(pool, schedule); val b = EventScene(pool, schedule)
-    val device = CudaTickDevice()
+    val device = CudaTickDevice(eventsOn = false)
     a.sw.world.tickDevice = device
     try {
         for (t in 0 until ticks) {
@@ -248,7 +254,7 @@ private fun sleepFixed(world: PhysicsWorld) {
 
 private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> StandWorld): Boolean {
     val a = build(); val b = build()
-    val device = CudaTickDevice()
+    val device = CudaTickDevice(eventsOn = false)
     a.world.tickDevice = device
     try {
         for (t in 0 until ticks) {
@@ -280,6 +286,138 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
     println("CUDA_SUBSTEP устройство ($scene): $ticks тиков, ${device.report()}; в конце спит организмов $asleep — побитово с " +
         "миром Kotlin: хэш физики каждый тик, снимок мира в конце")
     return true
+}
+
+/**
+ * ВАРИАНТ Б (решение автора 29.11, CUDA_PORT.md «Вариант Б»): тик с событием пределов длины карта досчитывает сама — гасит
+ * связи ребра и его треугольники в миг события, учёт (отметка разрыва, контур, пределы соседних связей, деление организма,
+ * кольца мышц) делает Kotlin в конце подшага события, с подшага s + 1 карта идёт с ним. ОТЛИЧИЕ ЗАКОНА КАРТЫ ОТ KOTLIN —
+ * только время учёта: у Kotlin он сразу, посреди прохода пределов. Поэтому трещина у карты за подшаг растёт не дальше одного
+ * кольца клеток (у Kotlin соседи разрыва сразу становятся краем и рвутся в том же проходе), свежий край раны сталкивается
+ * со следующего подшага. Сверка «карта = Kotlin» на тиках с событиями сверяет теперь закон карты, а не биты Kotlin:
+ *  - мир с картой — побитово с ЭТАЛОНОМ ВАРИАНТА Б в Kotlin (BodyState.deferredTears, DeferredTears.kt): хэш физики каждый
+ *    тик. Эталон берёт отложенный учёт на тех тиках, которые карта досчитала сама; тики, отданные Kotlin (событие касаний
+ *    посреди тика, отказ), и у эталона — по закону Kotlin. Тик, отданный Kotlin после учёта (запасной путь), эталон
+ *    повторить не может: дальше сверка — без него;
+ *  - второй такой же мир на втором устройстве карты — побитово с первым каждый тик (детерминизм варианта Б: события в
+ *    проходе пределов идут по порядку внутри набора, список на хосте — по номеру связи);
+ *  - разница законов — мир Kotlin с отложенным учётом на каждом тике против мира Kotlin без него (печатается худшее за
+ *    сцену: погибших рёбер, положения в радиусах частицы, импульс мира к сумме модулей, наибольшая скорость). Порогов на
+ *    неё нет: это закон, а не ошибка;
+ *  - карта сделала события сама (тиков варианта Б больше нуля), иначе сцена не проверила своё.
+ */
+private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> StandWorld): Boolean {
+    val a = build(); val c = build(); val ref = build(); val lawB = build(); val plain = build()
+    // Закон варианта Б целиком в Kotlin — отложенный учёт на каждом тике (без тиков, отданных Kotlin): с ним мерится
+    // разница законов, без примеси запасного пути карты.
+    lawB.world.state.deferredTears = io.github.some_example_name.physics.DeferredTears()
+    val da = CudaTickDevice(eventsOn = true); val dc = CudaTickDevice(eventsOn = true)
+    a.world.tickDevice = da; c.world.tickDevice = dc
+    val deferred = io.github.some_example_name.physics.DeferredTears()
+    // Журналы событий по подшагам у карты и у эталона: при расхождении — первый подшаг, где события разные.
+    val cardLog = ArrayList<String>(); val refLog = ArrayList<String>()
+    da.bLog = cardLog; deferred.log = refLog
+    // Тиков, сверенных с эталоном побитово (до запасного пути, если он был); первый тик варианта Б.
+    var refTicks = 0; var refLost = -1; var firstB = -1
+    var worstDead = 0; var deadA = 0; var deadP = 0; var worstMax = 0.0; var worstMean = 0.0; var worstMom = 0.0
+    var speedA = 0.0; var speedP = 0.0
+    // Погибших рёбер по тикам у закона Б и у Kotlin — тики, где число сменилось у кого-то из них.
+    val series = StringBuilder(); var lastA = -1; var lastP = -1
+    try {
+        for (t in 0 until ticks) {
+            val cardTicks = da.deviceTicks; val fallbacks = da.bFallbacks; val bt = da.bTicks
+            a.step(); c.step()
+            if (firstB < 0 && da.bTicks > bt) firstB = t + 1
+            val sa = a.world.state; val sc = c.world.state
+            val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
+            val hc = CudaTick.physicsHash(sc.px, sc.py, sc.vx, sc.vy, sc.n)
+            if (ha != hc || sa.n != sc.n) {
+                println("CUDA_SUBSTEP вариант Б ($scene), тик ${t + 1}: две карты разошлись — $ha и $hc; ${da.report()}")
+                whereDiffers(sa, sc)
+                return false
+            }
+            if (refLost < 0) {
+                if (da.bFallbacks > fallbacks) refLost = t + 1
+                else {
+                    // Эталон — тем же законом, каким шёл этот тик мира с картой.
+                    ref.world.state.deferredTears = if (da.deviceTicks > cardTicks) deferred else null
+                    ref.step()
+                    val sr = ref.world.state
+                    val hr = CudaTick.physicsHash(sr.px, sr.py, sr.vx, sr.vy, sr.n)
+                    if (ha != hr || sa.n != sr.n) {
+                        println("CUDA_SUBSTEP вариант Б ($scene), тик ${t + 1}: хэш физики с картой $ha, у эталона варианта Б $hr " +
+                            "(отложено эталоном событий ${deferred.deferred}); ${da.report()}")
+                        val k = (0 until minOf(cardLog.size, refLog.size)).firstOrNull { cardLog[it] != refLog[it] }
+                            ?: minOf(cardLog.size, refLog.size)
+                        println("  события по подшагам (подшаг:разрывы|гибель|пробой): записей у карты ${cardLog.size}, у эталона " +
+                            "${refLog.size}; первое отличие — №$k: карта «${cardLog.getOrNull(k)?.take(300)}», эталон " +
+                            "«${refLog.getOrNull(k)?.take(300)}»")
+                        whereDiffers(sa, sr)
+                        return false
+                    }
+                    refTicks++
+                }
+            }
+            lawB.step(); plain.step()
+            val g = lawGap(lawB.world, plain.world)
+            if (g.any { it.isNaN() || it.isInfinite() }) {
+                println("CUDA_SUBSTEP вариант Б ($scene), тик ${t + 1}: нечисло в мире закона Б; ${da.report()}"); return false
+            }
+            if (g[0].toInt() != lastA || g[1].toInt() != lastP) {
+                lastA = g[0].toInt(); lastP = g[1].toInt(); series.append(" ").append(t + 1).append(":").append(lastA).append("/").append(lastP)
+            }
+            val dd = kotlin.math.abs(g[0].toInt() - g[1].toInt())
+            if (dd >= worstDead) { worstDead = dd; deadA = g[0].toInt(); deadP = g[1].toInt() }
+            worstMax = maxOf(worstMax, g[2]); worstMean = maxOf(worstMean, g[3]); worstMom = maxOf(worstMom, g[4])
+            speedA = maxOf(speedA, g[5]); speedP = maxOf(speedP, g[6])
+        }
+    } finally {
+        a.world.tickDevice = null; c.world.tickDevice = null
+        da.close(); dc.close()
+    }
+    if (da.bTicks == 0L || da.bEvents == 0L || deferred.deferred == 0L) {
+        println("CUDA_SUBSTEP вариант Б ($scene): карта не сделала ни одного события сама (у эталона отложено ${deferred.deferred}) — " +
+            "не проверено; ${da.report()}")
+        return false
+    }
+    println("CUDA_SUBSTEP вариант Б ($scene): $ticks тиков, первый с событием на карте — $firstB; побитово с эталоном варианта Б " +
+        "$refTicks тиков (событий у эталона ${deferred.deferred}" +
+        (if (refLost > 0) "; с тика $refLost — запасной путь, дальше без эталона" else "") + "), две карты побитово друг с " +
+        "другом; разница законов (Kotlin с отложенным учётом на каждом тике против Kotlin, худшее за сцену): погибших рёбер " +
+        "$deadA и $deadP, положения — наибольшее %.3f и "
+            .format(worstMax) + "среднее %.4f радиуса частицы, импульс мира %.2e к сумме модулей, наибольшая скорость %.3f и %.3f; "
+            .format(worstMean, worstMom, speedA, speedP) + "погибших рёбер по тикам (тик: Б/Kotlin):$series; " + da.report())
+    return true
+}
+
+/**
+ * Закон двух миров одного строения ([a] — с картой, [b] — Kotlin): погибших рёбер у каждого, наибольшее и среднее
+ * расхождение положений живых частиц (в радиусах частицы), разность импульсов мира к сумме модулей импульса, наибольшая
+ * скорость у каждого.
+ */
+private fun lawGap(a: PhysicsWorld, b: PhysicsWorld): DoubleArray {
+    val sa = a.state; val sb = b.state
+    var deadA = 0; var deadB = 0
+    for (e in 0 until a.edgeCount) if (a.isEdgeDead(e)) deadA++
+    for (e in 0 until b.edgeCount) if (b.isEdgeDead(e)) deadB++
+    val n = minOf(sa.n, sb.n)
+    var max = 0.0; var sum = 0.0; var cnt = 0
+    var pax = 0.0; var pay = 0.0; var pbx = 0.0; var pby = 0.0; var mod = 0.0
+    var va = 0.0; var vb = 0.0
+    for (i in 0 until n) {
+        if (sa.cellDead[i] || sb.cellDead[i] || sa.cellUnborn[i] || sb.cellUnborn[i]) continue
+        val r = maxOf(1e-6, sa.radius[i].toDouble())
+        val d = kotlin.math.hypot((sa.px[i] - sb.px[i]).toDouble(), (sa.py[i] - sb.py[i]).toDouble()) / r
+        max = maxOf(max, d); sum += d; cnt++
+        va = maxOf(va, kotlin.math.hypot(sa.vx[i].toDouble(), sa.vy[i].toDouble()))
+        vb = maxOf(vb, kotlin.math.hypot(sb.vx[i].toDouble(), sb.vy[i].toDouble()))
+        val ma = if (sa.invMass[i] > 0.0f) 1.0 / sa.invMass[i] else 0.0
+        val mb = if (sb.invMass[i] > 0.0f) 1.0 / sb.invMass[i] else 0.0
+        pax += ma * sa.vx[i]; pay += ma * sa.vy[i]; pbx += mb * sb.vx[i]; pby += mb * sb.vy[i]
+        mod += ma * kotlin.math.hypot(sa.vx[i].toDouble(), sa.vy[i].toDouble())
+    }
+    val mom = kotlin.math.hypot(pax - pbx, pay - pby) / maxOf(1e-12, mod)
+    return doubleArrayOf(deadA.toDouble(), deadB.toDouble(), max, if (cnt > 0) sum / cnt else 0.0, mom, va, vb)
 }
 
 /** Разбор расхождения снимка: первое расходящееся поле мира (с картой — [a], Kotlin — [b]) и номер в нём. */

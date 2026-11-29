@@ -987,6 +987,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     var tearsPending = false
 
+    /** Эталон варианта Б карты (только сверка, DeferredTears.kt): учёт событий пределов длины — в конце подшага. null — закон Kotlin. */
+    var deferredTears: DeferredTears? = null
+
     /**
      * ПЕРЕСБОРКА ОДНА НА ТИК, А НЕ НА КАЖДЫЙ РАЗРЫВ.
      *

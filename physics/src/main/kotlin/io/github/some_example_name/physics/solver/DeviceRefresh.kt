@@ -449,6 +449,14 @@ class ExportGrowth(val map: java.util.IdentityHashMap<Any, Any>? = null) {
     }
 }
 
+/**
+ * Рёбра для гибели на карте (вариант Б, block.cuh edgeEvent): треугольники ребра — [edgeTriangleStarts] (по ребру, ещё одно
+ * в конце) и [edgeTriangles] (постоянные номера треугольников, BakedTopology.kill). Ребро связи и связи ребра — conEdge,
+ * conOfEdge и conNextForEdge самого BodyState. Массивы — сами, без копии: заливка сверяет их с прошлой.
+ */
+fun BodyState.edgeTriangleStarts(): IntArray = baked.edgeTriStart
+fun BodyState.edgeTriangles(): IntArray = baked.edgeTris
+
 /** Число изгибов, створок и рёбер контура: сократилось — места за новым числом заливка по кускам обнуляет. */
 fun BodyState.slotCounts(): IntArray = intArrayOf(bendCount, flapCount, boundCount)
 

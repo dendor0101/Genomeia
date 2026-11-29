@@ -134,6 +134,7 @@ __device__ __forceinline__ int ddaCount(int v) {
 
 // The immovable contour cells (no mass): the number of cells of their path; 0 for the movable ones.
 extern "C" __global__ void bp_static_count() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= P.vertCount) return;
     const int v = P.verts[k];
@@ -141,6 +142,7 @@ extern "C" __global__ void bp_static_count() {
 }
 
 extern "C" __global__ void bp_static_write() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= P.vertCount || P.vflag[k] == 0) return;
     const int v = P.verts[k];
@@ -162,6 +164,7 @@ __device__ __forceinline__ void bpCut(int idx, int room, int need, int needIdx) 
 }
 
 extern "C" __global__ void bp_room(int phase) {
+    HALT_GUARD
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     if (phase == 0) bpCut(BP_STATIC, P.roomStatic, P.count[BP_STATIC], BP_NEED_STATIC);
     else if (phase == 1) bpCut(BP_NEW_ENT, P.roomEntries, P.count[BP_NEW_ENT], BP_NEED_ENT);
@@ -185,7 +188,7 @@ extern "C" __global__ void bp_room(int phase) {
 // The full-rebuild flag of the next update, in the counts on the card (piece 25): the host used to write it into PairWorld
 // between the launches of a tick, and a write of the host is not part of the tick graph - so the first tick after an upload
 // (its first update may be full) went launch by launch. A launch is in the graph.
-extern "C" __global__ void bp_set_full(int full) { if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_FULL] = full; }
+extern "C" __global__ void bp_set_full(int full) { HALT_GUARD if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_FULL] = full; }
 
 // The state of the broad phase at the start of a tick (piece 29), copied aside: the anchors, the movers, the entries of
 // both grids, the list of pairs and all the counts. A tick the host drops after the card has run it (an event on substeps
@@ -223,6 +226,7 @@ extern "C" __global__ void bp_restore(const float* sx, const float* sy, const fl
 
 // A full rebuild: the moved flags of all contour cells cleared, the movable ones flagged (movers, sorted next).
 extern "C" __global__ void bp_begin() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= P.vertCount) return;
     const int v = P.verts[k];
@@ -231,6 +235,7 @@ extern "C" __global__ void bp_begin() {
 }
 
 extern "C" __global__ void bp_movers_write() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= P.vertCount || P.vflag[k] == 0) return;
     P.moverKey[P.vstart[k]] = (unsigned long long)P.verts[k];
@@ -239,6 +244,7 @@ extern "C" __global__ void bp_movers_write() {
 
 // A full rebuild: every mover is moved (in their sorted order), the grid starts empty.
 extern "C" __global__ void bp_moved_all() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a == 0) { P.count[BP_MOVED] = P.count[BP_MOVERS]; P.count[BP_GRID] = 0; }
     if (a < P.count[BP_MOVERS]) P.moved[a] = (int)P.moverKey[a];
@@ -246,6 +252,7 @@ extern "C" __global__ void bp_moved_all() {
 
 // An update: a mover further than half the margin from its anchor is moved (in the order of the movers).
 extern "C" __global__ void bp_moved_flags() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVERS]) return;
     const int v = (int)P.moverKey[a];
@@ -255,6 +262,7 @@ extern "C" __global__ void bp_moved_flags() {
 }
 
 extern "C" __global__ void bp_moved_write() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVERS] || P.vflag[a] == 0) return;
     P.moved[P.vstart[a]] = (int)P.moverKey[a];
@@ -262,6 +270,7 @@ extern "C" __global__ void bp_moved_write() {
 
 // anchorVertex for moved cell a: the new anchor and the path length, the moved flag, the cells of its new footprint.
 extern "C" __global__ void bp_anchor() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVED]) return;
     const int v = P.moved[a];
@@ -273,6 +282,7 @@ extern "C" __global__ void bp_anchor() {
 }
 
 extern "C" __global__ void bp_new_entries() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVED]) return;
     const int v = P.moved[a];
@@ -286,10 +296,12 @@ extern "C" __global__ void bp_new_entries() {
 // pair kernels below go over the count on the card grid-stride on a capped grid (piece 21; before - a thread per entry of
 // the room, millions on a world of a million).
 extern "C" __global__ void bp_grid_flags() {
+    HALT_GUARD
     GRID_EACH(i, P.count[BP_GRID]) P.gFlag[i] = P.movedFlag[P.gV[i]] ? 0 : 1;
 }
 
 extern "C" __global__ void bp_grid_keep() {
+    HALT_GUARD
     GRID_EACH(i, P.count[BP_GRID]) if (P.gFlag[i] != 0) { P.gKey2[P.gStart[i]] = P.gKey[i]; P.gV2[P.gStart[i]] = P.gV[i]; }
 }
 
@@ -404,6 +416,7 @@ __device__ void bpQueryOne(int a, int write) {
 // in a world where the grid cell is set by the largest cell of many bodies (creatures packed in one world) a small cell
 // has many neighbours in its 3x3 cells - 656 us a launch on 256 creatures (28.11).
 extern "C" __global__ void bp_query(int write) {
+    HALT_GUARD
     __shared__ int shList[BPQ_WARPS][BPQ_CAP];
     const unsigned full = 0xffffffffu;
     const int lane = threadIdx.x & 31, wib = threadIdx.x >> 5;
@@ -487,10 +500,12 @@ extern "C" __global__ void bp_query(int write) {
 // The old pairs that stay: neither cell moved (the order - canonical - kept). A full rebuild keeps none: a pair of cells
 // that left the contour (not movers any more, so never moved) would stay otherwise.
 extern "C" __global__ void bp_pair_flags() {
+    HALT_GUARD
     GRID_EACH(p, P.count[BP_OLD]) P.pFlag[p] = (P.count[BP_FULL] || P.movedFlag[P.oldA[p]] || P.movedFlag[P.oldB[p]]) ? 0 : 1;
 }
 
 extern "C" __global__ void bp_pair_keep() {
+    HALT_GUARD
     GRID_EACH(p, P.count[BP_OLD]) {
         if (P.pFlag[p] == 0) continue;
         P.keptKey[P.pStart[p]] = ((unsigned long long)(unsigned)P.oldA[p] << 32) | (unsigned)P.oldB[p];
@@ -499,6 +514,7 @@ extern "C" __global__ void bp_pair_keep() {
 
 // The tick chain (piece 7): the list just made becomes the list before for the next update, its count too.
 extern "C" __global__ void bp_roll() {
+    HALT_GUARD
     const int np = P.count[BP_PAIRS];
     if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_OLD] = np;
     GRID_EACH(i, np) { P.oldA[i] = P.pairA[i]; P.oldB[i] = P.pairB[i]; }
@@ -506,6 +522,7 @@ extern "C" __global__ void bp_roll() {
 
 // mergePairs: the kept, the new and the low keys (each sorted, all distinct) into one list by rank.
 extern "C" __global__ void bp_merge() {
+    HALT_GUARD
     const int nk = P.count[BP_KEPT], nn = P.count[BP_NEW], nl = P.count[BP_LOW];
     if (blockIdx.x == 0 && threadIdx.x == 0) P.count[BP_PAIRS] = nk + nn + nl; // within the room: bp_room(4) has cut the totals
     GRID_EACH(i, nk + nn + nl) {

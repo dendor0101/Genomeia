@@ -182,6 +182,8 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep
             tick1(16)
             dbgContactHook?.afterCancel(this, step)
         }
+        // Эталон варианта Б карты (только сверка): учёт событий пределов длины этого подшага — здесь, в его конце.
+        deferredTears?.flush(this, step)
         observer?.afterSubstep(step)
         dbgSubstepHook?.invoke(step)
     }
@@ -241,8 +243,13 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
 /** Стадия касаний после решения: гибель и пробой (события топологии), контур, ориентация. */
 internal fun BodyState.finishContactStage(finalContacts: BoundaryContacts) {
     contactsStale = false
-    if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
-    if (finalContacts.pierceN > 0) applyPierce(finalContacts)
+    val deferred = deferredTears
+    // Эталон варианта Б карты (только сверка, DeferredTears.kt): гибель и пробой — в конце подшага.
+    if (deferred != null && (finalContacts.killN > 0 || finalContacts.pierceN > 0)) deferred.deferContacts(finalContacts)
+    else {
+        if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
+        if (finalContacts.pierceN > 0) applyPierce(finalContacts)
+    }
     refreshSurface()
     tick0()
     solveBoundaryOrientationStage()

@@ -84,8 +84,110 @@ val DEVICE_REFUSALS = arrayOf("берёт", "пустой мир", "тяга м�
  */
 fun BodyState.deviceTickBegin() {
     splitDirtyBones()
+    // Раздавленные клетки тика — с нуля, как в начале solveTick: вариант Б отмечает их событиями подшагов этого тика
+    // (applyDeviceTears), а лопание от давления в конце тика (finishDeviceTick) их читает.
+    java.util.Arrays.fill(crushedCell, false)
     if (tearsPending) refreshSurface()
     wakeByInput()
+}
+
+/** Виды событий пределов длины на карте (вариант Б) — как EV_* в block.cuh. */
+const val DEVICE_EV_PULL = 1
+const val DEVICE_EV_MARK = 2
+const val DEVICE_EV_CRUSH = 3
+const val DEVICE_EV_GAP = 4
+const val DEVICE_EV_MEMBRANE = 5
+/**
+ * Вариант Б, перед учётом событий подшага с карты: широкую фазу этого тика ведёт карта, и пары она в нём уже обновляла
+ * (подшаг 0) — признаки здесь как после её обновления, тогда сброс от смены контура при учёте (updateSurface) тот же, что у
+ * Kotlin посреди тика. Только у устройства: эталон варианта Б (DeferredTears) ведёт свою широкую фазу сам.
+ */
+fun BodyState.deviceBroadphaseThisTick() {
+    contacts?.let { if (contactsOn) it.broadphaseOnDevice(invMass) }
+}
+
+/** События касаний на карте (вариант Б, кусок 2) — как EV_KILL и EV_PIERCE в block.cuh: гибель клетки (код несёт клетку) и пробой. */
+const val DEVICE_EV_KILL = 6
+const val DEVICE_EV_PIERCE = 7
+
+/**
+ * ГИБЕЛЬ КЛЕТОК КАСАНИЕМ С КАРТЫ — ВАРИАНТ Б (кусок 2): карта отметила клетки [cells] (по возрастанию номера) в решении
+ * касаний подшага и досчитала подшаг с ними живыми; здесь, в конце подшага, — то, что applyKills делает сразу после решения
+ * касаний: отломки на внешнюю сторону (по нынешним положениям — их устройство перенесло с карты), гибель, связи, заморозка,
+ * выход из касаний, контур. Отличие от закона Kotlin — время (клетка замирает на 1/20 тика позже, отскок и скорости подшага шли
+ * с ней живой, сдвиг отломков в скорость подшага не входит) и порядок: по номеру клетки, а не по порядку касаний.
+ */
+fun BodyState.applyDeviceKills(cells: IntArray, count: Int) {
+    if (count == 0) return
+    fractureOrientation.solve(cells, count, px, py, invMass)
+    var any = false
+    val ct = contacts
+    for (k in 0 until count) {
+        val v = cells[k]
+        if (cellDead[v] || isFixed(v)) continue
+        cellDead[v] = true
+        deadCount++
+        any = true
+        killIncidentEdges(v)
+        vx[v] = 0.0f; vy[v] = 0.0f; invMass[v] = 0.0f
+        ct?.dropFromContacts(v)
+    }
+    if (any) refreshSurface()
+}
+
+/**
+ * ПРОБОЙ С КАРТЫ — ВАРИАНТ Б (кусок 2): пробитые за подшаг рёбра [pa], [pb] (их список на карте — в порядке пар, как у
+ * Kotlin) — в конце подшага, как applyPierce сразу после решения касаний: отломки по нынешним положениям, разрыв, контур.
+ */
+fun BodyState.applyDevicePierce(pa: IntArray, pb: IntArray, count: Int) {
+    if (count == 0) return
+    fractureOrientation.solvePierced(pa, pb, count, conOfEdge, conDead, conCount, px, py, invMass)
+    for (k in 0 until count) {
+        val e = baked.edgeOf(pa[k], pb[k])
+        if (e < 0 || baked.edgeDead[e]) continue
+        val c = conOfEdge[e]
+        if (c < 0 || c >= conCount || conDead[c]) continue
+        if (isTempEdge(e)) { retireTempEdge(e); continue }
+        markLinkTorn(c); conDead[c] = true; tearsPending = true
+        killEdgeNow(e)
+        piercedCount++
+    }
+    refreshSurface()
+}
+
+/**
+ * СОБЫТИЯ ПРЕДЕЛОВ ДЛИНЫ С КАРТЫ — ВАРИАНТ Б (решение автора 29.11: «Вариант Б лучше подходит»; CUDA_PORT.md). Карта в миг
+ * события уже погасила связи ребра и его треугольники и пошла дальше; здесь, в конце подшага события, — остальное, что делает
+ * solveLinkLimitViolation: отметка разрыва (markLinkTorn), гибель ребра у Kotlin (killEdgeNow: деление организма, пределы
+ * соседних связей, кольца мышц, очередь и журнал разрывов), раздавленные клетки и счётчики; затем контур (refreshSurface —
+ * он же пишет задетые тела в журнал устройства). С подшага s+1 карта идёт с этим. Отличие от закона Kotlin — только время:
+ * у Kotlin всё это сразу, посреди подшага (трещина за подшаг растёт не дальше одного кольца, свежий край раны сталкивается со
+ * следующего подшага). [events] — (связь shl 3) or вид (DEVICE_EV_*), по возрастанию связи: у карты порядок от атомиков, а
+ * здесь он от номеров — один на любой карте. Положения Kotlin в этот миг — на начало тика, и ничто здесь их не читает.
+ */
+fun BodyState.applyDeviceTears(events: IntArray, count: Int) {
+    for (k in 0 until count) {
+        val c = events[k] ushr 3
+        val kind = events[k] and 7
+        // Ребро уже погибло (страховка: связи ребра в одном наборе, и карта гасит их все разом) — у Kotlin его связь не рвётся
+        // второй раз. По ребру, а не по связи: связь в миг события уже мертва (эталон, DeferredTears.kt).
+        if (kind != DEVICE_EV_MARK && baked.edgeDead[conEdge[c]]) continue
+        val i = conA[c]; val j = conB[c]
+        val mus = conMuscle[c]
+        markLinkTorn(c)
+        when (kind) {
+            DEVICE_EV_MARK -> { dbgTornPull++; if (mus >= 0) dbgTornPullMuscle++ }
+            DEVICE_EV_CRUSH -> {
+                conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c])
+                crushedCell[i] = true; crushedCell[j] = true
+                dbgTornCrush++; if (mus >= 0) dbgTornCrushMuscle++
+            }
+            DEVICE_EV_GAP -> { conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c]); membranePassCount++; SealStats.torn++ }
+            DEVICE_EV_MEMBRANE -> { conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c]); membraneTearCount++ }
+            else -> { conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c]); dbgTornPull++; if (mus >= 0) dbgTornPullMuscle++ }
+        }
+    }
+    refreshSurface()
 }
 
 /**
@@ -166,14 +268,15 @@ fun BodyState.acceptDeviceDrag(jx: FloatArray, jy: FloatArray, ax: FloatArray, a
  * Конец принятого тика устройства: всё, что solveTick делает вокруг подшагов и пластичности, в его порядке. Устройство
  * уже посчитало начало тика (положения для среды, учёт импульса с липучками), подшаги и пластичность; итог лежит в
  * массивах мира ([deviceTickSink]). [backwards] — направление обхода связей после последнего подшага устройства.
- * Повтор solveTick (BodySimulation.kt): менять вместе с ним.
+ * [broadphaseStale] — вариант Б: событие подшага после последнего обновления пар тика (подшаг 18 или 19) сменило контур
+ * (applyDeviceTears), и широкая фаза карты его ещё не видела: её признаки остаются сброшенными, первое обновление следующего
+ * тика — полное, как у Kotlin после такого разрыва. Повтор solveTick (BodySimulation.kt): менять вместе с ним.
  */
-fun BodyState.finishDeviceTick(backwards: Boolean) {
+fun BodyState.finishDeviceTick(backwards: Boolean, broadphaseStale: Boolean = false) {
     // --- начало solveTick ---
     islandPhysTick++
-    // splitDirtyBones и пересборка после разрывов — в deviceTickBegin, до тика устройства. Давление тика пришло с устройства;
-    // раздавленных клеток в принятом тике нет (раздавливание — разрыв связи, событие).
-    java.util.Arrays.fill(crushedCell, false)
+    // splitDirtyBones, пересборка после разрывов и раздавленные клетки с нуля — в deviceTickBegin, до тика устройства. Давление
+    // тика пришло с устройства; раздавленные клетки тика — от событий варианта Б (applyDeviceTears).
     contacts?.workers = activeWorkers
     // Пробуждение по входам — уже в deviceTickBegin, до тика устройства.
     islandsLastTick = 0
@@ -189,7 +292,10 @@ fun BodyState.finishDeviceTick(backwards: Boolean) {
         // Широкую фазу этого тика вела карта: она годна там, а данные Kotlin — до переноса (importDeviceBroadphase, кусок
         // 29). Прежде здесь был полный сброс — и биты на тиках после событий расходились с Kotlin без карты (CUDA_PORT.md).
         // Отметки неподвижной сетки и массы для решений между тиками — как после тика здесь (кусок 30).
-        contacts!!.broadphaseOnDevice(invMass)
+        val ct = contacts!!
+        val bp = ct.bpValid; val stat = ct.staticValid
+        ct.broadphaseOnDevice(invMass)
+        if (broadphaseStale) { ct.bpValid = bp; ct.staticValid = stat }
     }
     // --- конец solveTick ---
     refreshSurface()
@@ -233,6 +339,17 @@ fun BodyState.resumeDeviceTick(fromStep: Int, backwards: Boolean) {
 fun BodyState.acceptDeviceMomentum(root: IntArray, tx: DoubleArray, ty: DoubleArray, tl: DoubleArray, blk: BooleanArray) {
     if (!cancelSpinOn) return
     tickMomentum.importMidTick(root, tx, ty, tl, blk, organismOf, sleep, cellDead)
+}
+
+/**
+ * Вариант Б, запасной путь: учёт событий карты в этом тике уже был ([applyDeviceTears]), а досчитать тик карта не может —
+ * тик целиком считает Kotlin. Широкая фаза — заново здесь, обе сетки с нуля: снимок начала тика на карте могла сменить
+ * заливка посреди тика.
+ */
+fun BodyState.dropDeviceBroadphaseAfterEvents() {
+    val ct = contacts ?: return
+    ct.bpValid = false; ct.staticValid = false
+    ct.dropDeviceBroadphase()
 }
 
 /** Счётчик засыпаний и пробуждений: сменился — устройство заливает мир заново (как и по structureStamp, deviceVersion). */

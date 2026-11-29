@@ -12,12 +12,14 @@
 
 // The direction of the pass of the contacts for this substep (the host flips it as solveContacts does: CT_SWEEP_FLIP).
 extern "C" __global__ void ct_set_dir(int backwards) {
+    HALT_GUARD
     if (blockIdx.x == 0 && threadIdx.x == 0) *C.dir = backwards;
 }
 
 // The cells deep in another one already at the start of the substep, by the marks of CCD (ccd_pairs): the list startDeep of
 // Kotlin is the set of these marks, and the kill marks are a set too. A bone cell survives.
 extern "C" __global__ void ct_start_deep_flags() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= C.vertCount) return;
     const int v = C.verts[k];
@@ -26,21 +28,36 @@ extern "C" __global__ void ct_start_deep_flags() {
 
 // pierceBoundsRange over the movers of the broad phase (their count on the card), when the list of pairs is renewed.
 extern "C" __global__ void pc_bounds_movers() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= P.count[BP_MOVERS]) return;
     pcBoundsOf((int)P.moverKey[a]);
 }
 
 // The events of the contacts of the substep: a kill mark or a new pierced edge (the list longer than at the upload) - the
-// card cannot go on with this tick (ERR_CONTACT_EVENT): the host takes the tick from Kotlin.
+// card cannot go on with this tick (ERR_CONTACT_EVENT): the host takes the tick from Kotlin. Variant B (EV.on): they go to
+// the list of the events of the substep instead (a kill - by cell, the pierce list - one code), the substep goes on with
+// the cell alive and the edge whole, and Kotlin does them at its end; the tick stops there (err_at).
+__device__ __forceinline__ void eventPush(int code) {
+    const int slot = atomicAdd(EV.eventCount, 1);
+    if (slot < EV.cap) EV.events[slot] = code; else atomicOr(W.err, ERR_EVENT_ROOM);
+}
+
 extern "C" __global__ void ct_events() {
+    HALT_GUARD
     const int v = blockIdx.x * blockDim.x + threadIdx.x;
+    if (EV.on) {
+        if (v == 0 && C.pierceOn && C.pierceState[1] > C.pierceN0) eventPush(EV_PIERCE);
+        if (v < W.n && C.kill[v]) eventPush((v << 3) | EV_KILL);
+        return;
+    }
     if (v == 0 && C.pierceOn && C.pierceState[1] > C.pierceN0) atomicOr(W.err, ERR_CONTACT_EVENT);
     if (v < W.n && C.kill[v]) atomicOr(W.err, ERR_CONTACT_EVENT);
 }
 
 // The start of the tick (solveTick): the contact pressure of the tick and the number of pushes from zero.
 extern "C" __global__ void ct_pressure_clear() {
+    HALT_GUARD
     const int v = blockIdx.x * blockDim.x + threadIdx.x;
     if (v >= W.n || !C.pressureOn) return;
     C.pressure[v] = 0.0f; C.pressureN[v] = 0;
@@ -59,6 +76,7 @@ __device__ __forceinline__ float plasticOver(float strain, float yield) {
 // [gone] - the edge of the link is dead (baked.edgeDead of its edge).
 extern "C" __global__ void plastic_links(const unsigned char* gone, unsigned char* hold, int count, float k, float yield,
                                          int holdMax) {
+    HALT_GUARD
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= count || gone[c]) return;
     if (W.conMuscle[c] >= 0 || (W.cellScalesOn && W.conCellScale[c] != 1.0f)) return;
@@ -77,6 +95,7 @@ extern "C" __global__ void plastic_links(const unsigned char* gone, unsigned cha
 // With sleepers the links get the same through [gone] of plastic_links.
 extern "C" __global__ void plastic_tris(const unsigned char* off, unsigned char* hold, int count, float k, float yield,
                                         int holdMax) {
+    HALT_GUARD
     const int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= count || off[t] || !W.triAliveById[W.triId[t]]) return;
     if (W.triMuscle[t] >= 0 || (W.cellScalesOn && W.triCellScale[t] != 1.0f)) return;
@@ -96,9 +115,16 @@ extern "C" __global__ void plastic_tris(const unsigned char* off, unsigned char*
 //
 // After every substep of the chain: the flags so far into errAt[step]. The flags only grow within a tick (a tick with any
 // flag is not taken), so the first substep with flags is the one the event happened in: the tick up to it can be taken
-// from the card and the rest given to Kotlin (DeviceTick.resumeDeviceTick).
+// from the card and the rest given to Kotlin (DeviceTick.resumeDeviceTick). A substep with flags or with events of variant
+// B stops the tick here (haltAt, substep.cu): the rest of the tick waits for the host - with flags it is not taken anyway,
+// with events Kotlin does their bookkeeping first.
 extern "C" __global__ void err_at(int* errAt, int step) {
-    if (blockIdx.x == 0 && threadIdx.x == 0) errAt[step] = *W.err;
+    HALT_GUARD
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        const int err = *W.err;
+        errAt[step] = err;
+        if (err != 0 || (EV.on && *EV.eventCount > 0)) haltAt = step + 1;
+    }
 }
 
 // The results of a tick gathered into one buffer (piece 16): segment k - bytes[k] bytes from src[k] to dst + off[k]; a block
@@ -165,6 +191,7 @@ extern "C" __global__ void scatter_segments(const unsigned long long* dst, const
 #define ERR_SLEEP_WAKE 2048
 
 extern "C" __global__ void ct_sleep_wake(const unsigned char* bits, float wake2, float ground2) {
+    HALT_GUARD
     GRID_EACH(k, ctM()) {
         const int i = C.cI[k], j = C.cJ[k];
         const int si = bits[i] & 1, sj = bits[j] & 1;
@@ -205,6 +232,7 @@ __device__ __forceinline__ int blockSum(int* part, int v) {
 
 // The tiles go a tile per block in turn: the host launches a capped grid, not one block per tile of the room (piece 21).
 extern "C" __global__ void scan_tiles(int which, int fixedPass) {
+    HALT_GUARD
     __shared__ int part[1024];
     if (fxIdle(fixedPass)) return;
     const int n = scanN(which);
@@ -219,6 +247,7 @@ extern "C" __global__ void scan_tiles(int which, int fixedPass) {
 }
 
 extern "C" __global__ void scan_partials(int which, int fixedPass) {
+    HALT_GUARD
     __shared__ int part[1024];
     if (fxIdle(fixedPass)) return;
     const int n = scanN(which), tiles = (n + SCAN_TILE - 1) / SCAN_TILE, t = threadIdx.x, T = blockDim.x;
@@ -243,6 +272,7 @@ extern "C" __global__ void scan_partials(int which, int fixedPass) {
 }
 
 extern "C" __global__ void scan_apply(int which, int fixedPass) {
+    HALT_GUARD
     __shared__ int part[1024];
     if (fxIdle(fixedPass)) return;
     const int n = scanN(which), t = threadIdx.x;
@@ -273,22 +303,23 @@ extern "C" __global__ void scan_apply(int which, int fixedPass) {
 // The bodies are the per-element functions above (*_one, each element on its own); the chain launches these on a modest
 // fixed grid (CudaSubstep.runEach) - before, one thread per element of the room (16 pairs per contour cell: ~7 million
 // threads per launch on a world of 1 million, most of them only to see that they are past the count).
-extern "C" __global__ void ccd_pairs() { GRID_EACH(p, ctNear()) ccd_pairs_one(p); }
-extern "C" __global__ void pc_count() { GRID_EACH(p, ctNear()) pc_count_one(p); }
-extern "C" __global__ void pc_write() { GRID_EACH(p, ctNear()) pc_write_one(p); }
-extern "C" __global__ void cb_flags() { GRID_EACH(p, ctNear()) cb_flags_one(p); }
-extern "C" __global__ void cb_write() { GRID_EACH(p, ctNear()) cb_write_one(p); }
-extern "C" __global__ void momentum_note() { GRID_EACH(c, ctM()) momentum_note_one(c); }
-extern "C" __global__ void ct_bt_count() { GRID_EACH(c, ctM()) ct_bt_count_one(c); }
-extern "C" __global__ void ct_solve() { GRID_EACH(c, ctM()) ct_solve_one(c); }
-extern "C" __global__ void ct_count(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_count_one(c); }
-extern "C" __global__ void ct_fill(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_fill_one(c); }
-extern "C" __global__ void ct_cap(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_cap_one(c); }
+extern "C" __global__ void ccd_pairs() { HALT_GUARD GRID_EACH(p, ctNear()) ccd_pairs_one(p); }
+extern "C" __global__ void pc_count() { HALT_GUARD GRID_EACH(p, ctNear()) pc_count_one(p); }
+extern "C" __global__ void pc_write() { HALT_GUARD GRID_EACH(p, ctNear()) pc_write_one(p); }
+extern "C" __global__ void cb_flags() { HALT_GUARD GRID_EACH(p, ctNear()) cb_flags_one(p); }
+extern "C" __global__ void cb_write() { HALT_GUARD GRID_EACH(p, ctNear()) cb_write_one(p); }
+extern "C" __global__ void momentum_note() { HALT_GUARD GRID_EACH(c, ctM()) momentum_note_one(c); }
+extern "C" __global__ void ct_bt_count() { HALT_GUARD GRID_EACH(c, ctM()) ct_bt_count_one(c); }
+extern "C" __global__ void ct_solve() { HALT_GUARD GRID_EACH(c, ctM()) ct_solve_one(c); }
+extern "C" __global__ void ct_count(int fixedPass) { HALT_GUARD if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_count_one(c); }
+extern "C" __global__ void ct_fill(int fixedPass) { HALT_GUARD if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_fill_one(c); }
+extern "C" __global__ void ct_cap(int fixedPass) { HALT_GUARD if (fxIdle(fixedPass)) return; GRID_EACH(c, ctM()) ct_cap_one(c); }
 extern "C" __global__ void ct_accumulate(int fixedPass) {
+    HALT_GUARD
     if (fxIdle(fixedPass)) return;
     GRID_EACH(k, W.n) ct_accumulate_one(k, fixedPass);
 }
-extern "C" __global__ void ct_apply(int fixedPass) { if (fxIdle(fixedPass)) return; GRID_EACH(k, W.n) ct_apply_one(k); }
-extern "C" __global__ void fx_z(int count) { GRID_EACH(k, C.fxCount[0]) fx_z_one(k, count); }
-extern "C" __global__ void fx_solve(int sweep) { GRID_EACH(k, C.fxCount[0]) fx_solve_one(k, sweep); }
-extern "C" __global__ void rs_touched() { GRID_EACH(c, ctM()) rs_touched_one(c); }
+extern "C" __global__ void ct_apply(int fixedPass) { HALT_GUARD if (fxIdle(fixedPass)) return; GRID_EACH(k, W.n) ct_apply_one(k); }
+extern "C" __global__ void fx_z(int count) { HALT_GUARD GRID_EACH(k, C.fxCount[0]) fx_z_one(k, count); }
+extern "C" __global__ void fx_solve(int sweep) { HALT_GUARD GRID_EACH(k, C.fxCount[0]) fx_solve_one(k, sweep); }
+extern "C" __global__ void rs_touched() { HALT_GUARD GRID_EACH(c, ctM()) rs_touched_one(c); }
