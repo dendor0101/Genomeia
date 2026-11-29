@@ -16,6 +16,7 @@ import io.github.some_example_name.old.commands.GoBack
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.PlatformWindow
 import io.github.some_example_name.old.core.PlatformGraphics
+import io.github.some_example_name.old.core.PhysicsDevice
 import io.github.some_example_name.old.core.DIGameGlobalContainer.bundle
 import io.github.some_example_name.old.core.DISimulationContainer.renderSystem
 import io.github.some_example_name.old.core.ui.StyledSelectBox
@@ -201,6 +202,16 @@ class SettingsScreen : VisDslScreen(
             onCheckedChange = { viewModel.handle(SettingsIntent.SetShowDebugInfo(it)) }
         ) { width(minOf(w - 52.dp(), 600.dp())).padTop(16.dp()) }.label.setWrap(true)
         row()
+
+        // Физика на видеокарте — только там, где лаунчер нашёл карту NVIDIA (PhysicsDevice): биты мира те же, это скорость.
+        if (PhysicsDevice.isSupported) {
+            visToggleButton(
+                text = bundle.get("settings.gpuPhysics"),
+                checked = GlobalSettings.GPU_PHYSICS,
+                onCheckedChange = { viewModel.handle(SettingsIntent.SetGpuPhysics(it)) }
+            ) { width(minOf(w - 52.dp(), 600.dp())).padTop(16.dp()) }.label.setWrap(true)
+            row()
+        }
 
         // Полный экран есть только на ПК; состояние берём у окна, а не храним: из него можно выйти и мимо кнопки.
         if (PlatformWindow.isSupported) {

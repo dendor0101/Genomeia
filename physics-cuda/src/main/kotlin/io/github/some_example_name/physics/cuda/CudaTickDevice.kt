@@ -1,0 +1,418 @@
+package io.github.some_example_name.physics.cuda
+
+import io.github.some_example_name.physics.BodyState
+import io.github.some_example_name.physics.JointsExport
+import io.github.some_example_name.physics.TickInputExport
+import io.github.some_example_name.physics.acceptDeviceMomentum
+import io.github.some_example_name.physics.resumeDeviceTick
+import io.github.some_example_name.physics.DEVICE_REFUSALS
+import io.github.some_example_name.physics.DEVICE_TAKES
+import io.github.some_example_name.physics.DT
+import io.github.some_example_name.physics.PhysicsWorld
+import io.github.some_example_name.physics.SUBSTEPS
+import io.github.some_example_name.physics.TickDevice
+import io.github.some_example_name.physics.acceptDeviceDrag
+import io.github.some_example_name.physics.deviceConstantsStamp
+import io.github.some_example_name.physics.deviceTickBegin
+import io.github.some_example_name.physics.deviceTickRefusal
+import io.github.some_example_name.physics.exportImmune
+import io.github.some_example_name.physics.deviceTickSink
+import io.github.some_example_name.physics.exportJoints
+import io.github.some_example_name.physics.exportTickInput
+import io.github.some_example_name.physics.finishDeviceTick
+import io.github.some_example_name.physics.importDeviceBroadphase
+import io.github.some_example_name.physics.importDeviceBroadphaseMidTick
+import io.github.some_example_name.physics.broadphaseOnDevice
+import io.github.some_example_name.physics.broadphaseReset
+import io.github.some_example_name.physics.deviceKeepsBroadphase
+import io.github.some_example_name.physics.sleepStamp
+import io.github.some_example_name.physics.structureStamp
+import io.github.some_example_name.physics.velocityFastNow
+
+/**
+ * УСТРОЙСТВО ТИКА НА КАРТЕ CUDA (этапы 3 и 5, CUDA_PORT.md): PhysicsWorld.tickDevice — тик решателя целиком цепочкой
+ * [CudaTick], биты — как solveTick Kotlin (что делает процессор до и после — physics/solver/DeviceTick.kt).
+ *
+ * Мир живёт на карте между тиками и заливается заново, когда процессор поменял его так, что карта этого не видит:
+ * топология (structureStamp), сон (sleepStamp), материал клеток и прочее (BodyState.deviceVersion), число частиц, а также
+ * после любого тика за Kotlin (отказ или отброшенный тик). Иначе перед тиком на карту идут только положения и скорости —
+ * их между тиками меняет процессор (скорость жгутика, перестановка, рамка мира после шага).
+ *
+ * СОБЫТИЯ (этап 3). Тик с событием физики (разрыв, раздавливание, гибель, пробой, удар по спящему) — посреди тика: карта
+ * считает подшаги до чётного подшага не позже события, Kotlin продолжает с него (midTick, resumeDeviceTick). Тик с
+ * событием на подшагах 0–1, с нехваткой места широкой фазы или прочими флагами, с порванной липучкой и с костью у рамки
+ * мира отбрасывается целиком: мир Kotlin к этому времени не тронут, и тик считает Kotlin от того же начала тика. Следующий
+ * тик карты — с заливки.
+ *
+ * Цена: заливка — выгрузка мира у Kotlin (exportSubstep и касания) и копия на карту; принятый тик — чтение положений,
+ * скоростей, длин покоя и состояния среды обратно (~60 байт на частицу и 12 на связь по PCIe).
+ *
+ * Поток: контекст CUDA делается текущим для потока, который зовёт тик (поток симуляции игры может смениться).
+ */
+class CudaTickDevice(private val useGraph: Boolean = true) : TickDevice {
+    private var cu: CudaDriver? = null
+    private var dev = 0
+    private var gpu: CudaSubstep? = null
+    private var chain: CudaTick? = null
+    private var thread: Thread? = null
+    private var stale = true
+    private var lastWorld: PhysicsWorld? = null
+    private var constantsStamp = 0L
+    private var immune = ByteArray(0)
+    private var structure = 0
+    private var sleepVer = 0
+    private var version = 0
+    private var count = 0
+
+    /** Тиков, посчитанных картой. */
+    var deviceTicks = 0L; private set
+    /** Заливок мира на карту. */
+    var uploads = 0L; private set
+    /** Тиков карты, отброшенных из-за события (их посчитал Kotlin). */
+    var dropped = 0L; private set
+    /** Отказов до тика по причинам (номера DEVICE_REFUSALS). */
+    val refusals = LongArray(DEVICE_REFUSALS.size)
+    /** Причина последнего отброшенного тика. */
+    var lastDrop = ""; private set
+
+    /** Название карты (после первого тика). */
+    val deviceName: String get() = cu?.let { it.deviceName(dev) } ?: "—"
+
+    /** Заливок по причинам (номера UPLOAD_*, имена — UPLOAD_NAMES) — для отчёта. */
+    val uploadWhy = LongArray(UPLOAD_NAMES.size)
+    /** Почему мир карты устарел ([stale]): первая заливка, отказ, отброшенный тик или событие посреди тика. */
+    private var staleWhy = UPLOAD_FIRST
+
+    override fun tick(world: PhysicsWorld): Boolean {
+        // Другой мир (игра пересоздала мир физики: рестарт, загрузка) — его счётчики могут совпасть с прежними.
+        if (world !== lastWorld) { releaseBroadphase(); lastWorld = world; stale = true; staleWhy = UPLOAD_FIRST }
+        val st = world.state
+        st.deviceTickBegin()
+        val r = st.deviceTickRefusal()
+        if (r != DEVICE_TAKES) {
+            // Тик считает Kotlin: широкая фаза — с карты, как после её прошлого тика (кусок 29).
+            gpu?.let { g -> st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false) }
+            refusals[r]++; stale = true; staleWhy = UPLOAD_REFUSED; return false
+        }
+        val g = open()
+        val c = chain!!
+        val tStart = System.nanoTime() // время — только для отчёта (timeReport), на логику не влияет
+        // Постоянные мира карты (признаки и числа заливки): их меняют и без смены топологии — мягкий старт касаний при
+        // дорастании, первая команда мышцы (множители клеток), среда мира.
+        val constants = st.deviceConstantsStamp()
+        var tUp = 0L
+        // Причина заливки — только для отчёта (report): какие перемены чаще всего заставляют заливать мир заново.
+        val upWhy = when {
+            stale -> staleWhy
+            st.n != count -> UPLOAD_COUNT
+            st.structureStamp() != structure -> UPLOAD_STRUCTURE
+            st.sleepStamp() != sleepVer -> UPLOAD_SLEEP
+            st.deviceVersion != version -> UPLOAD_VERSION
+            constants != constantsStamp -> UPLOAD_CONSTANTS
+            // Признаки широкой фазы Kotlin сбрасывают только события, а они меняют и счётчики выше. Сброшены без них — карта
+            // без заливки повела бы её дальше по месту, а Kotlin перестроил бы: заливка (кусок 30; не должна случаться).
+            st.broadphaseReset() -> UPLOAD_BROADPHASE
+            else -> -1
+        }
+        if (upWhy >= 0) {
+            uploadWhy[upWhy]++
+            val t = System.nanoTime()
+            // Широкую фазу вела карта и её данные нужны ближайшему обновлению — они остаются на карте (кусок 30); прежде
+            // (кусок 29) ехали в Kotlin и обратно. Иначе обновление полное (или данные у Kotlin): переносить нечего.
+            val keep = st.deviceKeepsBroadphase()
+            if (keep) bpKept++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+            c.start(st, keep); uploads++
+            structure = st.structureStamp(); sleepVer = st.sleepStamp(); version = st.deviceVersion; count = st.n
+            constantsStamp = constants
+            stale = false
+            tUp = System.nanoTime() - t; timeUpload += tUp; uploadsTimed++
+        } else {
+            g.writeMotion(st.px, st.py, st.prevX, st.prevY, st.vx, st.vy)
+            g.writeCalmZero(st.sleep.calmTicks)
+            // Метки неуязвимости делящихся и мягкий старт касаний пишет каждый тик дорастание (easeNewborn).
+            if (immune.size != st.n) immune = ByteArray(st.n)
+            st.exportImmune(immune)
+            g.writeGrowth(immune, st.contactRamp)
+        }
+        val input = st.exportTickInput()
+        val joints = st.exportJoints()
+        val fast = st.velocityFastNow(0)
+        val tGpu = System.nanoTime()
+        val captures = c.captures; val firstTick = c.ticksSinceStart == 0
+        if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
+        // Итог тика — одним копированием в запас чтений (флаги ниже и приём итога берут байты оттуда).
+        g.gatherTickResults()
+        val tAfter = System.nanoTime()
+        timeIn += tGpu - tStart - tUp; timeGpu += tAfter - tGpu; timedTicks++
+        // Первый тик после заливки (с записью графа или сверенным графом) и прочие тики с записью графа.
+        if (firstTick) {
+            if (c.captures != captures) { timeFirst += tAfter - tGpu; firstTicks++ } else { timeFirstKept += tAfter - tGpu; firstKeptTicks++ }
+        } else if (c.captures != captures) { timeCapture += tAfter - tGpu; captureTicks++ }
+        val why = dropReason(g, c)
+        if (why != null) {
+            // Событие посреди тика (разрыв, раздавливание, гибель, пробой, удар по спящему): подшаги до него — с карты, тик
+            // дальше — у Kotlin. Остальные причины (места не хватило, липучка, кость у рамки) — тик целиком у Kotlin.
+            if (physicsEventOnly(g, c)) {
+                // С чётного подшага: список пар касаний обновляется на чётных подшагах, а на нечётном берётся с прошлого —
+                // Kotlin продолжает тик с той же фазы обновления, что у тика целиком (с нечётного разошлись бы биты).
+                val s = g.firstErrStep()
+                val from = s - s % 2
+                if (from > 0 && midTick(st, g, c, input, joints, fast, from)) { timeMid += System.nanoTime() - tAfter; return true }
+            }
+            // Тик целиком считает Kotlin от начала тика: широкая фаза — из снимка карты на начало тика (кусок 29).
+            st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
+            dropped++; lastDrop = why; stale = true; staleWhy = UPLOAD_DROPPED; return false
+        }
+        accept(st, g)
+        val tAccepted = System.nanoTime()
+        st.finishDeviceTick(c.sweepBackwards)
+        timeAccept += tAccepted - tAfter; timeTail += System.nanoTime() - tAccepted
+        deviceTicks++
+        return true
+    }
+
+    // Время по частям (нс, только для отчёта): заливки мира, входы тика, тик карты, приём итога, конец тика у процессора, тики
+    // с событием посреди тика (заливка заново, карта до события, Kotlin дальше). Считается с [resetTimes].
+    private var timeUpload = 0L; private var uploadsTimed = 0L; private var timedTicks = 0L
+    private var timeIn = 0L; private var timeGpu = 0L; private var timeAccept = 0L; private var timeTail = 0L; private var timeMid = 0L
+    private var timeFirst = 0L; private var firstTicks = 0L; private var timeCapture = 0L; private var captureTicks = 0L
+    private var timeFirstKept = 0L; private var firstKeptTicks = 0L
+    private var midTimed = 0L
+
+    /** Начать замер времени по частям заново (после разогрева: первая заливка и запись графа — разовая цена). */
+    fun resetTimes() {
+        timeUpload = 0L; uploadsTimed = 0L; timedTicks = 0L
+        timeIn = 0L; timeGpu = 0L; timeAccept = 0L; timeTail = 0L; timeMid = 0L
+        timeFirst = 0L; firstTicks = 0L; timeCapture = 0L; captureTicks = 0L; timeFirstKept = 0L; firstKeptTicks = 0L
+        midParts.fill(0L); midTimed = midTicks
+    }
+
+    /** Время устройства по частям, мс на тик (в среднем за тики с [resetTimes]); заливки и события — ещё и мс на одно. */
+    fun timeReport(): String {
+        val ticks = maxOf(1L, timedTicks).toDouble()
+        fun ms(ns: Long) = "%.2f".format(ns / 1e6 / ticks)
+        fun each(ns: Long, k: Long) = "%.1f".format(ns / 1e6 / maxOf(1L, k))
+        val mids = midTicks - midTimed
+        val exportAll = maxOf(exportSeen, chain?.exportNs ?: 0L)
+        // Заливка по частям во всех заливках (с первой): выгрузка у Kotlin / копия на карту, мс на одну.
+        val ex = chain?.exportParts ?: exportPartsSeen; val up = chain?.uploadNs ?: uploadPartsSeen
+        val parts = UPLOAD_PARTS.indices.joinToString(", ") { "${UPLOAD_PARTS[it]} ${each(ex[it], uploads)}/${each(up[it], uploads)}" }
+        val bytes = gpu?.uploadBytes ?: bytesSeen
+        // Планы шагов по наборам (кусок 28): взяты из кэша прошлой выгрузки / посчитаны заново, по всем стадиям.
+        val steps = chain?.exportCache?.let { longArrayOf(it.reused, it.built) } ?: stepsSeen
+        return "заливки ${ms(timeUpload)} ($uploadsTimed шт. по ${each(timeUpload, uploadsTimed)} мс; выгрузка у Kotlin во всех " +
+            "${uploads} заливках в среднем ${each(exportAll, uploads)} мс; по частям выгрузка/копия: $parts; на карту залито " +
+            "%.1f МБ, сверено и не залито %.1f МБ; ".format(bytes[0] / 1e6, bytes[1] / 1e6) +
+            "наборов в планах шагов из кэша ${steps[0]}, заново ${steps[1]}), входы ${ms(timeIn)}, " +
+            "тик карты ${ms(timeGpu)} (из них первые после заливки: с записью графа $firstTicks шт. по ${each(timeFirst, firstTicks)} " +
+            "мс, сверенным графом $firstKeptTicks шт. по ${each(timeFirstKept, firstKeptTicks)} мс; прочие с записью " +
+            "графа $captureTicks шт. по ${each(timeCapture, captureTicks)} мс), приём итога ${ms(timeAccept)}, конец тика " +
+            "${ms(timeTail)}, события посреди тика ${ms(timeMid)} мс на тик (тиков $timedTicks; событий $mids, на одно: заливка " +
+            "${each(midParts[0], mids)}, подшаги карты ${each(midParts[1], mids)}, приём ${each(midParts[2], mids)}, досчёт Kotlin " +
+            "${each(midParts[3], mids)} мс)"
+    }
+
+    /** Тиков, где карта посчитала подшаги до события, а Kotlin — дальше; сумма подшагов карты в них. */
+    var midTicks = 0L; private set
+    var midSteps = 0L; private set
+    /** Подшаг, с которого Kotlin продолжил последний тик с событием посреди тика (-1 — не было). */
+    var lastMidStep = -1; private set
+
+    /** Флаги карты — только события топологии (4, 512) и удар по спящему (2048), без нехватки места и прочего. */
+    private fun physicsEventOnly(g: CudaSubstep, c: CudaTick): Boolean {
+        val err = g.errors()
+        if (err == 0 || (err and EVENT_FLAGS.inv()) != 0 || c.overflow() || g.jointTorn().isNotEmpty()) return false
+        for (b in g.readBoneHits()) if (b.toInt() != 0) return false
+        return true
+    }
+
+    /**
+     * Тик с событием на подшаге [s]: мир заново от начала тика (Kotlin его не трогал), карта считает начало тика и подшаги
+     * 0 until s — они без событий, — итог и учёт импульса уходят в мир Kotlin, и он продолжает тик с подшага s
+     * (resumeDeviceTick). false — на карте и до s что-то не так: тик целиком у Kotlin.
+     */
+    private fun midTick(st: BodyState, g: CudaSubstep, c: CudaTick, input: TickInputExport, joints: JointsExport,
+                        fast: Boolean, s: Int): Boolean {
+        val t0 = System.nanoTime()
+        // Заливка от начала тика: широкая фаза — снимок карты на начало тика (кусок 29), как её держал бы Kotlin; держит её
+        // карта — откат к снимку на самой карте (кусок 30), иначе переносить нечего.
+        val keep = st.deviceKeepsBroadphase()
+        if (keep) bpRestored++ else st.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = true) }, valid = false)
+        c.start(st, keep, restore = true); uploads++; uploadWhy[UPLOAD_MID_START]++
+        stale = true; staleWhy = UPLOAD_MID
+        val t1 = System.nanoTime()
+        c.tickTo(input, joints, fast, s)
+        if (g.errors() != 0 || c.overflow()) return false
+        val t2 = System.nanoTime()
+        accept(st, g)
+        acceptMomentum(st, g)
+        // Kotlin продолжает с подшага s: широкая фаза — с карты на этом подшаге (карта уже обновляла пары в этом тике).
+        st.importDeviceBroadphaseMidTick { g.broadphase.state(fromSnapshot = false) }
+        val t3 = System.nanoTime()
+        st.resumeDeviceTick(s, c.sweepBackwards)
+        val t4 = System.nanoTime()
+        midParts[0] += t1 - t0; midParts[1] += t2 - t1; midParts[2] += t3 - t2; midParts[3] += t4 - t3
+        midTicks++; midSteps += s; lastMidStep = s
+        return true
+    }
+
+    // Тики с событием посреди тика по частям (нс, только для отчёта): заливка, подшаги карты, приём итога и учёта импульса,
+    // досчёт тика Kotlin.
+    private val midParts = LongArray(4)
+
+    /** Учёт импульса посреди тика с карты: корни групп (наименьшая частица группы), цели, опора. */
+    private fun acceptMomentum(st: BodyState, g: CudaSubstep) {
+        if (!st.cancelSpinOn) return
+        val n = st.n
+        val bx = FloatArray(n); val by = FloatArray(n)
+        val tx = DoubleArray(n); val ty = DoubleArray(n); val tl = DoubleArray(n)
+        g.readMomentum(bx, by, tx, ty, tl)
+        val blk = g.readBlocked()
+        val parent = IntArray(n)
+        g.readParent(parent)
+        val root = IntArray(n) { i ->
+            var r = i; var steps = 0
+            while (r in 0 until n && parent[r] != r && steps++ < n) r = parent[r]
+            if (r in 0 until n) r else i
+        }
+        st.acceptDeviceMomentum(root, tx, ty, tl, BooleanArray(n) { blk[it].toInt() != 0 })
+    }
+
+    /** Почему тик карты отбрасывается, или null. */
+    private fun dropReason(g: CudaSubstep, c: CudaTick): String? {
+        val err = g.errors()
+        if (err != 0) return "флаги карты $err"
+        if (c.overflow()) return "нехватка места широкой фазы"
+        if (g.jointTorn().isNotEmpty()) return "порвана липучка"
+        for (b in g.readBoneHits()) if (b.toInt() != 0) return "кость у рамки мира"
+        return null
+    }
+
+    /** Итог принятого тика — в массивы мира (DeviceTickSink, acceptDeviceDrag). */
+    private fun accept(st: BodyState, g: CudaSubstep) {
+        val s = st.deviceTickSink()
+        val n = s.n
+        g.readPositions(s.px, s.py); g.readPrev(s.prevX, s.prevY); g.readVelocities(s.vx, s.vy)
+        val ic = g.readInContact()
+        for (i in 0 until n) s.inContact[i] = ic[i].toInt() != 0
+        g.readConRest(s.conRest); g.readTriRest2(s.triRestArea2)
+        val (ch, th) = g.plasticHolds()
+        System.arraycopy(ch, 0, s.conHold, 0, ch.size); System.arraycopy(th, 0, s.triHold, 0, th.size)
+        g.readConCellScale(s.conCellScale); g.readTriCellScale(s.triCellScale); g.readMuscleScale(s.muscleScaleOf)
+        val m = g.e.drag.organismCount
+        val jx = FloatArray(n); val jy = FloatArray(n); val ax = FloatArray(n); val ay = FloatArray(n)
+        val drift = FloatArray(m); val fx = FloatArray(m); val fy = FloatArray(m); val cx = FloatArray(m); val cy = FloatArray(m)
+        g.readDrag(jx, jy, ax, ay, drift, fx, fy, cx, cy)
+        st.acceptDeviceDrag(jx, jy, ax, ay, drift, fx, fy, cx, cy)
+        val p = s.pressure
+        if (p != null && !g.readPressure(p, s.pressureN)) { p.fill(0.0f); s.pressureN?.fill(0) }
+    }
+
+    private fun open(): CudaSubstep {
+        val t = Thread.currentThread()
+        val d = cu
+        if (d == null) {
+            val ptx = CudaDriver::class.java.getResource("/cuda/substep.ptx")?.readText()
+                ?: error("нет substep.ptx: сначала :physics-cuda:compileCudaKernels")
+            val nd = CudaDriver.open()
+            cu = nd
+            dev = nd.device(0)
+            nd.usePrimaryContext(dev)
+            thread = t
+            val sub = CudaSubstep(nd, ptx)
+            gpu = sub
+            chain = CudaTick(sub, DT / SUBSTEPS)
+        } else if (thread !== t) {
+            d.usePrimaryContext(dev)
+            thread = t
+        }
+        return gpu!!
+    }
+
+    /** Время выгрузок у Kotlin во всех заливках (нс) — копия CudaTick.exportNs, чтобы отчёт читался и после [close]. */
+    private var exportSeen = 0L
+    // Копии частей заливки и счётчиков графов цепочки (CudaTick) — чтобы отчёт читался и после [close].
+    private var exportPartsSeen = LongArray(UPLOAD_PARTS.size); private var uploadPartsSeen = LongArray(UPLOAD_PARTS.size)
+    private var graphsSeen = LongArray(5)
+    private var bytesSeen = LongArray(2)
+    private var stepsSeen = LongArray(2)
+
+    /** Сверки графов тика после заливок: годен как есть, поправлен (узлов), негоден, записей всего. */
+    private fun graphCounts(): LongArray = chain?.let { longArrayOf(it.graphsKept, it.graphsUpdated, it.nodesUpdated, it.graphsStale, it.captures) }
+        ?: graphsSeen
+
+    /**
+     * Широкая фаза мира, которую держит карта, — обратно в Kotlin (кусок 29–30): карта уходит ([close]) или берёт другой мир.
+     * Без этого Kotlin повёл бы её дальше по своим прежним данным с годными признаками.
+     */
+    private fun releaseBroadphase() {
+        val w = lastWorld ?: return
+        val g = gpu ?: return
+        if (!w.state.broadphaseOnDevice()) return
+        open()
+        w.state.importDeviceBroadphase({ g.broadphase.state(fromSnapshot = false) }, valid = false)
+    }
+
+    /** Заливок, при которых широкая фаза осталась на карте; тиков с событием посреди тика, где она откатилась к снимку там же. */
+    var bpKept = 0L; private set
+    var bpRestored = 0L; private set
+
+    override fun close() {
+        releaseBroadphase()
+        chain?.let {
+            exportSeen = it.exportNs; exportPartsSeen = it.exportParts.copyOf(); uploadPartsSeen = it.uploadNs.copyOf()
+            graphsSeen = graphCounts()
+            stepsSeen = longArrayOf(it.exportCache.reused, it.exportCache.built)
+        }
+        gpu?.let { bytesSeen = it.uploadBytes }
+        chain?.close(); chain = null
+        gpu?.close(); gpu = null
+        cu?.close(); cu = null
+        stale = true
+    }
+
+    /** Счётчики одной строкой: тики карты, отброшенные, заливки, отказы по причинам. */
+    override fun report(): String {
+        val g = graphCounts()
+        return "на карте $deviceTicks, с событием посреди тика $midTicks" +
+        (if (midTicks > 0) " (подшагов карты в них в среднем %.1f)".format(midSteps.toDouble() / midTicks) else "") +
+        ", отброшено $dropped${if (dropped > 0) " (последний: $lastDrop)" else ""}, " +
+        "заливок $uploads (" + UPLOAD_NAMES.indices.filter { uploadWhy[it] > 0 }
+            .joinToString(", ") { "${UPLOAD_NAMES[it]} ${uploadWhy[it]}" } + "; сверки графов тика после заливки: годен как есть " +
+        "${g[0]}, поправлен ${g[1]} (узлов ${g[2]}), негоден ${g[3]}; записей графа всего ${g[4]}; широкая фаза осталась на " +
+        "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +
+        (1 until refusals.size).filter { refusals[it] > 0 }
+            .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" } +
+        "; время: " + timeReport()
+    }
+
+    companion object {
+        // Причины заливки (report): мир устарел — первая, после отказа, после отброшенного тика, после события посреди тика;
+        // иначе — что сменилось: число частиц, топология, сон, материал/мышь (deviceVersion), постоянные мира; и заливка в
+        // начале тика с событием посреди тика.
+        const val UPLOAD_FIRST = 0
+        const val UPLOAD_REFUSED = 1
+        const val UPLOAD_DROPPED = 2
+        const val UPLOAD_MID = 3
+        const val UPLOAD_COUNT = 4
+        const val UPLOAD_STRUCTURE = 5
+        const val UPLOAD_SLEEP = 6
+        const val UPLOAD_VERSION = 7
+        const val UPLOAD_CONSTANTS = 8
+        const val UPLOAD_MID_START = 9
+        const val UPLOAD_BROADPHASE = 10
+        val UPLOAD_NAMES = arrayOf("первая", "после отказа", "после отброшенного тика", "после события посреди тика",
+            "число частиц", "топология", "сон", "материал или мышь", "постоянные мира", "начало тика с событием",
+            "широкая фаза сброшена без события")
+        /** Части заливки (CudaTick.exportParts, uploadNs). */
+        val UPLOAD_PARTS = arrayOf("мир", "широкая фаза", "касания", "пластичность и сон")
+        /** Флаги карты — события физики: топология (ERR_EVENT 4, ERR_CONTACT_EVENT 512) и удар по спящему (2048). */
+        private const val EVENT_FLAGS = 4 or 512 or 2048
+
+        /** Есть ли карта NVIDIA с драйвером и ядра в сборке: открыть драйвер и найти устройство 0. */
+        fun available(): Boolean = try {
+            CudaDriver::class.java.getResource("/cuda/substep.ptx") != null &&
+                CudaDriver.open().use { it.device(0); true }
+        } catch (t: Throwable) { false }
+    }
+}

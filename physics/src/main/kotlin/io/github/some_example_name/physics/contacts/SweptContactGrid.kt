@@ -67,4 +67,18 @@ class SweptContactGrid {
         val s = slot(key)
         return if (stamps[s] == stamp) heads[s] else -1
     }
+
+    /** Все записи этой сборки — (ключ ячейки, номер): для выгрузки на карту (опыт с CUDA). Состояние не меняет. */
+    internal fun entries(): Pair<LongArray, IntArray> {
+        val k = LongArray(entries); val v = IntArray(entries)
+        // До первой сборки метка 0 совпадает с нулями пустых ячеек: записей нет.
+        if (entries == 0) return k to v
+        var c = 0
+        for (s in keys.indices) {
+            if (stamps[s] != stamp) continue
+            var e = heads[s]
+            while (e >= 0) { k[c] = keys[s]; v[c] = ids[e]; c++; e = next[e] }
+        }
+        return k.copyOf(c) to v.copyOf(c)
+    }
 }

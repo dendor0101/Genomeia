@@ -50,7 +50,7 @@ internal fun BodyState.orgInScope(o: Int): Boolean {
 internal fun BodyState.partitionIslands(observing: Boolean): Int {
     clearIslands()
     val layout = constraintBlocks ?: return 0
-    if (!islandsOn || observing || dbgSubstepHook != null || dbgStages || watchCell >= 0 || dbgSealOn ||
+    if (!islandsOn || observing || dbgSubstepHook != null || dbgContactHook != null || dbgStages || watchCell >= 0 || dbgSealOn ||
         (DEBUG_CHECKS && dbgLinkExtremaOn)) return 0
     // Несобранный контур (вершины, задетые до тика) первый же refreshSurface подшага собрал бы в тени — общие списки.
     if (baked.dirtyCount != 0) return 0

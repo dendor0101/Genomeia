@@ -1,0 +1,243 @@
+//
+// Hand-written PTX of block_links for the plain link kernel only (Kotlin: solveDistanceConstraint), see CUDA_PORT.md.
+// Temporary: lets the bit check and the timing run before the CUDA Toolkit is installed; links.cu (all kernel kinds,
+// built by nvcc) replaces it. Same layout and schedule as links.cu: one CUDA block per solver block, positions in shared
+// memory, dependency levels with a barrier between them. Every float op is .rn without .ftz (no FMA, denormals kept).
+// ASCII only.
+//
+// block_links_plain(firstParticle, blockGroup, groupStart, linkOf, px, py, invMass, conA, conB, conRest, conMuscle,
+//                   conDead, muscleScaleOf, alpha, muscleMaxPull, backwards)
+//
+.version 7.0
+.target sm_52
+.address_size 64
+
+.shared .align 4 .f32 sx[512];
+.shared .align 4 .f32 sy[512];
+.shared .align 4 .f32 sw[512];
+
+.visible .entry block_links_plain(
+	.param .u64 p_first,
+	.param .u64 p_bgroup,
+	.param .u64 p_gstart,
+	.param .u64 p_linkof,
+	.param .u64 p_px,
+	.param .u64 p_py,
+	.param .u64 p_inv,
+	.param .u64 p_a,
+	.param .u64 p_b,
+	.param .u64 p_rest,
+	.param .u64 p_muscle,
+	.param .u64 p_dead,
+	.param .u64 p_ms,
+	.param .f32 p_alpha,
+	.param .f32 p_mmp,
+	.param .u32 p_back
+)
+{
+	.reg .pred 	%p<16>;
+	.reg .b16 	%rs<4>;
+	.reg .b32 	%r<40>;
+	.reg .f32 	%f<64>;
+	.reg .b64 	%rd<80>;
+
+	ld.param.u64 	%rd60, [p_first];
+	cvta.to.global.u64 	%rd1, %rd60;
+	ld.param.u64 	%rd60, [p_bgroup];
+	cvta.to.global.u64 	%rd2, %rd60;
+	ld.param.u64 	%rd60, [p_gstart];
+	cvta.to.global.u64 	%rd3, %rd60;
+	ld.param.u64 	%rd60, [p_linkof];
+	cvta.to.global.u64 	%rd4, %rd60;
+	ld.param.u64 	%rd60, [p_px];
+	cvta.to.global.u64 	%rd5, %rd60;
+	ld.param.u64 	%rd60, [p_py];
+	cvta.to.global.u64 	%rd6, %rd60;
+	ld.param.u64 	%rd60, [p_inv];
+	cvta.to.global.u64 	%rd7, %rd60;
+	ld.param.u64 	%rd60, [p_a];
+	cvta.to.global.u64 	%rd8, %rd60;
+	ld.param.u64 	%rd60, [p_b];
+	cvta.to.global.u64 	%rd9, %rd60;
+	ld.param.u64 	%rd60, [p_rest];
+	cvta.to.global.u64 	%rd10, %rd60;
+	ld.param.u64 	%rd60, [p_muscle];
+	cvta.to.global.u64 	%rd11, %rd60;
+	ld.param.u64 	%rd60, [p_dead];
+	cvta.to.global.u64 	%rd12, %rd60;
+	ld.param.u64 	%rd60, [p_ms];
+	cvta.to.global.u64 	%rd13, %rd60;
+	ld.param.f32 	%f1, [p_alpha];
+	ld.param.f32 	%f2, [p_mmp];
+	ld.param.u32 	%r1, [p_back];
+	mov.f32 	%f3, 0f3F800000;
+	mov.f32 	%f4, 0f2B8CBCCC;
+	mov.f32 	%f5, 0f00000000;
+	mov.u64 	%rd14, sx;
+	mov.u64 	%rd15, sy;
+	mov.u64 	%rd16, sw;
+
+	mov.u32 	%r2, %ctaid.x;
+	mov.u32 	%r3, %tid.x;
+	mov.u32 	%r4, %ntid.x;
+	mul.wide.u32 	%rd20, %r2, 4;
+	add.s64 	%rd21, %rd1, %rd20;
+	ld.global.u32 	%r5, [%rd21];
+	ld.global.u32 	%r6, [%rd21+4];
+	sub.s32 	%r7, %r6, %r5;
+	setp.gt.s32 	%p1, %r7, 512;
+	@%p1 bra 	DONE;
+
+	mov.u32 	%r8, %r3;
+LOAD_LOOP:
+	setp.ge.s32 	%p2, %r8, %r7;
+	@%p2 bra 	LOAD_DONE;
+	add.s32 	%r9, %r5, %r8;
+	mul.wide.s32 	%rd22, %r9, 4;
+	add.s64 	%rd23, %rd5, %rd22;
+	ld.global.f32 	%f6, [%rd23];
+	add.s64 	%rd24, %rd6, %rd22;
+	ld.global.f32 	%f7, [%rd24];
+	add.s64 	%rd25, %rd7, %rd22;
+	ld.global.f32 	%f8, [%rd25];
+	mul.wide.s32 	%rd26, %r8, 4;
+	add.s64 	%rd27, %rd14, %rd26;
+	st.shared.f32 	[%rd27], %f6;
+	add.s64 	%rd28, %rd15, %rd26;
+	st.shared.f32 	[%rd28], %f7;
+	add.s64 	%rd29, %rd16, %rd26;
+	st.shared.f32 	[%rd29], %f8;
+	add.s32 	%r8, %r8, %r4;
+	bra 	LOAD_LOOP;
+LOAD_DONE:
+	bar.sync 	0;
+
+	add.s64 	%rd30, %rd2, %rd20;
+	ld.global.u32 	%r10, [%rd30];
+	ld.global.u32 	%r11, [%rd30+4];
+	sub.s32 	%r12, %r11, %r10;
+	setp.ne.u32 	%p3, %r1, 0;
+	mov.u32 	%r13, 0;
+STEP_LOOP:
+	setp.ge.s32 	%p4, %r13, %r12;
+	@%p4 bra 	STEP_DONE;
+	add.s32 	%r14, %r10, %r13;
+	add.s32 	%r15, %r10, %r12;
+	sub.s32 	%r15, %r15, 1;
+	sub.s32 	%r15, %r15, %r13;
+	selp.b32 	%r16, %r15, %r14, %p3;
+	mul.wide.s32 	%rd31, %r16, 4;
+	add.s64 	%rd32, %rd3, %rd31;
+	ld.global.u32 	%r17, [%rd32];
+	ld.global.u32 	%r18, [%rd32+4];
+	add.s32 	%r19, %r17, %r3;
+LINK_LOOP:
+	setp.ge.s32 	%p5, %r19, %r18;
+	@%p5 bra 	LINK_DONE;
+	mul.wide.s32 	%rd33, %r19, 4;
+	add.s64 	%rd34, %rd4, %rd33;
+	ld.global.u32 	%r20, [%rd34];
+	cvt.s64.s32 	%rd35, %r20;
+	add.s64 	%rd36, %rd12, %rd35;
+	ld.global.u8 	%rs1, [%rd36];
+	setp.ne.s16 	%p6, %rs1, 0;
+	@%p6 bra 	LINK_NEXT;
+	mul.wide.s32 	%rd37, %r20, 4;
+	add.s64 	%rd38, %rd8, %rd37;
+	ld.global.u32 	%r22, [%rd38];
+	sub.s32 	%r22, %r22, %r5;
+	add.s64 	%rd39, %rd9, %rd37;
+	ld.global.u32 	%r23, [%rd39];
+	sub.s32 	%r23, %r23, %r5;
+	mul.wide.s32 	%rd40, %r22, 4;
+	mul.wide.s32 	%rd41, %r23, 4;
+	add.s64 	%rd45, %rd14, %rd40;
+	add.s64 	%rd46, %rd14, %rd41;
+	add.s64 	%rd47, %rd15, %rd40;
+	add.s64 	%rd48, %rd15, %rd41;
+	add.s64 	%rd49, %rd16, %rd40;
+	add.s64 	%rd50, %rd16, %rd41;
+	ld.shared.f32 	%f10, [%rd49];
+	ld.shared.f32 	%f11, [%rd50];
+	add.rn.f32 	%f12, %f10, %f11;
+	setp.eq.f32 	%p7, %f12, %f5;
+	@%p7 bra 	LINK_NEXT;
+	ld.shared.f32 	%f13, [%rd45];
+	ld.shared.f32 	%f14, [%rd46];
+	ld.shared.f32 	%f15, [%rd47];
+	ld.shared.f32 	%f16, [%rd48];
+	sub.rn.f32 	%f17, %f13, %f14;
+	sub.rn.f32 	%f18, %f15, %f16;
+	mul.rn.f32 	%f19, %f17, %f17;
+	mul.rn.f32 	%f20, %f18, %f18;
+	add.rn.f32 	%f21, %f19, %f20;
+	sqrt.rn.f32 	%f22, %f21;
+	setp.lt.f32 	%p8, %f22, %f4;
+	@%p8 bra 	LINK_NEXT;
+	div.rn.f32 	%f23, %f3, %f22;
+	mul.rn.f32 	%f24, %f17, %f23;
+	mul.rn.f32 	%f25, %f18, %f23;
+	add.s64 	%rd51, %rd11, %rd37;
+	ld.global.u32 	%r24, [%rd51];
+	add.s64 	%rd52, %rd10, %rd37;
+	ld.global.f32 	%f26, [%rd52];
+	mov.f32 	%f27, %f3;
+	setp.lt.s32 	%p9, %r24, 0;
+	@%p9 bra 	SCALE_DONE;
+	mul.wide.s32 	%rd53, %r24, 4;
+	add.s64 	%rd54, %rd13, %rd53;
+	ld.global.f32 	%f27, [%rd54];
+SCALE_DONE:
+	mul.rn.f32 	%f28, %f26, %f27;
+	sub.rn.f32 	%f29, %f22, %f28;
+	mul.rn.f32 	%f30, %f2, %f26;
+	setp.lt.f32 	%p10, %f27, %f3;
+	setp.gt.f32 	%p11, %f29, %f30;
+	and.pred 	%p12, %p10, %p11;
+	selp.f32 	%f29, %f30, %f29, %p12;
+	neg.f32 	%f31, %f29;
+	add.rn.f32 	%f32, %f12, %f1;
+	div.rn.f32 	%f33, %f31, %f32;
+	mul.rn.f32 	%f34, %f24, %f33;
+	mul.rn.f32 	%f35, %f25, %f33;
+	mul.rn.f32 	%f36, %f34, %f10;
+	add.rn.f32 	%f37, %f13, %f36;
+	st.shared.f32 	[%rd45], %f37;
+	mul.rn.f32 	%f38, %f35, %f10;
+	add.rn.f32 	%f39, %f15, %f38;
+	st.shared.f32 	[%rd47], %f39;
+	mul.rn.f32 	%f40, %f34, %f11;
+	sub.rn.f32 	%f41, %f14, %f40;
+	st.shared.f32 	[%rd46], %f41;
+	mul.rn.f32 	%f42, %f35, %f11;
+	sub.rn.f32 	%f43, %f16, %f42;
+	st.shared.f32 	[%rd48], %f43;
+LINK_NEXT:
+	add.s32 	%r19, %r19, %r4;
+	bra 	LINK_LOOP;
+LINK_DONE:
+	bar.sync 	0;
+	add.s32 	%r13, %r13, 1;
+	bra 	STEP_LOOP;
+STEP_DONE:
+
+	mov.u32 	%r8, %r3;
+STORE_LOOP:
+	setp.ge.s32 	%p13, %r8, %r7;
+	@%p13 bra 	DONE;
+	add.s32 	%r9, %r5, %r8;
+	mul.wide.s32 	%rd22, %r9, 4;
+	mul.wide.s32 	%rd26, %r8, 4;
+	add.s64 	%rd27, %rd14, %rd26;
+	ld.shared.f32 	%f6, [%rd27];
+	add.s64 	%rd28, %rd15, %rd26;
+	ld.shared.f32 	%f7, [%rd28];
+	add.s64 	%rd23, %rd5, %rd22;
+	st.global.f32 	[%rd23], %f6;
+	add.s64 	%rd24, %rd6, %rd22;
+	st.global.f32 	[%rd24], %f7;
+	add.s32 	%r8, %r8, %r4;
+	bra 	STORE_LOOP;
+DONE:
+	ret;
+}

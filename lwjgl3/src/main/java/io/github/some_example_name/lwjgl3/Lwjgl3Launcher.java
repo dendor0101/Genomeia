@@ -32,6 +32,7 @@ public class Lwjgl3Launcher {
             return; // This handles macOS support and helps on Windows.
         WindowsFileAssociations.register();
         DesktopGraphics.install();
+        DesktopPhysics.install();
         createApplication(args);
     }
 

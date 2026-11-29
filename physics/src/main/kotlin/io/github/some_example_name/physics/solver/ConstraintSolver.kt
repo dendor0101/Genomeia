@@ -333,7 +333,8 @@ private fun relaxation(scale: Float): Float = ((scale - 1.0f) * 2.0f).coerceAtMo
 internal fun tensileCompliance(alpha: Float, scale: Float): Float =
     alpha * (1.0f + 3.0f * relaxation(scale))
 
-private const val RELAXED_MAX_STRETCH = 1.25f
+/** Предел растяжения расслабленной мышцы, доля длины покоя. internal — его читает выгрузка для GPU (LinkPassExport.kt). */
+internal const val RELAXED_MAX_STRETCH = 1.25f
 
 internal fun linkMaxLength(rest: Float, scale: Float): Float =
     if (scale <= 1.0f) LINK_MAX_STRETCH * rest
