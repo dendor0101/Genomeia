@@ -273,9 +273,24 @@ internal fun BodyState.tempEdgeMask(): BooleanArray? {
     return mask
 }
 
+/**
+ * Тот же признак после дописывания тела — без прохода по всем связям мира (29.11.2026, «без пересборок мира»): прежние
+ * рёбра — из указателя временных связей ([BodyState.tempEdge], его строит rebuildTempRetire по всем временным связям
+ * описания), к ним — рёбра временных связей нового тела (с [l0]). Тот же ответ, что [tempEdgeMask].
+ */
+internal fun BodyState.tempEdgeMaskAfterAppend(l0: Int): BooleanArray? {
+    val d = body
+    if (!d.hasTempLinks) return null
+    val m = baked.edgeCount
+    val mask = tempEdge.atLeast(grownCapacity(tempEdge.size, m))
+    if (mask !== tempEdge) tempEdge = mask
+    for (l in l0 until d.linkCount) if (d.isTempLink(l)) mask[baked.linkEdge[l]] = true
+    return mask
+}
+
 /** Пары связей решателя без временных — «когда-либо связанные» пары касаний (BoundaryContacts.linkedPairs). */
-internal fun BodyState.permanentLinkedPairs(from: Int = 0, to: Int = conCount): LinkedPairs {
-    val mask = tempEdgeMask() ?: return if (from == 0) BoundaryContacts.linkedPairs(conA, conB, to)
+internal fun BodyState.permanentLinkedPairs(from: Int = 0, to: Int = conCount, edgeMask: BooleanArray? = tempEdgeMask()): LinkedPairs {
+    val mask = edgeMask ?: return if (from == 0) BoundaryContacts.linkedPairs(conA, conB, to)
         else BoundaryContacts.linkedPairs(conA.copyOfRange(from, to), conB.copyOfRange(from, to), to - from)
     val a = IntArray(to - from); val b = IntArray(to - from); var m = 0
     for (c in from until to) if (!mask[conEdge[c]]) { a[m] = conA[c]; b[m] = conB[c]; m++ }

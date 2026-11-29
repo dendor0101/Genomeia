@@ -201,7 +201,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // --- пары покоя нового тела: только внутри тела, в его номерах ---
     // Временные связи роста в пары касаний не идут: касания тела — как у взрослого (TempLinks.kt).
     val addN = n - n0
-    val tempEdge = tempEdgeMask()
+    // Признак временного ребра — прежний из указателя и рёбра нового тела (без прохода по всем связям мира).
+    val tempEdge = tempEdgeMaskAfterAppend(l0)
     var permanent = 0
     for (k in 0 until addLinks) if (!body.isTempLink(l0 + k)) permanent++
     val localA = IntArray(permanent); val localB = IntArray(permanent)
@@ -219,7 +220,7 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         BoundaryContacts.maxContactRadius(addN, localA, localB, permanent, localR, CONTACT_SCALE,
             localX, localY, config.contacts.CONTACT_SEAL), localX, localY, localLinked)
     // Связанные пары мира — в общих номерах (линейный ключ пары, как в linkedPairs).
-    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount))
+    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount, tempEdge))
     lap(7)
 
     // --- контур: поверхность и ограничения контура по новым вершинам ---
