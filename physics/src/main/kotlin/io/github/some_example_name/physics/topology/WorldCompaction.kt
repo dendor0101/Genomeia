@@ -26,6 +26,17 @@ package io.github.some_example_name.physics
  * миром, где этого тела не было и который уплотнился в тот же тик.
  */
 
+/** Части уплотнения мельче (BodyState.dbgCompactSubNs, EventCostBench): внутри «массивов и списков», «контура и поверхности», «решателя». */
+val DBG_COMPACT_SUBPARTS = arrayOf("частицы и организмы", "рабочие списки", "цепочки и пары", "поверхность", "контур",
+    "множители", "блоки", "временные связи")
+
+/** Отметка времени части [k] уплотнения; −1 — начать отсчёт. Только разбор, на счёт не влияет. */
+internal fun BodyState.subLap(k: Int) {
+    val now = System.nanoTime()
+    if (k >= 0) dbgCompactSubNs[k] = now - dbgCompactSubT
+    dbgCompactSubT = now
+}
+
 /**
  * Выбросить частицы [removed] — удалённые тела целиком (связей между телами нет, поэтому
  * их рёбра, треугольники, связи, кости, мышцы и организмы не задевают остальные).
@@ -67,6 +78,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
 
     val def = old.keep(removed, pNew, nNew, linkKept, triKept, muscleKept)
     lap(1)
+    subLap(-1)
 
     // --- частицы ---
     // Необязательные массивы (их размер у кода — признак «заведён»: ловушки, сон, давление, раздавленные) — новой копией
@@ -76,24 +88,21 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     fun p(a: FloatArray) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew)
     fun p(a: BooleanArray) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew)
     fun p(a: IntArray, values: IntArray? = null) = if (a.size < nOld) a else pick(a, pNew, nOld, nNew, values)
+    // Сдвиг — кусками оставшихся подряд (KeptRuns): удалённые тела целиком, поэтому кусков — по числу промежутков между
+    // ними, и массив едет System.arraycopy; номера в значениях (кость, мышца, организм) переводятся отдельным проходом.
+    val pr = KeptRuns().also { it.ofMap(pNew, nOld) }
     fun q(a: FloatArray): FloatArray {
         if (a.size < nOld) return a
-        for (i in 0 until nOld) { val j = pNew[i]; if (j >= 0) a[j] = a[i] }
-        java.util.Arrays.fill(a, nNew, nOld, 0.0f); return a
+        pr.move(a); java.util.Arrays.fill(a, nNew, nOld, 0.0f); return a
     }
     fun q(a: BooleanArray): BooleanArray {
         if (a.size < nOld) return a
-        for (i in 0 until nOld) { val j = pNew[i]; if (j >= 0) a[j] = a[i] }
-        java.util.Arrays.fill(a, nNew, nOld, false); return a
+        pr.move(a); java.util.Arrays.fill(a, nNew, nOld, false); return a
     }
     fun q(a: IntArray, values: IntArray? = null): IntArray {
         if (a.size < nOld) return a
-        for (i in 0 until nOld) {
-            val j = pNew[i]
-            if (j < 0) continue
-            val v = a[i]
-            a[j] = if (values == null || v < 0) v else values[v]
-        }
+        pr.move(a)
+        if (values != null) remapValues(a, nNew, values)
         java.util.Arrays.fill(a, nNew, nOld, 0); return a
     }
     cellDead = q(cellDead); cellUnborn = q(cellUnborn); cellScale = q(cellScale); cellScaleTarget = q(cellScaleTarget); dragScale = q(dragScale)
@@ -122,11 +131,12 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     // --- организмы: ёмкость по числу частиц, как при загрузке ---
     fun o(a: FloatArray) = pick(a, oNew, orgCount, nNew)
     // Постоянные по организмам — сдвигом на месте, как частицы (номера организмов тоже только уменьшаются).
+    val orr = KeptRuns().also { it.ofMap(oNew, orgCount) }
     fun qo(a: FloatArray): FloatArray {
-        for (k in 0 until orgCount) { val j = oNew[k]; if (j >= 0) a[j] = a[k] }
+        orr.move(a)
         java.util.Arrays.fill(a, orgNewCount, orgCount, 0.0f); return a
     }
-    for (k in 0 until orgCount) { val j = oNew[k]; if (j >= 0) organismSize[j] = organismSize[k] }
+    orr.move(organismSize)
     java.util.Arrays.fill(organismSize, orgNewCount, orgCount, 0)
     organismMass = qo(organismMass)
     flowVX = qo(flowVX); flowVY = qo(flowVY)
@@ -152,6 +162,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     if (muscleActivationPrev.size >= mc) muscleActivationPrev = pick(muscleActivationPrev, mNew, mc, mcNew)
 
     // --- рабочие списки: ёмкость по полному описанию, как при загрузке, хвост пуст ---
+    subLap(0)
     compactLinks(pNew, eNew)
     compactConstraints(pNew, eNew, mNew, def.linkCount)
     compactTriangleList(pNew, tNew, mNew)
@@ -173,6 +184,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     tearQueueN = 0
     tearQueueQuiet = 0
     java.util.Arrays.fill(tearQueue, 0)
+    subLap(1)
 
     lap(2)
     // --- описание и топология ---
@@ -198,6 +210,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
  * одно и то же).
  */
 internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?, lap: (Int) -> Unit = {}) {
+    subLap(-1)
     fractureOrientation = FractureOrientation(body, baked)
     conOfEdge = IntArray(baked.edgeCount).also { java.util.Arrays.fill(it, -1) }
     conNextForEdge = IntArray(conA.size)
@@ -211,6 +224,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     if (everLinked != null) everLinked = everLinkedOf(body)
     deadCount = 0
     for (i in 0 until n) if (cellDead[i] && !cellUnborn[i]) deadCount++
+    subLap(2)
 
     // Поверхность — фильтром (её строки — строки топологии) или заново; контур — заново:
     // его порядок канонический, как после загрузки (в нём жили записи удалённых тел).
@@ -220,6 +234,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
         config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
     if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
+    subLap(3)
     localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
     // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
     // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
@@ -232,6 +247,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     }
     syncBoundaryArrays()
     baked.clearDirty()
+    subLap(4)
     lap(4)
     localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
         restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
@@ -255,6 +271,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     }
     applyNoContact()
     lap(6)
+    subLap(-1)
     // Множители связей и треугольников — по нынешним множителям клеток (списки новые).
     // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само.
     fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
@@ -266,12 +283,15 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     val arm = SPIN_MIN_ARM * linkScale
     val im = internalMom
     if (im != null && im.minSpinArm == arm) im.resize(n) else internalMom = InternalMomentum(n, arm)
+    subLap(5)
     planSweepLazily()
     constraintBlocks = null
     initializeConstraintBlocks()
+    subLap(6)
     // Номера рёбер новые (уплотнение) или прочитаны заново (снимок): указатель временных связей роста — заново.
     rebuildTempRetire()
     structureVersion++
+    subLap(7)
     lap(7)
 }
 
@@ -313,17 +333,29 @@ private fun pick(a: IntArray, map: IntArray, count: Int, cap: Int, values: IntAr
  * коротких массивов, DeferredPacking.auxListsShort), — по-прежнему новые, точно по числу связей описания.
  */
 
+/*
+ * КУСКАМИ (29.11.2026). Поштучный проход переписывал за запись десяток массивов и на Galaxy A21s (30k частиц) стоил
+ * 51 мс на три списка: на телефоне такой цикл выбивает заголовки массивов друг другом (ArrayHeaders.kt). Теперь сначала
+ * отбор — куски оставшихся записей подряд (KeptRuns), затем каждый массив отдельно: значения без номеров —
+ * System.arraycopy кусками, номера (частиц, рёбер, треугольников, мышц) — коротким проходом по одному массиву с картой.
+ * Итог тот же: запись встаёт на то же место с тем же значением, отбор читает номера до перевода.
+ */
+
 /** Связи рабочего списка оставшихся тел в прежнем порядке, с новыми номерами частиц и рёбер. */
 private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray) {
-    var m = 0
-    for (k in 0 until lnkCount) {
-        val i = pNew[lnkA[k]]
+    val runs = KeptRuns()
+    val lA = lnkA; val lE = lnkEdge
+    val count = lnkCount
+    var k = 0
+    while (k < count) {
         // Запись погибшего ребра, оставленная упаковкой по месту, — вон, как при полной (rebuildAfterTear).
-        if (i < 0 || !keptEdge(lnkEdge[k])) continue
-        val j = pNew[lnkB[k]]; val e = eNew[lnkEdge[k]]
-        lnkA[m] = i; lnkB[m] = j; lnkEdge[m] = e; m++
+        if (pNew[lA[k]] < 0 || !keptEdge(lE[k])) { k++; continue }
+        val f = k
+        while (k < count && pNew[lA[k]] >= 0 && keptEdge(lE[k])) k++
+        runs.add(f, k - f)
     }
-    lnkCount = m
+    runs.moveMapped(lnkA, pNew); runs.moveMapped(lnkB, pNew); runs.moveMapped(lnkEdge, eNew)
+    lnkCount = runs.kept
 }
 
 /** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. */
@@ -331,19 +363,24 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
     val grow = if (conGrowTarget.isNotEmpty()) FloatArray(cap) else conGrowTarget
     val growAge = if (conGrowAge.isNotEmpty()) ByteArray(cap) else conGrowAge
     val holdOn = conHold.isNotEmpty()
-    var m = 0
-    for (c in 0 until conCount) {
-        val i = pNew[conA[c]]
-        if (i < 0 || !keptEdge(conEdge[c])) continue
-        val j = pNew[conB[c]]
-        conA[m] = i; conB[m] = j; conRest[m] = conRest[c]
-        conMuscle[m] = if (conMuscle[c] < 0) conMuscle[c] else mNew[conMuscle[c]]
-        conEdge[m] = eNew[conEdge[c]]; conDead[m] = conDead[c]; linkTorn[m] = linkTorn[c]
-        if (holdOn) conHold[m] = if (c < conHold.size) conHold[c] else 0
-        if (grow.isNotEmpty() && c < conGrowTarget.size) grow[m] = conGrowTarget[c]
-        if (growAge.isNotEmpty() && c < conGrowAge.size) growAge[m] = conGrowAge[c]
-        m++
+    val runs = KeptRuns()
+    val cA = conA; val cE = conEdge
+    val count = conCount
+    var c = 0
+    while (c < count) {
+        if (pNew[cA[c]] < 0 || !keptEdge(cE[c])) { c++; continue }
+        val f = c
+        while (c < count && pNew[cA[c]] >= 0 && keptEdge(cE[c])) c++
+        runs.add(f, c - f)
     }
+    runs.move(conRest); runs.move(conDead); runs.move(linkTorn)
+    // Выдержка: место за длиной массива — ноль, как поштучное «если запись в массиве».
+    if (holdOn) runs.moveWithin(conHold, conHold.size)
+    if (grow.isNotEmpty()) runs.copyWithin(conGrowTarget, conGrowTarget.size, grow)
+    if (growAge.isNotEmpty()) runs.copyWithin(conGrowAge, conGrowAge.size, growAge)
+    runs.moveMapped(conA, pNew); runs.moveMapped(conB, pNew)
+    runs.moveMappedKeepNegative(conMuscle, mNew); runs.moveMapped(conEdge, eNew)
+    val m = runs.kept
     if (holdOn) java.util.Arrays.fill(conHold, m, conHold.size, 0)
     conGrowTarget = grow; conGrowAge = growAge
     // Граница и сухожилие — заново по оставшимся (rebuildDerived); прежде — новые массивы, хвост — false.
@@ -354,21 +391,99 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
 /** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. */
 private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray) {
     val holdOn = triHold.isNotEmpty()
-    var m = 0
-    for (t in 0 until triCount) {
-        val i = pNew[triA[t]]
-        if (i < 0 || !keptTriangle(triId[t])) continue
-        val j = pNew[triB[t]]; val k = pNew[triC[t]]
-        triA[m] = i; triB[m] = j; triC[m] = k
-        triRestArea2[m] = triRestArea2[t]; triId[m] = tNew[triId[t]]
-        triMuscle[m] = if (triMuscle[t] < 0) triMuscle[t] else mNew[triMuscle[t]]
-        triInverted[m] = triInverted[t]
-        if (holdOn) triHold[m] = if (t < triHold.size) triHold[t] else 0
-        m++
+    val runs = KeptRuns()
+    val tA = triA; val ids = triId
+    val count = triCount
+    var t = 0
+    while (t < count) {
+        if (pNew[tA[t]] < 0 || !keptTriangle(ids[t])) { t++; continue }
+        val f = t
+        while (t < count && pNew[tA[t]] >= 0 && keptTriangle(ids[t])) t++
+        runs.add(f, t - f)
     }
+    runs.move(triRestArea2); runs.move(triInverted)
+    if (holdOn) runs.moveWithin(triHold, triHold.size)
+    runs.moveMapped(triA, pNew); runs.moveMapped(triB, pNew); runs.moveMapped(triC, pNew)
+    runs.moveMapped(triId, tNew); runs.moveMappedKeepNegative(triMuscle, mNew)
+    val m = runs.kept
     java.util.Arrays.fill(triInverted, m, triInverted.size, false)
     if (holdOn) java.util.Arrays.fill(triHold, m, triHold.size, 0)
     triCount = m
+}
+
+/** Номера в значениях [a] на [0, count) — по карте [values]; −1 остаётся −1 (кость, мышца, организм частицы). */
+private fun remapValues(a: IntArray, count: Int, values: IntArray) {
+    lengthsBeforeLoop(a.size or values.size)
+    for (j in 0 until count) { val v = a[j]; if (v >= 0) a[j] = values[v] }
+}
+
+/**
+ * КУСКИ ОСТАВШИХСЯ ЗАПИСЕЙ ПОДРЯД (уплотнение мира, 29.11.2026): записи [from[k], from[k] + len[k]) встают на
+ * [to[k], …), по порядку и без зазоров, всего [kept]. Места только уменьшаются (to ≤ from), куски идут по возрастанию,
+ * поэтому сдвиг на месте ничего не затирает до чтения (System.arraycopy сам разбирает перекрытие внутри куска).
+ */
+private class KeptRuns {
+    var count = 0; private set
+    var kept = 0; private set
+    private var from = IntArray(16)
+    private var to = IntArray(16)
+    private var len = IntArray(16)
+
+    fun add(f: Int, l: Int) {
+        if (count == from.size) { from = from.copyOf(count * 2); to = to.copyOf(count * 2); len = len.copyOf(count * 2) }
+        from[count] = f; to[count] = kept; len[count] = l; count++; kept += l
+    }
+
+    /** Куски по карте нумерации [map] (оставшимся — номера по порядку, выброшенным −1) на [0, size). */
+    fun ofMap(map: IntArray, size: Int) {
+        count = 0; kept = 0
+        var i = 0
+        while (i < size) {
+            if (map[i] < 0) { i++; continue }
+            val f = i
+            while (i < size && map[i] >= 0) i++
+            add(f, i - f)
+        }
+    }
+
+    /** Массив любого примитивного типа — кусками вниз. */
+    fun move(a: Any) { for (k in 0 until count) if (from[k] != to[k]) System.arraycopy(a, from[k], a, to[k], len[k]) }
+
+    /** То же, но запись за длиной [size] даёт ноль (массив короче списка). */
+    fun moveWithin(a: ByteArray, size: Int) {
+        for (k in 0 until count) {
+            val f = from[k]; val t = to[k]; val l = len[k]
+            val h = minOf(l, size - f).coerceAtLeast(0)
+            if (h > 0 && f != t) System.arraycopy(a, f, a, t, h)
+            for (j in h until l) a[t + j] = 0
+        }
+    }
+
+    /** Значения записей из [src] (длиной [size], дальше — нет значения) — в новый массив [dst] на новые места. */
+    fun copyWithin(src: Any, size: Int, dst: Any) {
+        for (k in 0 until count) {
+            val h = minOf(len[k], size - from[k])
+            if (h > 0) System.arraycopy(src, from[k], dst, to[k], h)
+        }
+    }
+
+    /** Номера в значениях — по карте [map], записи — на новые места. */
+    fun moveMapped(a: IntArray, map: IntArray) {
+        lengthsBeforeLoop(a.size or map.size)
+        for (k in 0 until count) {
+            val f = from[k]; val t = to[k]; val l = len[k]
+            for (j in 0 until l) a[t + j] = map[a[f + j]]
+        }
+    }
+
+    /** То же, отрицательное значение («нет») остаётся как есть. */
+    fun moveMappedKeepNegative(a: IntArray, map: IntArray) {
+        lengthsBeforeLoop(a.size or map.size)
+        for (k in 0 until count) {
+            val f = from[k]; val t = to[k]; val l = len[k]
+            for (j in 0 until l) { val v = a[f + j]; a[t + j] = if (v < 0) v else map[v] }
+        }
+    }
 }
 
 /**

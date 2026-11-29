@@ -1101,6 +1101,10 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     val dbgCompactNs = LongArray(8)
 
+    /** Мельче, внутри частей 2, 4 и 7 уплотнения — по [DBG_COMPACT_SUBPARTS] (29.11.2026, EventCostBench). */
+    val dbgCompactSubNs = LongArray(DBG_COMPACT_SUBPARTS.size)
+    internal var dbgCompactSubT = 0L
+
     /**
      * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без
      * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).
