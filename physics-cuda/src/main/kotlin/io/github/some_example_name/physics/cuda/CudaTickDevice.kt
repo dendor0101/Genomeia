@@ -70,7 +70,8 @@ class CudaTickDevice(
     /**
      * События пределов длины посреди тика по варианту Б (решение автора 29.11): карта гасит связь сама, учёт — у Kotlin в
      * конце подшага, тик дальше на карте. false (-Dcuda.eventsB=0) — по-старому: тик с событием — Kotlin с подшага события
-     * (биты как у Kotlin; на этом стоят сверки «карта = Kotlin» побитово).
+     * (до шага 1 нового закона Kotlin — биты как у Kotlin; с 30.11 широкая фаза — законом карты: после событий пары
+     * целиком, у Kotlin по месту; сверки «карта = Kotlin» сверяют закон карты, CudaDeviceCheck.deviceLaw).
      */
     private val eventsOn: Boolean = System.getProperty("cuda.eventsB", "1") == "1",
 ) : TickDevice {
@@ -116,7 +117,7 @@ class CudaTickDevice(
     override val description: String get() {
         val d = cu
         val card = if (d != null) "${d.deviceName(dev)}, драйвер CUDA ${cudaVersion(d.driverVersion)}" else cardName()
-        return "CUDA: $card, события посреди тика — " + if (eventsOn) "вариант Б" else "по-старому (биты как у Kotlin)"
+        return "CUDA: $card, события посреди тика — " + if (eventsOn) "вариант Б" else "по-старому (тик с событием — у Kotlin)"
     }
 
     /** Заливок по причинам (номера UPLOAD_*, имена — UPLOAD_NAMES) — для отчёта. */
