@@ -230,6 +230,8 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
     // в подшаге, где касание кого-то будит.
     if (noteSleepContacts(finalContacts)) {
         applyWakeRequests()
+        // Эталон варианта Б карты (только сверка): у карты пары после пробуждения — целиком (BoundaryContacts.deviceLawWhole).
+        if (deferredTears != null) finalContacts.deviceLawWhole()
         finalContacts.prepare(px, py, prevX, prevY, vx, vy, invMass, continuing = false)
     }
     tick1(6); tick0()

@@ -230,7 +230,7 @@ internal fun BodyState.readCore(input: DataInput, version: Int = SNAPSHOT_VERSIO
     tearsPending = false; tearQueueN = 0
     // Снимок пишется после уплотнения: мёртвых записей упаковки по месту в нём нет, пометки — по значениям.
     deferredDeadCons = 0; deferredDeadTris = 0
-    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
     collectTornMarks()
     baked.readState(input)
     sleep.read(input, n)

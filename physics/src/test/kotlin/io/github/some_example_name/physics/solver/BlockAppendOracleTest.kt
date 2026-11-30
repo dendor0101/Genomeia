@@ -29,13 +29,15 @@ class BlockAppendOracleTest {
         return full
     }
 
-    private fun dense(d: DenseBlockIndex, b: Int): List<Int> =
-        (d.start[b] until d.start[b] + d.count[b]).map { d.items[it] }.filter { it >= 0 }
+    // Сверяются только живые записи: погибших с прошлой упаковки полная сборка кладёт в блоки снова, а дописывание —
+    // нет (их вынимают при гибели; новый закон 29.11.2026 дописывает блоки и при них). Решатель погибших пропускает.
+    private fun dense(d: DenseBlockIndex, b: Int, live: (Int) -> Boolean): List<Int> =
+        (d.start[b] until d.start[b] + d.count[b]).map { d.items[it] }.filter { it >= 0 && live(it) }
 
-    private fun linked(index: BlockIndex, b: Int): List<Int> {
+    private fun linked(index: BlockIndex, b: Int, live: (Int) -> Boolean = { true }): List<Int> {
         val r = ArrayList<Int>()
         var c = index.head[b]
-        while (c >= 0) { r.add(c); c = index.next[c] }
+        while (c >= 0) { if (live(c)) r.add(c); c = index.next[c] }
         return r
     }
 
@@ -54,10 +56,12 @@ class BlockAppendOracleTest {
             assertEquals("$where: бодрствующих в блоке $b", f.awake[b], a.awake[b])
         }
         assertEquals("$where: блоков в один поток", f.serialBlocks, a.serialBlocks)
+        val liveCon = { c: Int -> !st.conDead[c] }
+        val liveTri = { t: Int -> st.baked.triAlive[st.triId[t]] }
         for (b in 0 until f.buckets) {
-            assertEquals("$where: связи набора $b", dense(f.links, b), dense(a.links, b))
-            assertEquals("$where: площади набора $b", dense(f.areas, b), dense(a.areas, b))
-            assertEquals("$where: пределы набора $b", linked(f.limits, b), linked(a.limits, b))
+            assertEquals("$where: связи набора $b", dense(f.links, b, liveCon), dense(a.links, b, liveCon))
+            assertEquals("$where: площади набора $b", dense(f.areas, b, liveTri), dense(a.areas, b, liveTri))
+            assertEquals("$where: пределы набора $b", linked(f.limits, b, liveCon), linked(a.limits, b, liveCon))
             assertEquals("$where: кости набора $b", linked(f.bones, b), linked(a.bones, b))
             assertEquals("$where: изгибы набора $b", linked(f.bends, b), linked(a.bends, b))
             assertEquals("$where: створки набора $b", linked(f.flaps, b), linked(a.flaps, b))
@@ -65,7 +69,7 @@ class BlockAppendOracleTest {
         }
         for (t in 0 until st.triCount) {
             val id = st.triId[t]
-            assertEquals("$where: место треугольника $id", f.triangleSlot[id], a.triangleSlot[id])
+            if (st.baked.triAlive[id]) assertEquals("$where: место треугольника $id", f.triangleSlot[id], a.triangleSlot[id])
         }
     }
 
@@ -80,6 +84,7 @@ class BlockAppendOracleTest {
         val growId = world.addBody(grow, born)
         world.addBody(body(1.2f, 0f, 8, 6, bone = true))
         var incremental = 0
+        var deadRounds = 0
         for (round in 0 until 14) {
             repeat(2) { world.step() }
             // Гибель клетки и разрыв — правят наборы по ходу тика (края контура, изгибы, пределы — в хвост).
@@ -103,18 +108,31 @@ class BlockAppendOracleTest {
                 if (near) { world.activate(c); break }
             }
             world.step()
-            val byPlace = st.tearQueueN == 0 && st.baked.trianglesGone == 0
+            // Через круг — разрыв прямо перед новым телом: в списках погибшие этого тика (очередь разрывов не пуста).
+            if (round % 2 == 1) {
+                val ec2 = st.baked.edgeCount
+                var e2 = (round * 104729) % ec2
+                for (guard in 0 until ec2) { if (!st.baked.edgeDead[e2]) break; e2 = (e2 + 1) % ec2 }
+                if (!st.baked.edgeDead[e2]) world.killEdge(e2)
+                // Контур — до нового тела, как у killCell: иначе его обновит рождение свободной частицы уже после
+                // дописывания, и края допишутся в хвост наборов (так и задумано по ходу тика, но с полной сборкой
+                // порядок тогда не сверить).
+                st.refreshSurface()
+            }
+            // С погибшими в списках до нового закона (29.11.2026) дописывание шло полной сборкой; теперь дописывается всегда.
+            val withDead = st.tearQueueN > 0 || st.baked.trianglesGone > 0
             // Тела разного размера: мелкие (один блок), крупные (несколько блоков и свой набор швов), с костью.
             val cols = if (round % 3 == 0) 30 else 6 + round
             val rows = if (round % 3 == 0) 20 else 5
             world.addBody(body(2.5f + round * 0.9f, 1.5f, cols, rows, bone = round % 2 == 1))
-            if (byPlace) incremental++
+            if (withDead) deadRounds++ else incremental++
             assertSame(st, "круг $round")
             // Свободные частицы: пул растёт телом-пулом из одиночек — они продолжают последний блок одиночек.
             repeat(40) { world.addFree(3f + round * 0.9f + it * 0.05f, 3f, RustScenes.R) }
             assertSame(st, "круг $round, свободные")
         }
-        assertTrue("путь по месту не пройден ни разу ($incremental)", incremental >= 5)
+        assertTrue("дописывание без погибших в списках не пройдено ни разу ($incremental)", incremental >= 1)
+        assertTrue("дописывание при погибших в списках не пройдено ни разу ($deadRounds)", deadRounds >= 1)
     }
 
     /**

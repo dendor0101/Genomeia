@@ -73,7 +73,7 @@ internal fun BodyState.splitDirtyBones() {
     // Число костей могло вырасти: учёт ударов о рамку и черновики воркеров — по новому числу.
     if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
     parallelPhysicsState = null
-    contacts?.invalidateStatic()
+    // Широкой фазе кости не нужны: изменения контура пометит refreshSurface (до 29.11.2026 — сброс всей широкой фазы).
     refreshSurface()
     structureVersion++
 }

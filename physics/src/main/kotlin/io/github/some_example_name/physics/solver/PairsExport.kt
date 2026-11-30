@@ -47,7 +47,10 @@ fun BodyState.exportContactPairs(keep: Boolean = false): ContactPairsExport {
     val ct = contacts ?: error("нет касаний")
     for (a in 0 until ct.vertCount) check(ct.inScopeOf(ct.verts[a])) { "области тика (острова) на карту не перенесены" }
     fun take(a: FloatArray) = if (keep) FloatArray(0) else FloatArray(n) { if (it < a.size) a[it] else 0.0f }
-    val full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
+    // Пометки событий (markPending, шаг 1 нового закона Kotlin) карта не разбирает: при них её обновление — целиком, обе
+    // сетки (закон широкой фазы карты, BoundaryContacts.deviceLawWhole).
+    val pending = ct.hasPending
+    val full = !ct.bpValid || !ct.staticValid || pending || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
     // Полная перестройка подвижных, их сетки и старых пар не читает (подвижные — заново по обратной массе, старые пары
     // отброшены). А сами они могут быть от мира до уплотнения: номера частиц больше нынешнего числа (устройство тика
     // заливает мир после уплотнения в конце тика). Поэтому при полной — пустые; их и не собирают (кусок 30: записи сеток
@@ -67,16 +70,16 @@ fun BodyState.exportContactPairs(keep: Boolean = false): ContactPairsExport {
         }
     }
     // Неподвижная сетка при её пересборке собирается с нуля — по той же причине пустая.
-    val (sk, sv) = if (ct.staticValid && !keep) ct.staticEntries() else LongArray(0) to IntArray(0)
+    val (sk, sv) = if (ct.staticValid && !pending && !keep) ct.staticEntries() else LongArray(0) to IntArray(0)
     val rp = ct.rest
     val state = ct.restState
     val g = ct.group
     return ContactPairsExport(
         verts = ct.verts.copyOf(ct.vertCount),
-        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid,
+        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid || pending,
         full = full,
         alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
-        staticRebuild = !ct.staticValid,
+        staticRebuild = !ct.staticValid || pending,
         bpX = take(ct.bpX), bpY = take(ct.bpY), bpSweep = take(ct.bpSweep),
         movers = if (moving) ct.movers.copyOf(ct.moverCount) else IntArray(0),
         gridKey = if (moving) gk.copyOf(c) else LongArray(0), gridV = if (moving) gv.copyOf(c) else IntArray(0),
@@ -105,8 +108,10 @@ fun BodyState.exportContactPairs(keep: Boolean = false): ContactPairsExport {
 fun BodyState.exportContactPairsPatch(prev: ContactPairsExport, r: RefreshRanges, g: ExportGrowth = ExportGrowth()): ContactPairsExport {
     val ct = contacts ?: error("нет касаний")
     // Сторож «областей тика (островов) на карте нет» — у выгрузки целиком (проход по контуру, ~0.3 мс у миллиона): по
-    // кускам его нет, а мир с карты острова и не берёт (deviceTickRefusal).
-    val full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
+    // кускам его нет, а мир с карты острова и не берёт (deviceTickRefusal). Пометки событий — перестройка целиком, как у
+    // выгрузки целиком.
+    val pending = ct.hasPending
+    val full = !ct.bpValid || !ct.staticValid || pending || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
     val rp = ct.rest
     val state = ct.restState
     val grp = ct.group
@@ -135,10 +140,10 @@ fun BodyState.exportContactPairsPatch(prev: ContactPairsExport, r: RefreshRanges
     }
     return ContactPairsExport(
         verts = ct.verts.copyOf(ct.vertCount),
-        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid,
+        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid || pending,
         full = full,
         alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
-        staticRebuild = !ct.staticValid,
+        staticRebuild = !ct.staticValid || pending,
         bpX = FloatArray(0), bpY = FloatArray(0), bpSweep = FloatArray(0),
         movers = IntArray(0), gridKey = LongArray(0), gridV = IntArray(0), staticKey = LongArray(0), staticV = IntArray(0),
         pairA = IntArray(0), pairB = IntArray(0),

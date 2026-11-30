@@ -1038,12 +1038,6 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var edgeSettled = BooleanArray(0)
     var triSettled = BooleanArray(0)
-    /**
-     * Дописанное тело застало в списках погибших с прошлой упаковки: полная пересборка блоков положила их записи в блоки
-     * снова (они там и в прежней раскладке, и раскраска их учитывает), а снимет их только сдвиг полной упаковки — по
-     * номерам. Ближайшая упаковка тогда — полная (rebuildAfterTear).
-     */
-    var blocksHoldDead = false
 
     /**
      * ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (DeferredPacking.kt, recordTail*). Полная упаковка сдвигала записи на тике
@@ -1124,6 +1118,8 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     /** Части последней полной сборки блоков решателя — по [DBG_BLOCK_BUILD_PARTS] (initializeConstraintBlocks). */
     val dbgBlockBuildNs = LongArray(DBG_BLOCK_BUILD_PARTS.size)
+    /** Части последнего переноса блоков при уплотнении — по [DBG_BLOCK_TRANSFER_PARTS] (transferConstraintBlocks). */
+    val dbgBlockTransferNs = LongArray(DBG_BLOCK_TRANSFER_PARTS.size)
 
     /**
      * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без

@@ -2,6 +2,7 @@ package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.PhysicsWorkers
 import io.github.some_example_name.physics.PhysicsWorld
+import io.github.some_example_name.physics.deviceLawBroadphase
 import io.github.some_example_name.physics.lab.stands.GenomeBodies
 import io.github.some_example_name.physics.lab.stands.StandBody
 import io.github.some_example_name.physics.lab.stands.StandWorld
@@ -16,6 +17,18 @@ import io.github.some_example_name.physics.lab.stands.StandWorld
 
 /** Тиков на сцену части 10. */
 private const val DEVICE_TICKS = 40
+
+/**
+ * ЗАКОН ШИРОКОЙ ФАЗЫ КАРТЫ У ЭТАЛОНА (30.11, шаг 1 нового закона Kotlin — пометки событий и обновление пар по месту,
+ * markPending). Карта пометок не разбирает: после событий её ближайшее обновление пар — целиком (BoundaryContacts.
+ * deviceLawWhole). Поэтому сверки «карта = Kotlin» сверяют ЗАКОН КАРТЫ, а не биты Kotlin: на тике, который начала карта
+ * ([took] — её счётчики тиков и продолжений посреди тика выросли), у эталона Kotlin пометки тоже дают перестройку целиком;
+ * у эталона варианта Б так же — после учёта событий в конце подшага (DeferredTears.flush) и после пробуждения ударом.
+ * Тики, которые Kotlin считал сам с начала (отказ, отброшенный тик), — по закону Kotlin у обоих. Опыт 30.11: без закона карты
+ * у эталона сцены с событиями между тиками (рост, события между тиками, новые тела, выключатель) остались побитовыми, а
+ * вариант Б разошёлся — поезд в стенку на 10 связей за тик на втором тике (у клетки касаний 28 против 32).
+ */
+private fun deviceLaw(world: StandWorld, took: Boolean) { if (took) world.world.state.deviceLawBroadphase() }
 
 internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     if (!deviceTwins("поезд в спящий рельеф, 0.5 связи за тик") { wallWorld(pool, speed = 0.5).first.also { sleepFixed(it.world) } }) return false
@@ -68,7 +81,11 @@ private fun deviceSwitchTwins(scene: String, off: Int = 15, on: Int = 25, build:
         for (t in 0 until DEVICE_TICKS) {
             if (t == off) { a.world.tickDevice = null; first.close() }
             if (t == on) a.world.tickDevice = second
-            a.step(); b.step()
+            val d = if (t < off) first else if (t >= on) second else null
+            val took = (d?.deviceTicks ?: 0L) + (d?.midTicks ?: 0L)
+            a.step()
+            deviceLaw(b, d != null && d.deviceTicks + d.midTicks > took)
+            b.step()
             val sa = a.world.state; val sb = b.world.state
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
             val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
@@ -119,7 +136,10 @@ private fun deviceEventTwins(pool: PhysicsWorkers?, scene: String = "событ�
     try {
         for (t in 0 until ticks) {
             a.event(t); b.event(t)
-            a.sw.step(); b.sw.step()
+            val took = device.deviceTicks + device.midTicks
+            a.sw.step()
+            deviceLaw(b.sw, device.deviceTicks + device.midTicks > took)
+            b.sw.step()
             val sa = a.sw.world.state; val sb = b.sw.world.state
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
             val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
@@ -328,7 +348,10 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
     a.world.tickDevice = device
     try {
         for (t in 0 until ticks) {
-            a.step(); b.step()
+            val took = device.deviceTicks + device.midTicks
+            a.step()
+            deviceLaw(b, device.deviceTicks + device.midTicks > took)
+            b.step()
             val sa = a.world.state; val sb = b.world.state
             val ha = CudaTick.physicsHash(sa.px, sa.py, sa.vx, sa.vy, sa.n)
             val hb = CudaTick.physicsHash(sb.px, sb.py, sb.vx, sb.vy, sb.n)
@@ -372,6 +395,7 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
  *  - второй такой же мир на втором устройстве карты — побитово с первым каждый тик (детерминизм варианта Б: события в
  *    проходе пределов идут по порядку внутри набора, список на хосте — по номеру связи; вторая досчитывает без
  *    подглядывания — итог не зависит от того, сколько подшагов хост поставил за остановкой);
+ *  - широкая фаза у эталона — законом карты (после событий обновление пар целиком), см. [deviceLaw];
  *  - разница законов — мир Kotlin с отложенным учётом на каждом тике против мира Kotlin без него (печатается худшее за
  *    сцену: погибших рёбер, положения в радиусах частицы, импульс мира к сумме модулей, наибольшая скорость). Порогов на
  *    неё нет: это закон, а не ошибка;
@@ -400,7 +424,7 @@ private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, wakes: Boolea
     val series = StringBuilder(); var lastA = -1; var lastP = -1
     try {
         for (t in 0 until ticks) {
-            val cardTicks = da.deviceTicks; val fallbacks = da.bFallbacks; val bt = da.bTicks
+            val cardTicks = da.deviceTicks; val fallbacks = da.bFallbacks; val bt = da.bTicks; val mids = da.midTicks
             a.step(); c.step()
             if (firstB < 0 && da.bTicks > bt) firstB = t + 1
             val sa = a.world.state; val sc = c.world.state
@@ -416,6 +440,7 @@ private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, wakes: Boolea
                 else {
                     // Эталон — тем же законом, каким шёл этот тик мира с картой.
                     ref.world.state.deferredTears = if (da.deviceTicks > cardTicks) deferred else null
+                    deviceLaw(ref, da.deviceTicks > cardTicks || da.midTicks > mids)
                     ref.step()
                     val sr = ref.world.state
                     val hr = CudaTick.physicsHash(sr.px, sr.py, sr.vx, sr.vy, sr.n)
@@ -441,6 +466,8 @@ private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, wakes: Boolea
                     refTicks++
                 }
             }
+            // Мир закона Б — закон карты на каждом тике: отложенный учёт и широкая фаза законом карты.
+            deviceLaw(lawB, true)
             lawB.step(); plain.step()
             val g = lawGap(lawB.world, plain.world)
             if (g.any { it.isNaN() || it.isInfinite() }) {

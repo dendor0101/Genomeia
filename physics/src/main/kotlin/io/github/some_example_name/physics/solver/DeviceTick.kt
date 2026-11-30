@@ -343,7 +343,9 @@ fun BodyState.finishDeviceTick(backwards: Boolean, broadphaseStale: Boolean = fa
         // Отметки неподвижной сетки и массы для решений между тиками — как после тика здесь (кусок 30).
         val ct = contacts!!
         val bp = ct.bpValid; val stat = ct.staticValid
-        ct.broadphaseOnDevice(invMass)
+        // Пометки событий последнего подшага (markPending) карта не видела — остаются: следующая заливка велит ей перестроить
+        // широкую фазу целиком (закон широкой фазы карты, BoundaryContacts.deviceLawWhole).
+        ct.broadphaseOnDevice(invMass, keepPending = broadphaseStale)
         if (broadphaseStale) { ct.bpValid = bp; ct.staticValid = stat }
     }
     // --- конец solveTick ---
@@ -401,6 +403,12 @@ fun BodyState.dropDeviceBroadphaseAfterEvents() {
     ct.dropDeviceBroadphase()
 }
 
+/**
+ * Эталон Kotlin в сверках карты — широкая фаза законом карты (BoundaryContacts.deviceLawWhole): есть пометки событий —
+ * ближайшее обновление пар целиком, как у карты. Только сверки (CudaDeviceCheck); игра не зовёт.
+ */
+fun BodyState.deviceLawBroadphase() { contacts?.deviceLawWhole() }
+
 /** Счётчик засыпаний и пробуждений: сменился — устройство заливает мир заново (как и по structureStamp, deviceVersion). */
 fun BodyState.sleepStamp(): Int = sleep.version
 
@@ -437,7 +445,8 @@ fun BodyState.deviceKeepsBroadphase(): Boolean {
  */
 fun BodyState.broadphaseReset(): Boolean {
     val ct = contacts ?: return false
-    return contactsOn && (!ct.bpValid || !ct.staticValid)
+    // Пометки событий (markPending) — тоже: карта их не разбирает, и обновление у неё целиком (exportContactPairs).
+    return contactsOn && (!ct.bpValid || !ct.staticValid || ct.hasPending)
 }
 
 /**
@@ -451,11 +460,15 @@ fun BodyState.importDeviceBroadphase(s: () -> DeviceBroadphaseState, valid: Bool
     if (!ct.heldByDevice) return
     if (!valid && !ct.staticValid) { ct.dropDeviceBroadphase(); return }
     val x = s()
-    if (x.n != n) {
+    // Новое тело после тика карты (30.11, шаг 1 нового закона Kotlin: дописывание признаков не сбрасывает, вершины тела —
+    // пометками): у карты — прежние x.n частиц, вершины тела разложит по пометкам ближайшее обновление здесь. Посреди тика
+    // ([valid]) мир не растёт; меньше частиц — уплотнение: признаки тогда сброшены, и обновление полное.
+    val grown = x.n < n && !valid && ct.bpValid && ct.staticValid
+    if (x.n != n && !grown) {
         check(!ct.bpValid && !ct.staticValid) { "широкая фаза с карты на ${x.n} частиц, а в мире $n, и она годна" }
         ct.dropDeviceBroadphase(); return
     }
-    ct.importBroadphase(n, x.bpX, x.bpY, x.bpSweep, x.movers, x.gridKey, x.gridV, x.staticKey, x.staticV, x.pairA, x.pairB, valid)
+    ct.importBroadphase(x.n, x.bpX, x.bpY, x.bpSweep, x.movers, x.gridKey, x.gridV, x.staticKey, x.staticV, x.pairA, x.pairB, valid)
 }
 
 /**

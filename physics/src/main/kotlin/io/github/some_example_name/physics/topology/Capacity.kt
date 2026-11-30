@@ -13,6 +13,18 @@ package io.github.some_example_name.physics
  */
 internal fun grownCapacity(have: Int, need: Int): Int = if (need <= have) have else maxOf(need, have + (have ushr 1), 64)
 
+/**
+ * ЗАПАС МАССИВОВ ЧАСТИЦ И ОРГАНИЗМОВ (BodyAppend.growParticleArrays, WorldCompaction), в четвертях нынешней ёмкости.
+ * 29.11 запас у них сняли: на Galaxy A21s с ним КАЖДЫЙ тик мира после рождений шёл медленнее до 19% (раскладка больших
+ * массивов в памяти ART), а новое тело копировало все массивы частиц мира (S24 100k — 16–28 мс). Решение автора 29.11
+ * вечером: «Запас емкости нужен конечно (может не на 50%, а хотя бы на 25% …), только замерь на всех устройствах». На
+ * S24 запас 50% тик не замедлил (21.9 → 21.6 мс, биты те же). Множитель — по замерам 25% и 50% на A21s и S24.
+ */
+internal const val PARTICLE_SLACK_QUARTERS = 1
+
+internal fun particleCapacity(have: Int, need: Int): Int =
+    if (need <= have) have else maxOf(need, have + ((have * PARTICLE_SLACK_QUARTERS) ushr 2), 64)
+
 internal fun FloatArray.atLeast(cap: Int): FloatArray = if (size >= cap) this else copyOf(cap)
 internal fun IntArray.atLeast(cap: Int): IntArray = if (size >= cap) this else copyOf(cap)
 internal fun BooleanArray.atLeast(cap: Int): BooleanArray = if (size >= cap) this else copyOf(cap)

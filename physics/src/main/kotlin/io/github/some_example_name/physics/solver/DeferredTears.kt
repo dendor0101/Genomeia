@@ -90,6 +90,8 @@ class DeferredTears {
             pierceCount = 0
             st.applyDevicePierce(pierceA, pierceB, n)
         }
+        // Широкая фаза — законом карты: после событий её ближайшее обновление пар — целиком (BoundaryContacts.deviceLawWhole).
+        st.contacts?.deviceLawWhole()
     }
 }
 

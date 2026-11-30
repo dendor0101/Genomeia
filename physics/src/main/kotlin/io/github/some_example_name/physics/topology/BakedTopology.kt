@@ -513,7 +513,11 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     internal fun killTriangle(t: Int): Boolean {
         if (!triAlive[t]) return false
         triAlive[t] = false
-        noteGone(t)
+        // Нерождённый (markUnborn гасит ребро нового тела у неродившейся клетки) из рабочего списка не выбывает: клетка
+        // родится, и он оживёт (compactTriangles его держит). В выбывшие его записывать нельзя: упаковка по месту
+        // отметила бы его выброшенным, и перенумерация перед новым телом выбросила бы живой потом треугольник (найдено
+        // 29.11.2026 повтором записи, когда упаковка после нового тела перестала быть полной).
+        if (!isTriUnborn(t)) noteGone(t)
         triangleRevision++
         invertedTicks[t] = 0
         liveTriangleCount--

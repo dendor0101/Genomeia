@@ -103,7 +103,7 @@ internal fun BodyState.compactTriangles() {
         if (keep(triId[k])) {
             constraintBlocks?.moveTriangle(k, m, triId[k])
             triA[m] = triA[k]; triB[m] = triB[k]; triC[m] = triC[k]
-            if (triHold.size > k) triHold[m] = triHold[k]
+            if (triHold.size > m) triHold[m] = if (triHold.size > k) triHold[k] else 0 // за длиной — по умолчанию (29.11.2026)
             triRestArea2[m] = triRestArea2[k]; triMuscle[m] = triMuscle[k]; triId[m] = triId[k]
             triCellScale[m] = triCellScale[k]; triSoftness[m] = triSoftness[k]
             m++
