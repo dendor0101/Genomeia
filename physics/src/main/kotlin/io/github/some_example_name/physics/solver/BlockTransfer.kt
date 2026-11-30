@@ -42,7 +42,13 @@ internal class CompactMaps(
     val eNew: IntArray,
 )
 
+/** Части переноса блоков для разбора времени (BodyState.dbgBlockTransferNs, EventCostBench; 30.11.2026). */
+val DBG_BLOCK_TRANSFER_PARTS = arrayOf("куски и разбиение", "наборы", "связи", "площади", "пределы и раздача",
+    "раскраска", "кости", "контур, бодрствующие, один поток")
+
 internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: CompactMaps) {
+    var lapT = System.nanoTime()
+    fun lap(k: Int) { val now = System.nanoTime(); dbgBlockTransferNs[k] = now - lapT; lapT = now }
     if (wallHits.capacity != rigidBones.size) wallHits = BoneWallHits(rigidBones.size)
     val pNew = maps.pNew; val nOld = maps.nOld
     val vs = baked.vertStart
@@ -62,6 +68,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
     }
     val layout = ConstraintBlocks(n, piece, CONSTRAINT_BLOCK_SIZE,
         maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size).also { constraintBlocks = it }
+    lap(0)
 
     // Набор нового мира для прежнего: блок куска из нескольких клеток — его блок, набор швов — набор швов его куска.
     // Блоки одиночек и удалённых — −1 (ограничений одиночек нет; кость одиночки ставится правилом сборки ниже).
@@ -73,11 +80,14 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
         map[ob] = nb
         map[old.seamBucket[ob]] = layout.seamBucket[nb]
     }
+    lap(1)
 
     val colorsOn = colorOrderOn
     val linkSrc = moveDense(old.links, layout.links, map, maps.conNew, layout.buckets, colorsOn)
+    lap(2)
     val areaSrc = moveDense(old.areas, layout.areas, map, maps.triNew, layout.buckets, colorsOn)
     for (t in 0 until triCount) layout.triangleSlot[triId[t]] = t
+    lap(3)
     // Пределы контура — по прежним наборам; добавленные по ходу не по порядку выравнивает сортировка, как у сборки.
     val conNew = maps.conNew
     for (ob in 0 until old.buckets) {
@@ -88,6 +98,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
     }
     layout.limits.sortUnsorted()
     layout.buildDispatchOrder()
+    lap(4)
     if (colorsOn) {
         layout.enableColors(n)
         for (nb in 0 until layout.buckets) {
@@ -97,6 +108,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
             if (ao >= 0) layout.areas.adoptColors(nb, old.areas.colorItems, old.areas.start[ao], old.areas.colorCount[ao], maps.triNew)
         }
     }
+    lap(5)
     // Кости: по прежним наборам; у одиночки (её блок мог склеиться с соседним) — правилом сборки.
     val bNew = maps.bNew
     for (ob in 0 until old.buckets) {
@@ -108,6 +120,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
         }
     }
     layout.bones.sortUnsorted()
+    lap(6)
     // Контур перенесён в порядке сборки с нуля (rebuildDerived) — его наборы как у сборки.
     for (c in 0 until bendCount) layout.bends.add(c, layout.blockOf(bendA[c], bendB[c]))
     for (i in 0 until n) if (!sleep.isAsleep(organismOf[i])) layout.awake[layout.particleBlock[i]]++
@@ -123,6 +136,7 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
     layout.serialBlocks = serial
     // Черновики воркеров по размерам этой топологии: после сброса собрать заново.
     parallelPhysicsState = null
+    lap(7)
 }
 
 /**

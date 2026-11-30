@@ -99,6 +99,13 @@ private val nestedLiveOf: Set<String> = buildSet {
     for (p in listOf("bend", "flap")) for (f in "a b rest owner next prev".split(' ')) add("localBoundary.$p.$f")
 }
 
+/** Строки касаний по клетке: массив → (начала строк, концы строк) того же объекта. */
+private val contactRows: Map<String, Pair<String, String>> = mapOf(
+    "contacts.adj" to ("adjStart" to "adjEnd"),
+    "contacts.bndOther" to ("bndStart" to "bndEnd"),
+    "contacts.bndOpp" to ("bndStart" to "bndEnd"),
+)
+
 /** Первые [count] элементов массива [v] (короче — весь). */
 internal fun liveCopy(v: Any, count: Int): Any = when (v) {
     is IntArray -> v.copyOf(minOf(count, v.size))
@@ -138,8 +145,9 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
                 f.name.startsWith("parallel") || f.name == "shards" || f.name == "workers" ||
                 // Счётчики разбора: у мира с дописанными телами законно другие.
                 f.name.endsWith("Total") || f.name.contains("Rebuilds") ||
-                // Черновик сборки и счётчик правок — не состояние мира.
-                f.name == "cfgDeg" || f.name == "version") continue
+                // Черновики сборки (reconfigure: степени и смежность по связям — пишутся до чтения) и счётчик правок — не
+                // состояние мира.
+                f.name == "cfgDeg" || f.name == "cfgAdj" || f.name == "version") continue
             f.isAccessible = true
             val v = f.get(value) ?: continue
             val key = "$prefix.${f.name}"
@@ -151,6 +159,16 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
             // от прежних мест, ушедших по «последний на место удалённого» (30.11.2026, контур переносом при уплотнении).
             if (v.javaClass.isArray && key in nestedLiveOf) {
                 result[key] = digestLive(liveCopy(v, field(value, "count") as Int), state); continue
+            }
+            // Строки смежности и контура касаний — массивы поверхности (attachSurface): по живым частям строк клеток, места
+            // строки за концом не читаются, а при уплотнении на месте там остатки (LocalSurface.compactInPlace, 30.11.2026).
+            val rows = contactRows[key]
+            if (rows != null && v is IntArray) {
+                val starts = field(value, rows.first) as IntArray; val ends = field(value, rows.second) as IntArray
+                val cells = (field(value, "n") as Int)
+                val live = ArrayList<Int>()
+                for (c in 0 until cells) { for (s in starts[c] until ends[c]) live.add(v[s]); live.add(-7) }
+                result[key] = digestLive(live.toIntArray(), state); continue
             }
             if (v is Number || v is Boolean || v.javaClass.isArray) {
                 if (v is Array<*> && v.isNotEmpty() && v[0] !is DoubleArray && v[0] !is FloatArray && v[0] !is IntArray) continue

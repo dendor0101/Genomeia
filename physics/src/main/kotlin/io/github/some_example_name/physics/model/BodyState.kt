@@ -1101,6 +1101,8 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     /** Части последней полной сборки блоков решателя — по [DBG_BLOCK_BUILD_PARTS] (initializeConstraintBlocks). */
     val dbgBlockBuildNs = LongArray(DBG_BLOCK_BUILD_PARTS.size)
+    /** Части последнего переноса блоков при уплотнении — по [DBG_BLOCK_TRANSFER_PARTS] (transferConstraintBlocks). */
+    val dbgBlockTransferNs = LongArray(DBG_BLOCK_TRANSFER_PARTS.size)
 
     /**
      * Разбор дописывания тела (appendBody), наносекунды последнего вызова — по [DBG_APPEND_PARTS]. Задача «без

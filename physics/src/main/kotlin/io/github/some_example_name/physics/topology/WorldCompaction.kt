@@ -256,9 +256,15 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     val surfaceFrom = oldSurface
     // Ёмкость по клетке — как у массивов частиц (они с запасом, Capacity.kt): первое новое тело после уплотнения
     // дописывает поверхность без копии.
-    localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
-        config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
-    if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
+    if (transfer != null && surfaceFrom != null) {
+        // Перенос (закон «всё локально», 30.11.2026): та же поверхность, строки — вниз на месте (LocalSurface.compactInPlace).
+        surfaceFrom.compactInPlace(baked, body, boneOf, cellDead, radius, isFree, probe, pNew!!, transfer.nOld)
+        localSurface = surfaceFrom
+    } else {
+        localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
+            config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
+        if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
+    }
     subLap(3)
     val use = baked.triUse
     if (transfer != null) {
@@ -301,8 +307,9 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     val ct = contacts
     if (ct != null) {
         ct.resize(n, radius)
+        // Поверхность при переносе — та же, на месте: касания делят с ней массивы, строки ей не затирать (fromSurface).
         ct.reconfigure(conA, conB, conCount, boundA, boundB, boundCount, boundOpp,
-            body.x, body.y, probeCells(), cellDead, restPairs, everLinked)
+            body.x, body.y, probeCells(), cellDead, restPairs, everLinked, fromSurface = transfer != null)
         ct.attachSurface(localSurface)
         ct.organismOf = organismOf
         ct.noContact = cellNoContact
@@ -618,11 +625,16 @@ internal fun BodyState.everLinkedOf(def: BodyDefinition): LinkedPairs {
 /**
  * Пары покоя оставшихся частиц: строки по частице в прежнем порядке, с новыми номерами.
  * Пары покоя бывают только внутри тела, поэтому строка оставшейся частицы целиком остаётся.
+ *
+ * НА МЕСТЕ (30.11.2026, шаг 3 «без пересборок мира»): пары сдвигаются вниз в тех же массивах (место пары только
+ * уменьшается, а проход идёт по возрастанию — каждое место прочитано до записи), ёмкость прежняя, освободившийся хвост —
+ * нули, как у новых массивов прежде. Новыми заводились пять массивов на все пары мира (~6 на частицу).
  */
 private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
     // Живые длины n и total: массивы пар — с запасом ёмкости (appendRestPairs).
     val nOld = n
-    val sNew = IntArray(total) { -1 }
+    val totalOld = total
+    val sNew = IntArray(totalOld) { -1 }
     val st = IntArray(nNew + 1)
     var total = 0
     for (i in 0 until nOld) {
@@ -631,12 +643,17 @@ private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
         for (s in start[i] until start[i + 1]) if (pNew[other[s]] >= 0) sNew[s] = total++
         st[j + 1] = total
     }
-    val o = IntArray(total); val mi = IntArray(total)
-    val dd = FloatArray(total); val di = FloatArray(total); val ev = BooleanArray(total)
-    for (s in 0 until this.total) {
+    val o = other; val mi = mirror; val dd = d2; val di = dist; val ev = ever
+    lengthsBeforeLoop(sNew.size or o.size or mi.size or dd.size or di.size or ev.size or pNew.size)
+    for (s in 0 until totalOld) {
         val k = sNew[s]
         if (k < 0) continue
-        o[k] = pNew[other[s]]; mi[k] = sNew[mirror[s]]; dd[k] = d2[s]; di[k] = dist[s]; ev[k] = ever[s]
+        o[k] = pNew[o[s]]; mi[k] = sNew[mi[s]]; dd[k] = dd[s]; di[k] = di[s]; ev[k] = ev[s]
     }
-    return RestPairs(st, o, mi, dd, di, ev)
+    java.util.Arrays.fill(o, total, totalOld, 0); java.util.Arrays.fill(mi, total, totalOld, 0)
+    java.util.Arrays.fill(dd, total, totalOld, 0f); java.util.Arrays.fill(di, total, totalOld, 0f)
+    java.util.Arrays.fill(ev, total, totalOld, false)
+    System.arraycopy(st, 0, start, 0, nNew + 1)
+    java.util.Arrays.fill(start, nNew + 1, nOld + 1, 0)
+    return RestPairs(start, o, mi, dd, di, ev, nNew, total)
 }

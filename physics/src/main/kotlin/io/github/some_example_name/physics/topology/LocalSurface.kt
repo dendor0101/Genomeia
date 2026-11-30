@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 /** Переиспользуемые строки смежности: разрыв меняет только концы ребра и его треугольники. */
 class LocalSurface(
     private var body: BodyDefinition,
-    private val topology: BakedTopology,
+    private var topology: BakedTopology,
     private var boneOf: IntArray,
     private var dead: BooleanArray,
     /**
@@ -109,6 +109,43 @@ class LocalSurface(
             boundaryEnd[j] = to + old.boundaryEnd[i] - from
             radius[j] = old.radius[i]; active[j] = old.active[i]
         }
+    }
+
+    /**
+     * МИР УПЛОТНЁН — НА МЕСТЕ (перенос, шаг 3 «без пересборок мира», 30.11.2026): то же, что [compactFrom] в новую
+     * поверхность, но в этих же массивах. Строка клетки уходит только вниз (новое начало строки не больше прежнего, строки
+     * идут по возрастанию клеток), поэтому прямой проход ничего не затирает до чтения; ёмкость прежняя. Места строк за живой
+     * частью не читаются (CompactCheck сверяет живые части). Журнал смен [active] начинается заново, как у новой.
+     * [topology] — уплотнённая (её начала строк — новые массивы), массивы клеток мира — те же объекты (сдвиг на месте).
+     */
+    internal fun compactInPlace(topology: BakedTopology, body: BodyDefinition, boneOf: IntArray, dead: BooleanArray,
+                                cellRadius: FloatArray, free: BooleanArray, probe: BooleanArray, pNew: IntArray, nOld: Int) {
+        clearActiveChanged()
+        val os = start; val ns = topology.vertStart
+        val adj = adj; val adjEnd = adjEnd; val boundary = boundary; val opposite = opposite; val boundaryEnd = boundaryEnd
+        lengthsBeforeLoop(os.size or ns.size or adj.size or adjEnd.size or boundary.size or opposite.size or
+            boundaryEnd.size or radius.size or active.size or pNew.size)
+        for (i in 0 until nOld) {
+            val j = pNew[i]
+            if (j < 0) continue
+            val from = os[i]; val to = ns[j]
+            val ae = adjEnd[i]; val be = boundaryEnd[i]
+            for (s in from until ae) adj[to + s - from] = pNew[adj[s]]
+            for (s in from until be) {
+                boundary[to + s - from] = pNew[boundary[s]]
+                val c = opposite[s]
+                opposite[to + s - from] = if (c < 0) c else pNew[c]
+            }
+            adjEnd[j] = to + ae - from; boundaryEnd[j] = to + be - from
+            radius[j] = radius[i]; active[j] = active[i]
+        }
+        val nNew = body.count
+        java.util.Arrays.fill(adjEnd, nNew, nOld, 0); java.util.Arrays.fill(boundaryEnd, nNew, nOld, 0)
+        java.util.Arrays.fill(radius, nNew, nOld, 0.0f); java.util.Arrays.fill(active, nNew, nOld, false)
+        this.topology = topology; this.body = body; this.boneOf = boneOf; this.dead = dead; this.cellRadius = cellRadius
+        this.free = free; this.probe = probe
+        start = ns
+        cells = nNew
     }
 
     fun update(v: Int) {

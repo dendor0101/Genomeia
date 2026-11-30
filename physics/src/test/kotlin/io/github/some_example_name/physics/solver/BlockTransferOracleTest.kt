@@ -141,8 +141,25 @@ class BlockTransferOracleTest {
         assertEquals("$where: общий список пределов контура", l.ids.copyOf(l.count).toList(), moved)
     }
 
+    /** Поверхность, сдвинутая на месте (LocalSurface.compactInPlace), = поверхность с нуля: по клетке и живые части строк. */
+    private fun assertSameSurface(st: BodyState, where: String) {
+        val a = st.localSurface
+        val f = LocalSurface(st.body, st.baked, st.boneOf, st.cellDead, st.radius, CONTACT_SCALE, st.config.contacts.CONTACT_SEAL,
+            PROBE_ANGLE_EPS, st.isFree.copyOf(), st.probe.copyOf(), st.probeOn)
+        for (v in 0 until st.n) f.update(v)
+        for (v in 0 until st.n) {
+            assertEquals("$where: начало строки $v", f.start[v], a.start[v])
+            assertEquals("$where: смежность $v", f.adj.copyOfRange(f.start[v], f.adjEnd[v]).toList(), a.adj.copyOfRange(a.start[v], a.adjEnd[v]).toList())
+            assertEquals("$where: контур $v", f.boundary.copyOfRange(f.start[v], f.boundaryEnd[v]).toList(), a.boundary.copyOfRange(a.start[v], a.boundaryEnd[v]).toList())
+            assertEquals("$where: напротив $v", f.opposite.copyOfRange(f.start[v], f.boundaryEnd[v]).toList(), a.opposite.copyOfRange(a.start[v], a.boundaryEnd[v]).toList())
+            assertEquals("$where: радиус $v", f.radius[v], a.radius[v])
+            assertEquals("$where: активна $v", f.active[v], a.active[v])
+        }
+    }
+
     private fun assertSame(st: BodyState, where: String): Int {
         assertSameContour(st, where)
+        assertSameSurface(st, where)
         assertSameLimits(st, where)
         if (assertSameScales(st, where)) scaled++
         val a = st.constraintBlocks!!
@@ -196,6 +213,57 @@ class BlockTransferOracleTest {
         for (guard in 0 until ec) { if (!st.baked.edgeDead[e] && !st.baked.isUnborn(e)) break; e = (e + 1) % ec }
         if (!st.baked.edgeDead[e]) world.killEdge(e)
         world.step()
+    }
+
+    /**
+     * Перенос = полная сборка и по касаниям: два одинаковых мира, первый уплотняется переносом (compact), второй — полной
+     * сборкой производного (запись снимка уплотняет канонически). Разделы отпечатка мира (RustDigest) у них обязаны совпасть,
+     * кроме блоков решателя — их в отпечатке нет. Без этой сверки облегчённая перестройка касаний читала «связаны ли» по
+     * чужим строкам, и пары покоя расходились (30.11.2026, поймал только отпечаток стенда событий).
+     */
+    @Test fun transferMatchesCanonicalCompaction() {
+        fun world(): PhysicsWorld = PhysicsWorld(PhysicsConfig(), scale = RustScenes.SCALE).also { it.state.quiet = true }
+        val a = world(); val b = world()
+        val idsA = ArrayList<Int>(); val idsB = ArrayList<Int>()
+        fun both(d: BodyDefinition) { idsA.add(a.addBody(d)); idsB.add(b.addBody(d)) }
+        both(body(0f, 0f, 20, 14, bone = true)); both(body(1.6f, 0f, 10, 8)); both(body(2.9f, 0f, 12, 9, bone = true))
+        both(body(4.4f, 0f, 9, 7))
+        for (w in listOf(a, b)) {
+            val f = w.bodyFirst(1)
+            for (j in 0 until 80 step 3) w.setCellScale(f + j, 0.8f)
+        }
+        var checked = 0
+        for (round in 0 until 3) {
+            for (w in listOf(a, b)) {
+                repeat(3) { w.step() }
+                val ec = w.state.baked.edgeCount
+                var e = (round * 7919 + 13) % ec
+                for (guard in 0 until ec) { if (!w.state.baked.edgeDead[e]) break; e = (e + 1) % ec }
+                if (!w.state.baked.edgeDead[e]) w.killEdge(e)
+                w.step()
+            }
+            val victim = round
+            a.removeBody(idsA[victim]); if (a.removedParticles > 0) a.compact()
+            b.removeBody(idsB[victim]); b.write(java.io.DataOutputStream(java.io.ByteArrayOutputStream()))
+            val sa = RustDigest.sections(RustDigest.of(a.state)); val sb = RustDigest.sections(RustDigest.of(b.state))
+            assertEquals("круг $round: разделы отпечатка", sb.keys, sa.keys)
+            // В «counts» последнее число — structureVersion: номер правки для ленивых пересборок, а не состояние; запись
+            // снимка поднимает его лишний раз. Остальное в разделе — живые длины и счётчики мира — сверяется.
+            fun ints(x: ByteArray) = java.nio.ByteBuffer.wrap(x).let { bb -> IntArray(x.size / 4) { bb.int }.toList() }
+            assertEquals("круг $round: счётчики мира", ints(sb["counts"]!!).dropLast(1), ints(sa["counts"]!!).dropLast(1))
+            // В «misc» предпоследнее — contactsVersion (снимок structureVersion при обновлении касаний; решатель смотрит
+            // только, равен ли он structureVersion), последний байт — contactsStale.
+            val ma = sa["misc"]!!; val mb = sb["misc"]!!
+            assertTrue("круг $round: misc без версии касаний", ma.size == mb.size &&
+                ma.copyOfRange(0, ma.size - 5).contentEquals(mb.copyOfRange(0, mb.size - 5)) && ma.last() == mb.last())
+            assertEquals("круг $round: касания свежи относительно структуры", b.state.contactsVersion == b.state.structureVersion,
+                a.state.contactsVersion == a.state.structureVersion)
+            val differ = sb.keys.filter { it != "counts" && it != "misc" && !sb[it]!!.contentEquals(sa[it]!!) }
+            assertEquals("круг $round: разделы, разошедшиеся после переноса и после полной сборки", emptyList<String>(), differ)
+            checked++
+            repeat(2) { a.step(); b.step() }
+        }
+        assertEquals("уплотнений сверено", 3, checked)
     }
 
     @Test fun transferredBlocksEqualFullBuild() {

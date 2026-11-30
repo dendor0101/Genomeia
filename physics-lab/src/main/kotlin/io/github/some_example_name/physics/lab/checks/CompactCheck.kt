@@ -247,8 +247,20 @@ private fun filtersMatchRebuild(w: PhysicsWorld, label: String): Boolean {
         io.github.some_example_name.physics.CONTACT_SCALE, st.config.contacts.CONTACT_SEAL,
         io.github.some_example_name.physics.PROBE_ANGLE_EPS, free, probe, st.probeOn)
     for (v in 0 until st.n) surface.update(v)
-    for (f in listOf("adj", "adjEnd", "boundary", "opposite", "boundaryEnd", "radius", "active"))
-        if (!same(field(st.localSurface, f), field(surface, f))) bad.add("surface.$f")
+    // Поверхность — по живым частям (30.11.2026: при уплотнении она сдвигается на месте, LocalSurface.compactInPlace): по
+    // клетке — [0, n), строки смежности и контура — до своих концов; места строк за концом не читаются.
+    val a = st.localSurface
+    fun ints(x: Any, from: Int, to: Int): List<Int> = (x as IntArray).copyOfRange(from, to).toList()
+    for (f in listOf("adjEnd", "boundaryEnd")) if (ints(field(a, f), 0, st.n) != ints(field(surface, f), 0, st.n)) bad.add("surface.$f")
+    if (!(a.radius.copyOf(st.n)).contentEquals(surface.radius.copyOf(st.n))) bad.add("surface.radius")
+    if (!(a.active.copyOf(st.n)).contentEquals(surface.active.copyOf(st.n))) bad.add("surface.active")
+    val rowsOk = (0 until st.n).all { v ->
+        a.start[v] == surface.start[v] && a.adjEnd[v] == surface.adjEnd[v] && a.boundaryEnd[v] == surface.boundaryEnd[v] &&
+            ints(a.adj, a.start[v], a.adjEnd[v]) == ints(surface.adj, surface.start[v], surface.adjEnd[v]) &&
+            ints(a.boundary, a.start[v], a.boundaryEnd[v]) == ints(surface.boundary, surface.start[v], surface.boundaryEnd[v]) &&
+            ints(a.opposite, a.start[v], a.boundaryEnd[v]) == ints(surface.opposite, surface.start[v], surface.boundaryEnd[v])
+    }
+    if (!rowsOk) bad.add("surface.adj/boundary/opposite")
     if (!free.contentEquals(st.isFree)) bad.add("surface.free")
     if (!probe.contentEquals(st.probe)) bad.add("surface.probe")
     if (bad.isNotEmpty()) { println("COMPACT [$label]: фильтр разошёлся с постройкой: $bad"); return false }
