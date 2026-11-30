@@ -147,7 +147,10 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
                 f.name.endsWith("Total") || f.name.contains("Rebuilds") ||
                 // Черновики сборки (reconfigure: степени и смежность по связям — пишутся до чтения) и счётчик правок — не
                 // состояние мира.
-                f.name == "cfgDeg" || f.name == "cfgAdj" || f.name == "version") continue
+                f.name == "cfgDeg" || f.name == "cfgAdj" || f.name == "version" ||
+                // Ссылки контура на раскладку блоков решателя: она сверяется по живому составу (blocksDigest), а не по
+                // сырым массивам — с переносом при уплотнении это массивы прежней раскладки (30.11.2026).
+                f.name == "blockLayout" || f.name == "blockIndex") continue
             f.isAccessible = true
             val v = f.get(value) ?: continue
             val key = "$prefix.${f.name}"
@@ -182,7 +185,48 @@ internal fun stateSnapshot(state: BodyState): Map<String, Long> {
     nested("contacts", field(state, "contacts"), 0)
     nested("localBoundary", state.localBoundary, 0)
     nested("sleep", state.sleep, 0)
+    blocksDigest(state)?.let { result.putAll(it) }
     return result
+}
+
+/**
+ * Раскладка блоков решателя по живому составу (30.11.2026): разбиение частиц, швы, прогоны, «в один поток», бодрствующие и
+ * состав с порядком каждого набора — живые записи (погибших полная сборка и дописывание кладут по-разному, решатель их
+ * пропускает; см. BlockAppendOracleTest). Сырые массивы — с переносом при уплотнении это массивы прежней раскладки, их
+ * ёмкость и остатки за живой частью — история, — не сверяются.
+ */
+private fun blocksDigest(st: BodyState): Map<String, Long>? {
+    // Поле решателя внутреннее (internal) — по отражению, как остальные.
+    val cb = BodyState::class.java.getDeclaredField("constraintBlocks").apply { isAccessible = true }.get(st)
+        as io.github.some_example_name.physics.ConstraintBlocks? ?: return null
+    val out = sortedMapOf<String, Long>()
+    var h = 1125899906842597L
+    fun mix(v: Long) { h = (h xor v) * -7046029254386353131L }
+    fun mix(v: Int) = mix(v.toLong())
+    fun part(name: String, body: () -> Unit) { h = 1125899906842597L; body(); out["blocks.$name"] = h }
+    part("partition") {
+        mix(cb.blockCount); mix(cb.seam); mix(cb.buckets)
+        for (i in 0 until st.n) mix(cb.particleBlock[i])
+        for (b in 0..cb.blockCount) mix(cb.firstParticle[b])
+        for (b in 0 until cb.blockCount) { mix(cb.seamBucket[b]); mix(cb.bodyRunOf[b]) }
+    }
+    part("serial") { for (b in 0 until cb.blockCount) mix(if (cb.serialBlock[b]) 1 else 0) }
+    part("awake") { for (b in 0 until cb.blockCount) mix(cb.awake[b]) }
+    val liveCon = { c: Int -> !st.conDead[c] }
+    val liveTri = { t: Int -> st.baked.triAlive[st.triId[t]] }
+    fun dense(d: io.github.some_example_name.physics.DenseBlockIndex, live: (Int) -> Boolean) {
+        for (b in 0 until cb.buckets) {
+            for (s in d.start[b] until d.start[b] + d.count[b]) { val id = d.items[s]; if (id >= 0 && live(id)) mix(id) }
+            mix(-7)
+        }
+    }
+    fun linked(x: io.github.some_example_name.physics.BlockIndex, live: (Int) -> Boolean = { true }) {
+        for (b in 0 until cb.buckets) { var c = x.head[b]; while (c >= 0) { if (live(c)) mix(c); c = x.next[c] }; mix(-7) }
+    }
+    part("links") { dense(cb.links, liveCon) }; part("areas") { dense(cb.areas, liveTri) }
+    part("limits") { linked(cb.limits, liveCon) }; part("bones") { linked(cb.bones) }; part("bends") { linked(cb.bends) }
+    part("flaps") { linked(cb.flaps) }; part("edges") { linked(cb.edges) }
+    return out
 }
 
 /** Счётчик живой части списка [name] у [owner] — целое поле «[name]N» того же класса, если оно есть. */

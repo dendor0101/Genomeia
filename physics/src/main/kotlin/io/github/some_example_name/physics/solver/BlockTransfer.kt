@@ -66,8 +66,22 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
         if (runPiece[r] < 0) runPiece[r] = labels++
         piece[j] = runPiece[r]
     }
+    // Пределы контура — из прежних списков до новой раскладки: их массивы она забирает себе (донор, ниже).
+    val conNew = maps.conNew
+    var limitN = 0
+    var limitIds = IntArray(64); var limitFrom = IntArray(64)
+    for (ob in 0 until old.buckets) {
+        var c = old.limits.head[ob]
+        while (c >= 0) {
+            if (limitN == limitIds.size) { limitIds = limitIds.copyOf(limitN * 2); limitFrom = limitFrom.copyOf(limitN * 2) }
+            limitIds[limitN] = c; limitFrom[limitN] = ob; limitN++
+            c = old.limits.next[c]
+        }
+    }
+    // Новая раскладка забирает массивы прежней по номерам (donor): прежняя после этого не читается, кроме того, что
+    // перенос читает до перезаписи (записи и раскраска связей и площадей — см. DenseBlockIndex, разбиение — выше).
     val layout = ConstraintBlocks(n, piece, CONSTRAINT_BLOCK_SIZE,
-        maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size).also { constraintBlocks = it }
+        maxOf(conCount, body.linkCount), maxOf(triCount, body.triCount), rigidBones.size, donor = old).also { constraintBlocks = it }
     lap(0)
 
     // Набор нового мира для прежнего: блок куска из нескольких клеток — его блок, набор швов — набор швов его куска.
@@ -88,13 +102,13 @@ internal fun BodyState.transferConstraintBlocks(old: ConstraintBlocks, maps: Com
     val areaSrc = moveDense(old.areas, layout.areas, map, maps.triNew, layout.buckets, colorsOn)
     for (t in 0 until triCount) layout.triangleSlot[triId[t]] = t
     lap(3)
-    // Пределы контура — по прежним наборам; добавленные по ходу не по порядку выравнивает сортировка, как у сборки.
-    val conNew = maps.conNew
-    for (ob in 0 until old.buckets) {
-        val nb = map[ob]
+    // Пределы контура — по прежним наборам (собраны выше); добавленные по ходу не по порядку выравнивает сортировка, как у сборки.
+    for (k in 0 until limitN) {
+        val nb = map[limitFrom[k]]
         if (nb < 0) continue
-        var c = old.limits.head[ob]
-        while (c >= 0) { val c2 = if (c < conNew.size) conNew[c] else -1; if (c2 >= 0) layout.limits.add(c2, nb); c = old.limits.next[c] }
+        val c = limitIds[k]
+        val c2 = if (c < conNew.size) conNew[c] else -1
+        if (c2 >= 0) layout.limits.add(c2, nb)
     }
     layout.limits.sortUnsorted()
     layout.buildDispatchOrder()
