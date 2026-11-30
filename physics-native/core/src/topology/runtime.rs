@@ -470,7 +470,6 @@ impl BodyState {
         self.tri_inverted_any = false;
         self.edge_settled = Vec::new();
         self.tri_settled = Vec::new();
-        self.blocks_hold_dead = false;
     }
 
     /// `keptEdge`: остаётся ли запись ребра [e] в рабочих списках после упаковки — живое или нерождённое.
@@ -630,16 +629,16 @@ impl BodyState {
     /// миру. Здесь — всё, что полная упаковка меняет в поведении, на тех же тиках, но по месту: `structure_version++`,
     /// `refresh_surface`, связи погибших рёбер — вон из цепочек ребра, `link_torn` — у помеченных, `tri_inverted` — если
     /// диагностика поднимала, плотные индексы задетых блоков, общий список пределов контура по возрастанию номера. Сдвига
-    /// списков нет: записи погибших остаются мёртвыми (решатель их пропускает). Полная — когда дописанное тело положило в
-    /// блоки погибших (`blocks_hold_dead`) или мёртвых записей набралось 1/8 списка.
+    /// списков нет: записи погибших остаются мёртвыми (решатель их пропускает). Полная — только если мёртвых записей
+    /// набралось 1/8 списка: тогда сдвиг окупается.
     pub fn rebuild_after_tear(&mut self) {
-        // И пока массивы связей по номеру записи короче списка (после нового тела): перенос записи за их длину повторяет
-        // только полная (`aux_lists_short`, topology/deferred.rs; починка 29.11).
+        // До нового закона (29.11.2026, Kotlin 91491437) полная шла ещё в двух случаях, чтобы повторить прежнюю раскладку:
+        // дописанное тело положило в блоки записи погибших (полная сборка блоков; теперь блоки только дописываются) и
+        // массивы связей по номеру записи короче списка после нового тела (перенос записи за их длину брал значение
+        // прежнего хозяина места). Обе — полный проход по миру на ближайшем разрыве после каждого нового тела.
         if self.force_full_packing
-            || self.blocks_hold_dead
             || (self.tear_queue_n > 0
-                && (self.aux_lists_short()
-                    || self.deferred_dead_cons * DEFERRED_DEAD_SHARE >= self.con_count
+                && (self.deferred_dead_cons * DEFERRED_DEAD_SHARE >= self.con_count
                     || self.deferred_dead_tris * DEFERRED_DEAD_SHARE >= self.tri_count))
         {
             self.pack_working_lists();
@@ -742,7 +741,6 @@ impl BodyState {
                 self.deferred_dead_tris = 0;
                 self.baked.triangles_gone = 0;
                 self.tri_inverted_any = false;
-                self.blocks_hold_dead = false;
             }
             return;
         }
@@ -805,21 +803,25 @@ impl BodyState {
                     self.con_b[m] = self.con_b[c];
                     self.con_rest[m] = self.con_rest[c];
                     self.con_dead[m] = self.con_dead[c];
-                    if self.con_hold.len() > c {
-                        self.con_hold[m] = self.con_hold[c];
+                    // Короткие массивы (окно после нового тела: con_fiber_c2, con_grow_target, con_grow_age растут по связям
+                    // описания): запись из-за их длины переезжает со значением по умолчанию, а не берёт чужое на месте
+                    // назначения (новый закон 29.11.2026, Kotlin 91491437: тогда упаковка по месту, которая записи не
+                    // двигает, даёт то же).
+                    if self.con_hold.len() > m {
+                        self.con_hold[m] = if self.con_hold.len() > c { self.con_hold[c] } else { 0 };
                     }
                     self.con_muscle[m] = self.con_muscle[c];
                     self.con_edge[m] = self.con_edge[c];
                     self.con_cell_scale[m] = self.con_cell_scale[c];
                     self.con_softness[m] = self.con_softness[c];
-                    if self.con_fiber_c2.len() > c {
-                        self.con_fiber_c2[m] = self.con_fiber_c2[c];
+                    if self.con_fiber_c2.len() > m {
+                        self.con_fiber_c2[m] = if self.con_fiber_c2.len() > c { self.con_fiber_c2[c] } else { 1.0 };
                     }
-                    if self.con_grow_target.len() > c {
-                        self.con_grow_target[m] = self.con_grow_target[c];
+                    if self.con_grow_target.len() > m {
+                        self.con_grow_target[m] = if self.con_grow_target.len() > c { self.con_grow_target[c] } else { 0.0 };
                     }
-                    if self.con_grow_age.len() > c {
-                        self.con_grow_age[m] = self.con_grow_age[c];
+                    if self.con_grow_age.len() > m {
+                        self.con_grow_age[m] = if self.con_grow_age.len() > c { self.con_grow_age[c] } else { 0 };
                     }
                     m += 1;
                 }
@@ -857,7 +859,6 @@ impl BodyState {
         self.baked.triangles_gone = 0;
         self.torn_mark_n = 0;
         self.tri_inverted_any = false;
-        self.blocks_hold_dead = false;
     }
 
     /// `refreshSurface`: местная поверхность, контур и пределы — у задетых вершин; касания — следом.
@@ -1089,8 +1090,9 @@ impl BodyState {
                 self.tri_a[m] = self.tri_a[k];
                 self.tri_b[m] = self.tri_b[k];
                 self.tri_c[m] = self.tri_c[k];
-                if self.tri_hold.len() > k {
-                    self.tri_hold[m] = self.tri_hold[k];
+                // За длиной — по умолчанию (новый закон 29.11.2026, Kotlin 91491437).
+                if self.tri_hold.len() > m {
+                    self.tri_hold[m] = if self.tri_hold.len() > k { self.tri_hold[k] } else { 0 };
                 }
                 self.tri_rest_area2[m] = self.tri_rest_area2[k];
                 self.tri_muscle[m] = self.tri_muscle[k];

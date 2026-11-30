@@ -31,6 +31,7 @@ class RustBlockAppendParityTest {
         p.k.addBody(boned); p.r.addBody(boned)
         p.check("начало")
         var incremental = 0
+        var deadRounds = 0
         for (round in 0 until 14) {
             repeat(2) { p.step("круг $round") }
             // Гибель клетки и разрыв — правят наборы по ходу тика (края контура, изгибы, пределы — в хвост).
@@ -54,12 +55,23 @@ class RustBlockAppendParityTest {
                 if (near) { p.k.activate(c); p.r.activate(c); break }
             }
             p.step("круг $round, рождение")
-            val byPlace = st.tearQueueN == 0 && st.baked.trianglesGone == 0
+            // Через круг — разрыв прямо перед новым телом (сцена BlockAppendOracleTest с нового закона, Kotlin 91491437):
+            // в списках погибшие этого тика. Контур — до нового тела, как у killCell: иначе его обновит рождение
+            // свободной частицы уже после дописывания, и края допишутся в хвост наборов (с полной сборкой не сверить).
+            if (round % 2 == 1) {
+                val ec2 = st.baked.edgeCount
+                var e2 = (round * 104729) % ec2
+                for (guard in 0 until ec2) { if (!st.baked.edgeDead[e2]) break; e2 = (e2 + 1) % ec2 }
+                if (!st.baked.edgeDead[e2]) { p.k.killEdge(e2); p.r.killEdgeNow(e2) }
+                st.refreshSurface(); p.r.refreshSurface()
+            }
+            // С погибшими в списках до нового закона дописывание шло полной сборкой; теперь дописывается всегда.
+            val withDead = st.tearQueueN > 0 || st.baked.trianglesGone > 0
             val cols = if (round % 3 == 0) 30 else 6 + round
             val rows = if (round % 3 == 0) 20 else 5
             val def = body(2.5f + round * 0.9f, 1.5f, cols, rows, bone = round % 2 == 1)
             p.k.addBody(def); p.r.addBody(def)
-            if (byPlace) incremental++
+            if (withDead) deadRounds++ else incremental++
             p.check("круг $round, тело")
             assertTrue("круг $round: раскладка Rust по месту ≠ полной сборке (подробности — в stderr)", p.r.blocksMatchFullBuild())
             // Свободные частицы: пул растёт телом-пулом из одиночек — они продолжают последний блок одиночек.
@@ -67,7 +79,8 @@ class RustBlockAppendParityTest {
             p.check("круг $round, свободные")
             assertTrue("круг $round, свободные: раскладка Rust по месту ≠ полной сборке", p.r.blocksMatchFullBuild())
         }
-        assertTrue("путь по месту не пройден ни разу ($incremental)", incremental >= 5)
+        assertTrue("дописывание без погибших в списках не пройдено ни разу ($incremental)", incremental >= 1)
+        assertTrue("дописывание при погибших в списках не пройдено ни разу ($deadRounds)", deadRounds >= 1)
         // После дописываний мир живёт дальше: разрывы, гибель и упаковка на раскладке по месту.
         for (t in 0 until 30) {
             if (t % 5 == 0) {
@@ -89,6 +102,30 @@ class RustBlockAppendParityTest {
     @Test
     fun appendedBlocksWithWorkersMatch() {
         RustScenes.Pair(RustScenes.withWorkers(4), contacts = true).use { scene(it) }
+    }
+
+    /**
+     * «В ОДИН ПОТОК» БЕЗ ПРОСМОТРА УЗКИХ ТЕЛ (Kotlin c149460a, сцена `SerialBlocksTest` основной сессии): тела в один
+     * блок, в два, в несколько (соседи рядом по номеру), широкая решётка 520×3 (сосед через два ряда — за два блока, её
+     * прогон обязан выйти «в один поток») и одиночки, делящие блок. Оракул Rust (blocksMatchFullBuild) сверяет флаги и
+     * раскладки по месту, и полной сборки с полным просмотром соседей в двух связях от каждой частицы.
+     */
+    @Test
+    fun serialFlagsMatchFullScan() {
+        RustScenes.Pair(RustScenes.withWorkers(4), contacts = true).use { p ->
+            fun add(def: BodyDefinition) { p.k.addBody(def); p.r.addBody(def) }
+            add(body(0f, 0f, 6, 5))
+            add(body(0.5f, 0f, 30, 20))
+            repeat(30) { val x = 2f + it * 0.05f; p.k.addFree(x, 2f, RustScenes.R); p.r.addFree(x, 2f, RustScenes.R) }
+            add(body(0f, 1.5f, 40, 30))
+            add(body(0f, 3f, 520, 3))
+            add(body(3f, 0f, 8, 6))
+            p.check("после дописываний")
+            assertTrue("широкая решётка обязана выйти «в один поток»", p.k.state.constraintBlocks!!.serialBlocks > 0)
+            assertTrue("флаги Rust ≠ полному просмотру или раскладка ≠ полной сборке (подробности — в stderr)",
+                p.r.blocksMatchFullBuild())
+            repeat(3) { p.step("с воркерами") }
+        }
     }
 
     /**

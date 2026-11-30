@@ -36,8 +36,9 @@ pub struct BlockSink<'a> {
 impl VertexPairs {
     pub fn new(n: usize, vertex_in_block: bool) -> VertexPairs {
         let cap = n.max(16);
+        // head — с запасом ёмкости (crate::capacity): новое тело растит его без копии всего.
         VertexPairs {
-            head: vec![-1; n],
+            head: crate::capacity::cap_vec(-1, n),
             owner: vec![0; cap],
             next: vec![0; cap],
             prev: vec![0; cap],
@@ -167,13 +168,15 @@ pub struct BoundaryInputs<'a> {
 impl LocalBoundaryConstraints {
     pub fn new(n: usize, topology: &BakedTopology) -> LocalBoundaryConstraints {
         let m = topology.edge_count;
+        // По рёбрам — с запасом ёмкости (crate::capacity): контур нового тела дописывается без копии всего.
+        use crate::capacity::cap_vec;
         LocalBoundaryConstraints {
-            a: vec![0; m],
-            b: vec![0; m],
-            opposite: vec![0; m],
-            orientation: vec![0; m],
-            edge_at: vec![0; m],
-            slot_of: vec![-1; m],
+            a: cap_vec(0, m),
+            b: cap_vec(0, m),
+            opposite: cap_vec(0, m),
+            orientation: cap_vec(0, m),
+            edge_at: cap_vec(0, m),
+            slot_of: cap_vec(-1, m),
             count: 0,
             attached: false,
             bend: VertexPairs::new(n, false),

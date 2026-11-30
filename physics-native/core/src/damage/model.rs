@@ -335,7 +335,7 @@ impl BodyState {
                 self.vy[i] = 0.0;
                 self.inv_mass[i] = 0.0;
                 if let Some(ct) = self.contacts.as_mut() {
-                    ct.invalidate_static();
+                    ct.mark_pending(i);
                 }
                 self.kill_incident_edges(i);
                 any = true;

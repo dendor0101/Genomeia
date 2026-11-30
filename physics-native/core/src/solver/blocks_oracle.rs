@@ -17,7 +17,49 @@ impl BodyState {
         self.local_boundary.attached = true;
         self.parallel = crate::solver::parallel::ParallelState::default();
         let a = self.constraint_blocks.as_ref().unwrap();
+        if let Some(bad) = self.serial_mismatch(a, "по месту").or_else(|| self.serial_mismatch(&full, "полная")) {
+            return Some(bad);
+        }
         self.compare_layouts(&full, a)
+    }
+
+    /// Флаги «в один поток» раскладки [l] против полного просмотра соседей в двух связях от каждой частицы — того, что
+    /// считала проверка до сокращения узких прогонов (`SerialBlocksTest`, Kotlin c149460a).
+    fn serial_mismatch(&self, l: &ConstraintBlocks, which: &str) -> Option<String> {
+        let (start, other, block) = (&self.baked.vert_start, &self.baked.vert_other, &l.particle_block);
+        let mut unsafe_run = vec![false; l.body_runs];
+        for i in 0..self.n {
+            let bi = block[i];
+            let mut far = false;
+            for s in start[i]..start[i + 1] {
+                let j = other[s as usize] as usize;
+                if (block[j] - bi).abs() > 1 {
+                    far = true;
+                }
+                for t in start[j]..start[j + 1] {
+                    if (block[other[t as usize] as usize] - bi).abs() > 1 {
+                        far = true;
+                    }
+                }
+            }
+            if far {
+                unsafe_run[l.body_run_of[bi as usize] as usize] = true;
+            }
+        }
+        let mut serial = 0;
+        for b in 0..l.block_count {
+            let want = unsafe_run[l.body_run_of[b] as usize];
+            if l.serial_block[b] != want {
+                return Some(format!("{which}: блок {b} «в один поток» {} при полном просмотре {want}", l.serial_block[b]));
+            }
+            if want {
+                serial += 1;
+            }
+        }
+        if l.serial_blocks != serial {
+            return Some(format!("{which}: блоков в один поток {} при полном просмотре {serial}", l.serial_blocks));
+        }
+        None
     }
 
     fn compare_layouts(&self, f: &ConstraintBlocks, a: &ConstraintBlocks) -> Option<String> {
@@ -44,36 +86,46 @@ impl BodyState {
             same!(format!("бодрствующих в блоке {b}"), f.awake[b], a.awake[b]);
         }
         same!("блоков в один поток", f.serial_blocks, a.serial_blocks);
+        // Сверяются только живые записи (Kotlin 91491437): погибших с прошлой упаковки полная сборка кладёт в блоки снова,
+        // а дописывание — нет (их вынимают при гибели; новый закон 29.11.2026 дописывает блоки и при них). Решатель
+        // погибших пропускает.
+        let live_con = |c: i32| !self.con_dead[c as usize];
+        let live_tri = |t: i32| self.baked.tri_alive[self.tri_id[t as usize] as usize];
+        let all = |_: i32| true;
         for b in 0..f.buckets {
-            same!(format!("связи набора {b}"), dense(&f.links, b), dense(&a.links, b));
-            same!(format!("площади набора {b}"), dense(&f.areas, b), dense(&a.areas, b));
-            same!(format!("пределы набора {b}"), linked(&f.limits, b), linked(&a.limits, b));
-            same!(format!("кости набора {b}"), linked(&f.bones, b), linked(&a.bones, b));
-            same!(format!("изгибы набора {b}"), linked(&f.bends, b), linked(&a.bends, b));
-            same!(format!("створки набора {b}"), linked(&f.flaps, b), linked(&a.flaps, b));
-            same!(format!("места контура набора {b}"), linked(&f.edges, b), linked(&a.edges, b));
+            same!(format!("связи набора {b}"), dense(&f.links, b, &live_con), dense(&a.links, b, &live_con));
+            same!(format!("площади набора {b}"), dense(&f.areas, b, &live_tri), dense(&a.areas, b, &live_tri));
+            same!(format!("пределы набора {b}"), linked(&f.limits, b, &live_con), linked(&a.limits, b, &live_con));
+            same!(format!("кости набора {b}"), linked(&f.bones, b, &all), linked(&a.bones, b, &all));
+            same!(format!("изгибы набора {b}"), linked(&f.bends, b, &all), linked(&a.bends, b, &all));
+            same!(format!("створки набора {b}"), linked(&f.flaps, b, &all), linked(&a.flaps, b, &all));
+            same!(format!("места контура набора {b}"), linked(&f.edges, b, &all), linked(&a.edges, b, &all));
         }
         for t in 0..self.tri_count {
             let id = self.tri_id[t] as usize;
-            same!(format!("место треугольника {id}"), f.triangle_slot[id], a.triangle_slot[id]);
+            if self.baked.tri_alive[id] {
+                same!(format!("место треугольника {id}"), f.triangle_slot[id], a.triangle_slot[id]);
+            }
         }
         None
     }
 }
 
-/// Живые номера набора [b] плотного индекса — в порядке обхода.
-fn dense(d: &DenseBlockIndex, b: usize) -> Vec<i32> {
+/// Живые номера набора [b] плотного индекса (и [live]) — в порядке обхода.
+fn dense(d: &DenseBlockIndex, b: usize, live: &dyn Fn(i32) -> bool) -> Vec<i32> {
     let from = d.start[b] as usize;
     let to = from + d.count[b] as usize;
-    d.items[from..to].iter().copied().filter(|&id| id >= 0).collect()
+    d.items[from..to].iter().copied().filter(|&id| id >= 0 && live(id)).collect()
 }
 
-/// Номера набора [b] связного индекса — в порядке списка.
-fn linked(index: &BlockIndex, b: usize) -> Vec<i32> {
+/// Номера набора [b] связного индекса (с [live]) — в порядке списка.
+fn linked(index: &BlockIndex, b: usize, live: &dyn Fn(i32) -> bool) -> Vec<i32> {
     let mut r = Vec::new();
     let mut c = index.head[b];
     while c >= 0 {
-        r.push(c);
+        if live(c) {
+            r.push(c);
+        }
         c = index.next[c as usize];
     }
     r

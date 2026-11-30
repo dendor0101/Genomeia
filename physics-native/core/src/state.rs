@@ -291,8 +291,6 @@ pub struct BodyState {
     /// `triSettled`).
     pub edge_settled: Vec<bool>,
     pub tri_settled: Vec<bool>,
-    /// Дописанное тело застало в списках погибших с прошлой упаковки: ближайшая упаковка — полная (`blocksHoldDead`).
-    pub blocks_hold_dead: bool,
     /// ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (topology/deferred.rs, `record_tail_*`; `tailCon*`/`tailTri*` в BodyState.kt).
     /// Полная упаковка сдвигала записи на тике разрыва, и места за новой длиной хранили значения записей с того тика;
     /// новое тело наследует их (выдержку пластики, возраст дорастания, волокно). Упаковка по месту сдвигает позже,
@@ -315,7 +313,17 @@ pub struct BodyState {
     pub relabel_index: Vec<i32>,
     /// Разбор дописывания тела (`dbgAppendNs`, части — `DBG_APPEND_PARTS` в BodyAppend.kt), наносекунды последнего
     /// вызова: какой проход по миру ещё стоит на рождении организма (стенд цены событий). Только время, на логику не влияет.
-    pub dbg_append_ns: [u64; 12],
+    pub dbg_append_ns: [u64; 14],
+    /// Разбор уплотнения, наносекунды последнего вызова, те же места, что у Kotlin: части (`dbgCompactNs`; имена —
+    /// `compactNames` в EventCostBench: разрывы, карты и описание, массивы и списки, топология, контур и поверхность,
+    /// сон и пределы, контакты, решатель), подчасти (`dbgCompactSubNs`, `DBG_COMPACT_SUBPARTS` в WorldCompaction.kt) и
+    /// полная сборка блоков (`dbgBlockBuildNs`, `DBG_BLOCK_BUILD_PARTS` в BlockedIteration.kt); [dbg_lap_t] и
+    /// [dbg_sub_t] — отметки часов crate::lap. Только время, на логику не влияет.
+    pub dbg_compact_ns: [u64; 8],
+    pub dbg_compact_sub_ns: [u64; 8],
+    pub dbg_block_build_ns: [u64; 8],
+    pub dbg_lap_t: u64,
+    pub dbg_sub_t: u64,
 
     // --- временные связи роста (TempLinks.kt) ---
     pub temp_retire_start: Vec<i32>,
@@ -619,7 +627,6 @@ impl BodyState {
             tri_inverted_any: false,
             edge_settled: Vec::new(),
             tri_settled: Vec::new(),
-            blocks_hold_dead: false,
             tail_con_top: 0,
             tail_con_n: 0,
             tail_con_end: 0,
@@ -632,7 +639,12 @@ impl BodyState {
             tail_tri_hold: Vec::new(),
             force_full_packing: false,
             relabel_index: Vec::new(),
-            dbg_append_ns: [0; 12],
+            dbg_append_ns: [0; 14],
+            dbg_compact_ns: [0; 8],
+            dbg_compact_sub_ns: [0; 8],
+            dbg_block_build_ns: [0; 8],
+            dbg_lap_t: 0,
+            dbg_sub_t: 0,
             temp_retire_start: Vec::new(),
             temp_retire_edge: Vec::new(),
             temp_retire_other: Vec::new(),

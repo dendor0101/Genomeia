@@ -689,8 +689,16 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
             g[iu] = af;
         }
         // Разбор дописывания тела по частям (PhysicsWorld.appendPartNs, стенд цены событий): наносекунды части i
-        // последнего вызова — те же 12 частей, что DBG_APPEND_PARTS Kotlin.
+        // последнего вызова — те же 14 частей, что DBG_APPEND_PARTS Kotlin.
         156 => return w.state.dbg_append_ns[iu] as f64,
+        // Разбор уплотнения (PhysicsWorld.compactPartNs, compactSubPartNs, blockBuildPartNs; договор ABI 13): наносекунды
+        // места i последнего вызова — те же 8 частей, 8 подчастей и 8 частей полной сборки блоков, что у Kotlin.
+        157 => return w.state.dbg_compact_ns[iu] as f64,
+        158 => return w.state.dbg_compact_sub_ns[iu] as f64,
+        159 => return w.state.dbg_block_build_ns[iu] as f64,
+        // Контур — сейчас (`refreshSurface`; только тесты, договор ABI 14): сцена BlockAppendOracleTest с разрывом прямо
+        // перед новым телом обновляет контур до дописывания, как у killCell (RustBlockAppendParityTest).
+        160 => w.state.refresh_surface(),
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0

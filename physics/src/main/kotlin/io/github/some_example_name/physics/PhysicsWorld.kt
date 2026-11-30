@@ -1198,6 +1198,15 @@ class PhysicsWorld(
     /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS): стенд цены событий, оба движка. */
     fun appendPartNs(k: Int): Long = engine?.appendPartNs(k) ?: state.dbgAppendNs[k]
 
+    /** Наносекунды части [k] последнего уплотнения (8 частей BodyState.dbgCompactNs): стенд цены событий, оба движка. */
+    fun compactPartNs(k: Int): Long = engine?.compactPartNs(k) ?: state.dbgCompactNs[k]
+
+    /** То же по подчастям уплотнения (DBG_COMPACT_SUBPARTS). */
+    fun compactSubPartNs(k: Int): Long = engine?.compactSubPartNs(k) ?: state.dbgCompactSubNs[k]
+
+    /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS). */
+    fun blockBuildPartNs(k: Int): Long = engine?.blockBuildPartNs(k) ?: state.dbgBlockBuildNs[k]
+
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 

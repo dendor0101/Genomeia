@@ -42,7 +42,6 @@ impl BoundaryContacts {
         ctx: &ContactCtx,
     ) {
         self.inv_mass_seen = true;
-        self.inv_mass_len_seen = inv_mass.len();
         if continuing {
             self.pass_cache.save(self.c_n, &self.c_i, &self.c_j, &self.c_lam_tot, &self.c_lam_init, &self.c_vn);
         }
@@ -56,7 +55,8 @@ impl BoundaryContacts {
                 }
             }
         }
-        if !self.skip_candidates_now || !self.bp_valid || !self.static_valid {
+        // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
+        if !self.skip_candidates_now || !self.bp_valid || !self.static_valid || self.pending_n > 0 {
             self.update_candidates(px, py, qx, qy, inv_mass, ctx);
         }
         // CCD, пробой и касания одной задачей по кускам пар (parallel_prepare.rs, `prepareFused`).
