@@ -246,7 +246,13 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     // Когда-либо связанные пары — функция описания: все связи без внутрикостных, как при
     // загрузке (fillConstraints). Ключ пары однозначно не раскладывается при миллионе
     // частиц, поэтому не переводится, а строится заново.
-    if (everLinked != null) everLinked = everLinkedOf(body)
+    //
+    // ПРИ ПЕРЕНОСЕ — СБРОС (30.11.2026). Пары нужны только для запекания пар покоя, когда тех нет (сборка касаний с нуля:
+    // TopologyRuntime, BoundaryContacts.reconfigure без restPairs), а после первой сборки касаний пары покоя есть всегда:
+    // новое тело запекает свои по своим связям, уплотнение и снимок их переносят. Пересчёт здесь (сортировка всех пар мира,
+    // A21s 30k — ~10 мс) на биты не влиял. Сброшенные посчитает тот, кому понадобятся (permanentLinkedPairs, если null);
+    // каноническая точка (запись и чтение снимка) считает их, как прежде.
+    everLinked = if (transfer != null) null else if (everLinked != null || contacts != null) everLinkedOf(body) else null
     deadCount = 0
     for (i in 0 until n) if (cellDead[i] && !cellUnborn[i]) deadCount++
     subLap(2)
