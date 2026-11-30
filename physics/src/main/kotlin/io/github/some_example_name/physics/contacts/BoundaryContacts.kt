@@ -1211,28 +1211,32 @@ class BoundaryContacts(
         this.radius = radius
         // Массивы — с прежней ёмкостью (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы
         // их все заново (grow). Содержимое — с нуля, как прежде; живая длина — n.
+        //
+        // ТЕ ЖЕ ОБЪЕКТЫ (30.11.2026, «без пересборок мира»): массив этой ёмкости заполняется на месте значением нового
+        // (нули, у меток −1), а не заводится заново; сетки — очисткой (её же делает каждая полная пересборка сетки), список
+        // повреждений — пустым. На телефоне выделение двух десятков массивов на весь мир стоило дороже заполнения.
         val cap = maxOf(newN, contactRadius.size)
-        contactRadius = FloatArray(cap)
-        bpX = FloatArray(cap); bpY = FloatArray(cap); bpSweep = FloatArray(cap)
-        mark = IntArray(cap)
-        toi = FloatArray(cap); ccdParent = IntArray(cap)
-        islM = FloatArray(cap); islX = FloatArray(cap); islY = FloatArray(cap)
-        frcX = FloatArray(cap); frcY = FloatArray(cap); frcW = FloatArray(cap)
-        frcS = FloatArray(cap); frcZ = IntArray(cap)
-        frcStamp = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        damage = ContactDamageCandidates(cap); startDeep = ContactDamageCandidates(cap)
-        onBound = BooleanArray(cap)
-        vertSlot = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        verts = IntArray(cap)
-        prevRadius = FloatArray(cap); prevBound = BooleanArray(cap); prevDeg = IntArray(cap)
-        cfgDeg = IntArray(cap + 1)
-        movedMark = IntArray(cap)
-        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — новые (полная пересборка ниже).
-        pendingMark = BooleanArray(cap); pendingN = 0; isMover = BooleanArray(cap); moverCount = 0
+        contactRadius = contactRadius.refilled(cap)
+        bpX = bpX.refilled(cap); bpY = bpY.refilled(cap); bpSweep = bpSweep.refilled(cap)
+        mark = mark.refilled(cap)
+        toi = toi.refilled(cap); ccdParent = ccdParent.refilled(cap)
+        islM = islM.refilled(cap); islX = islX.refilled(cap); islY = islY.refilled(cap)
+        frcX = frcX.refilled(cap); frcY = frcY.refilled(cap); frcW = frcW.refilled(cap)
+        frcS = frcS.refilled(cap); frcZ = frcZ.refilled(cap)
+        frcStamp = frcStamp.refilled(cap, -1)
+        damage.grow(cap); startDeep.grow(cap)
+        onBound = onBound.refilled(cap)
+        vertSlot = vertSlot.refilled(cap, -1)
+        verts = verts.refilled(cap)
+        prevRadius = prevRadius.refilled(cap); prevBound = prevBound.refilled(cap); prevDeg = prevDeg.refilled(cap)
+        cfgDeg = cfgDeg.refilled(cap + 1)
+        movedMark = movedMark.refilled(cap)
+        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — пустые (полная пересборка ниже).
+        pendingMark = pendingMark.refilled(cap); pendingN = 0; isMover = isMover.refilled(cap); moverCount = 0
         inStatic = BooleanArray(0); inStaticAny = false; staticCount = 0
-        staticGrid = AnchoredContactGrid(cap)
+        staticGrid = staticGrid.emptyFor(cap)
         radiusMinimum = ContactRadiusMinimum(newN)
-        shards = Array(shards.size) { AnchoredContactGrid(cap) }
+        shards = Array(shards.size) { shards[it].emptyFor(cap) }
         parallelCandidates = null; parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
         // Тёплый старт (необязательный) — множители прошлых подшагов по парам: после
@@ -4138,3 +4142,12 @@ class RestPairs(
 }
 
 
+
+/**
+ * Массив на [cap] мест с содержимым нового ([value]; у Float и Boolean — нули): тот же объект, если он этой длины, — заполнение
+ * на месте вместо выделения (BoundaryContacts.resize при уплотнении, 30.11.2026).
+ */
+internal fun FloatArray.refilled(cap: Int): FloatArray = if (size == cap) also { java.util.Arrays.fill(it, 0.0f) } else FloatArray(cap)
+internal fun BooleanArray.refilled(cap: Int): BooleanArray = if (size == cap) also { java.util.Arrays.fill(it, false) } else BooleanArray(cap)
+internal fun IntArray.refilled(cap: Int, value: Int = 0): IntArray =
+    if (size == cap) also { java.util.Arrays.fill(it, value) } else IntArray(cap).also { if (value != 0) java.util.Arrays.fill(it, value) }
