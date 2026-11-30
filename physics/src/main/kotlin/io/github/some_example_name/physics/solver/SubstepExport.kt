@@ -536,66 +536,95 @@ class DragPairsCache {
     internal var count = 0
     internal var from = IntArray(0); internal var to = IntArray(0); internal var start = IntArray(1)
     internal var org = IntArray(0); internal var qFrom = IntArray(0); internal var qTo = IntArray(0)
+    /** Пары по организму, собранные с этим кэшем (DragExport.pairOrg): кэш и прежняя выгрузка — об одном и том же. */
+    internal var made: IntArray? = null
     /** Кусков, взятых из кэша и пройденных заново, с начала — для отчёта о цене. */
     var reused = 0L; internal set
     var scanned = 0L; internal set
+}
+
+/**
+ * Пары «кусок × организм» прежней выгрузки [prev] годны для заливки по кускам (30.11): куски те же (их число и границы —
+ * значит, и бодрствующие те же), организмов столько же, и у задетых частиц [dirty] организм тот же, что в прежней выгрузке
+ * (её организмы по частице fillParticles перепишет уже после). Организм частицы вне задетых сменить нечему: его меняют
+ * деление (организмов больше) и новое тело (частиц больше). Кэш [cache] должен быть собран вместе с [prev] (made).
+ */
+private fun BodyState.dragPairsSame(pc: PassChunks, prev: DragExport, cache: DragPairsCache, dirty: IndexRuns): Boolean {
+    if (cache.made !== prev.pairOrg || prev.organismCount != organismCount || prev.organismOf.size < n || cache.count != pc.count) return false
+    for (k in 0 until pc.count) {
+        val p = pc.partStart[k]
+        if (pc.partStart[k + 1] - p != 1 || cache.from[k] != pc.partFrom[p] || cache.to[k] != pc.partTo[p]) return false
+    }
+    val was = prev.organismOf; val now = organismOf
+    var same = true
+    dirty.forEach { a, b -> if (same) for (i in a until minOf(b, n)) if (was[i] != now[i]) { same = false; break } }
+    return same
 }
 
 private fun BodyState.exportDrag(h: Float, prev: DragExport?, edges: StageSteps, cache: DragPairsCache? = null,
                                  dirty: IndexRuns? = null, g: ExportGrowth = ExportGrowth()): DragExport {
     // Пары «кусок × организм» (см. DragExport): куски — те же, что у comSumsSerial.
     val pc = passChunks()
-    // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
-    // куске, до — последняя + 1. Массивами по организму с меткой куска, без словаря и упаковки чисел (~9 мс на заливку
-    // мира в 36 тыс. частиц, замер 28.11).
-    val seenIn = IntArray(organismCount) { -1 }
-    val slotOf = IntArray(organismCount)
-    var qOrg = IntArray(64); var qFrom = IntArray(64); var qTo = IntArray(64); var qN = 0
-    // Заливка по кускам ([dirty] — задетые частицы): кусок с прежними границами и без задетых частиц — пары из [cache].
-    val runs = dirtyArray(dirty)
-    var old = 0; var run = 0
-    val chunkStart = IntArray(pc.count + 1)
-    for (k in 0 until pc.count) {
-        check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "кусок из нескольких частей (острова): выгрузка — только мира целиком" }
-        chunkStart[k] = qN
-        val p = pc.partStart[k]
-        val from = pc.partFrom[p]; val to = pc.partTo[p]
-        if (cache != null && runs != null) {
-            while (old < cache.count && cache.from[old] < from) old++
-            while (2 * run < runs.size && runs[2 * run + 1] <= from) run++
-            val clean = 2 * run >= runs.size || runs[2 * run] >= to
-            if (clean && old < cache.count && cache.from[old] == from && cache.to[old] == to) {
-                for (q in cache.start[old] until cache.start[old + 1]) {
-                    if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
-                    qOrg[qN] = cache.org[q]; qFrom[qN] = cache.qFrom[q]; qTo[qN] = cache.qTo[q]; qN++
+    // Заливка по кускам, куски и организмы задетых частиц те же — пары прежней выгрузки (30.11: у миллиона пересборка пар
+    // всего мира на каждую остановку варианта Б была больше половины выгрузки мира посреди тика).
+    val pairOrg: IntArray; val pairFrom: IntArray; val pairTo: IntArray; val orgPairStart: IntArray
+    if (prev != null && cache != null && dirty != null && dragPairsSame(pc, prev, cache, dirty)) {
+        pairOrg = prev.pairOrg; pairFrom = prev.pairFrom; pairTo = prev.pairTo; orgPairStart = prev.orgPairStart
+        cache.reused += pc.count
+    } else {
+        // Пары (организм, от, до) в порядке кусков, в куске — в порядке первой частицы организма; от — первая его частица в
+        // куске, до — последняя + 1. Массивами по организму с меткой куска, без словаря и упаковки чисел (~9 мс на заливку
+        // мира в 36 тыс. частиц, замер 28.11).
+        val seenIn = IntArray(organismCount) { -1 }
+        val slotOf = IntArray(organismCount)
+        var qOrg = IntArray(64); var qFrom = IntArray(64); var qTo = IntArray(64); var qN = 0
+        // Заливка по кускам ([dirty] — задетые частицы): кусок с прежними границами и без задетых частиц — пары из [cache].
+        val runs = dirtyArray(dirty)
+        var old = 0; var run = 0
+        val chunkStart = IntArray(pc.count + 1)
+        for (k in 0 until pc.count) {
+            check(pc.partStart[k + 1] - pc.partStart[k] == 1) { "кусок из нескольких частей (острова): выгрузка — только мира целиком" }
+            chunkStart[k] = qN
+            val p = pc.partStart[k]
+            val from = pc.partFrom[p]; val to = pc.partTo[p]
+            if (cache != null && runs != null) {
+                while (old < cache.count && cache.from[old] < from) old++
+                while (2 * run < runs.size && runs[2 * run + 1] <= from) run++
+                val clean = 2 * run >= runs.size || runs[2 * run] >= to
+                if (clean && old < cache.count && cache.from[old] == from && cache.to[old] == to) {
+                    for (q in cache.start[old] until cache.start[old + 1]) {
+                        if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
+                        qOrg[qN] = cache.org[q]; qFrom[qN] = cache.qFrom[q]; qTo[qN] = cache.qTo[q]; qN++
+                    }
+                    cache.reused++
+                    continue
                 }
-                cache.reused++
-                continue
+            }
+            if (cache != null) cache.scanned++
+            for (i in from until to) {
+                val o = organismOf[i]
+                check(o in 0 until organismCount) { "бодрствующая частица $i без организма ($o)" }
+                if (seenIn[o] == k) { qTo[slotOf[o]] = i + 1; continue }
+                if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
+                seenIn[o] = k; slotOf[o] = qN
+                qOrg[qN] = o; qFrom[qN] = i; qTo[qN] = i + 1; qN++
             }
         }
-        if (cache != null) cache.scanned++
-        for (i in from until to) {
-            val o = organismOf[i]
-            check(o in 0 until organismCount) { "бодрствующая частица $i без организма ($o)" }
-            if (seenIn[o] == k) { qTo[slotOf[o]] = i + 1; continue }
-            if (qN == qOrg.size) { qOrg = qOrg.copyOf(2 * qN); qFrom = qFrom.copyOf(2 * qN); qTo = qTo.copyOf(2 * qN) }
-            seenIn[o] = k; slotOf[o] = qN
-            qOrg[qN] = o; qFrom[qN] = i; qTo[qN] = i + 1; qN++
+        chunkStart[pc.count] = qN
+        if (cache != null) {
+            cache.count = pc.count
+            cache.from = IntArray(pc.count) { pc.partFrom[pc.partStart[it]] }; cache.to = IntArray(pc.count) { pc.partTo[pc.partStart[it]] }
+            cache.start = chunkStart; cache.org = qOrg.copyOf(qN); cache.qFrom = qFrom.copyOf(qN); cache.qTo = qTo.copyOf(qN)
         }
+        // Устойчиво по организму (у организма — в порядке кусков): раскладкой подсчётом.
+        orgPairStart = IntArray(organismCount + 1)
+        for (q in 0 until qN) orgPairStart[qOrg[q] + 1]++
+        for (o in 0 until organismCount) orgPairStart[o + 1] += orgPairStart[o]
+        pairOrg = IntArray(qN); pairFrom = IntArray(qN); pairTo = IntArray(qN)
+        val fill = orgPairStart.copyOf()
+        for (q in 0 until qN) { val at = fill[qOrg[q]]++; pairOrg[at] = qOrg[q]; pairFrom[at] = qFrom[q]; pairTo[at] = qTo[q] }
+        if (cache != null) cache.made = pairOrg
     }
-    chunkStart[pc.count] = qN
-    if (cache != null) {
-        cache.count = pc.count
-        cache.from = IntArray(pc.count) { pc.partFrom[pc.partStart[it]] }; cache.to = IntArray(pc.count) { pc.partTo[pc.partStart[it]] }
-        cache.start = chunkStart; cache.org = qOrg.copyOf(qN); cache.qFrom = qFrom.copyOf(qN); cache.qTo = qTo.copyOf(qN)
-    }
-    // Устойчиво по организму (у организма — в порядке кусков): раскладкой подсчётом.
-    val orgPairStart = IntArray(organismCount + 1)
-    for (q in 0 until qN) orgPairStart[qOrg[q] + 1]++
-    for (o in 0 until organismCount) orgPairStart[o + 1] += orgPairStart[o]
-    val pairOrg = IntArray(qN); val pairFrom = IntArray(qN); val pairTo = IntArray(qN)
-    val fill = orgPairStart.copyOf()
-    for (q in 0 until qN) { val at = fill[qOrg[q]]++; pairOrg[at] = qOrg[q]; pairFrom[at] = qFrom[q]; pairTo[at] = qTo[q] }
     val hTick = h * SUBSTEPS // как в solveSubsteps: applyNormalDrag(h * SUBSTEPS)
     // Доли запаса — те же выражения, что в applyNormalDrag.
     var kd = FLOW_DECAY * hTick

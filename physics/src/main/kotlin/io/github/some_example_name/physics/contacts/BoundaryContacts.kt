@@ -698,6 +698,12 @@ class BoundaryContacts(
     private var onBound = BooleanArray(n)
     internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
+
+    /**
+     * Вершина ли контура частица [i] (устройство тика на карте, вариант Б: признак упоров посреди тика проверяется по задетым
+     * частицам, а не проходом по всем вершинам — у миллиона это ~1 мс на остановку).
+     */
+    fun isContourVertex(i: Int): Boolean = i in vertSlot.indices && vertSlot[i] >= 0
     internal var adjEnd = IntArray(n) { adjStart[it + 1] }
     internal var bndEnd = IntArray(n)
     private var maxRadius = 0.0f

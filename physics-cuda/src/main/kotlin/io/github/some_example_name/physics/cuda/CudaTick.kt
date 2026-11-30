@@ -455,7 +455,9 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
             if (pairsPatch && PATCH_CHECK) pairsMismatch(px, st.exportContactPairs(true))
                 ?.let { error("широкая фаза по кускам разошлась с выгрузкой целиком: $it") }
             t2 = System.nanoTime(); exportNs += t2 - t; exportParts[1] += t2 - t
-            gpu.limitFixedTo(px.verts)
+            // Посреди тика признак упоров — по задетым частицам, без прохода по всем вершинам контура.
+            if (!mid) gpu.limitFixedTo(px.verts)
+            else gpu.noteFixedAmong(r!!.particles, st.invMass, st.contacts!!)
             gpu.broadphase.upload(px, resident = true, patch = if (pairsPatch) r else null, grownFrom = grow.map)
             // Заливка могла выделить слоты снимка заново, а отброшенный тик (у Kotlin) берёт широкую фазу оттуда: начало тика
             // — снова в снимок (кусок 30).

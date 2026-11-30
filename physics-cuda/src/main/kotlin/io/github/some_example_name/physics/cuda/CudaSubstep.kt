@@ -377,8 +377,12 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         // Посреди тика ([midTick]) липучки тика остаются: их залил вход тика.
         if (!midTick) clearJoints()
         e = export
-        fixedPossible = false
-        for (i in 0 until export.n) if (export.invMass[i] <= 0.0f) { fixedPossible = true; break }
+        // Посреди тика ([midTick]) признак упоров — прежний, его дополняет noteFixedAmong по задетым частицам. Иначе — по всем
+        // частицам, затем по вершинам контура (limitFixedTo).
+        if (!(midTick && patch != null)) {
+            fixedPossible = false
+            for (i in 0 until export.n) if (export.invMass[i] <= 0.0f) { fixedPossible = true; break }
+        }
         // Планы шагов стадий и пределы длины — по наборам на своих местах (PlanPool): заливка целиком раскладывает их заново
         // из выгрузки, заливка по кускам ([patch]) — уже переписала наборы с новой версией ([setPlan]).
         if (patch == null) {
@@ -1257,6 +1261,21 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
         var any = false
         for (v in verts) if (v in 0 until e.n && e.invMass[v] <= 0.0f) { any = true; break }
         fixedPossible = any
+    }
+
+    /**
+     * Посреди тика (вариант Б): признак упоров — прежний, и его ставит неподвижная вершина контура среди задетых частиц
+     * [dirty] (гибель посреди тика — обратная масса 0; вершины контура вне задетых учёт не меняет). Признак, оставшийся от
+     * вершины, которая ушла из контура, даёт лишь холостые проходы упоров до следующей заливки между тиками; проход же по всем
+     * вершинам ([limitFixedTo]) у миллиона стоил около миллисекунды на остановку. Проверка «по всем задетым» без признака
+     * вершины ставила его погибшим клеткам (из касаний они уже вышли) — досчёт с холостыми проходами упоров дорожал на
+     * 1.2–1.5 мс на остановку (замер 30.11).
+     */
+    fun noteFixedAmong(dirty: IndexRuns, invMass: FloatArray, contacts: io.github.some_example_name.physics.BoundaryContacts) {
+        if (fixedPossible) return
+        dirty.forEach { a, b ->
+            for (i in a until minOf(b, e.n, invMass.size)) if (invMass[i] <= 0.0f && contacts.isContourVertex(i)) { fixedPossible = true; return@forEach }
+        }
     }
 
     /** Число касаний цепочки на карте (итог сборки) — для разбора; заодно его видят [contactList] и [contactResult]. */

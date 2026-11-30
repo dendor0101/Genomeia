@@ -28,6 +28,14 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
     private var items = IntArray(0)
     private var gUsed = 0; private var iUsed = 0
     private var gLive = 0; private var iLive = 0
+    /**
+     * Места наборов, у которых место есть (сумма ёмкостей): мусор пула — [gUsed] − [gRooms]. Уплотнение — когда мусора
+     * больше живых мест. Прежде мерилось живыми числами (gLive): у стадии с двумя-тремя шагами на набор место — шаги + ¼ + 4,
+     * то есть больше двух живых, и условие «мусора больше живого» было верно сразу после раскладки — каждая правка плана после
+     * события раскладывала весь пул заново и заливала его целиком (30.11, миллион: ~три четверти цены планов в заливке
+     * посреди тика).
+     */
+    private var gRooms = 0; private var iRooms = 0
 
     /** Массивы на карте и их ёмкость (в числах). */
     var dGroup = 0L; private set
@@ -72,21 +80,26 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
      * [itemsOf] (номера по шагам).
      */
     fun rebuild(count: Int, levels: (Int) -> IntArray, itemsOf: (Int) -> IntArray) {
+        val lvs = arrayOfNulls<IntArray>(count); val its = arrayOfNulls<IntArray>(count)
+        for (b in 0 until count) { lvs[b] = levels(b); its[b] = itemsOf(b) }
+        rebuildFrom(count, lvs, its)
+    }
+
+    /** То же по готовым планам (уплотнение: без функций с номером набора — их вызов упаковывает номер в объект). */
+    private fun rebuildFrom(count: Int, lvs: Array<IntArray?>, its: Array<IntArray?>) {
         buckets = count
         whole = true
         group = IntArray(count); groupEnd = IntArray(count)
         gAt = IntArray(count); gCap = IntArray(count); iAt = IntArray(count); iCap = IntArray(count)
         var gTotal = 0; var iTotal = 0
-        val lvs = arrayOfNulls<IntArray>(count); val its = arrayOfNulls<IntArray>(count)
         for (b in 0 until count) {
-            val lv = levels(b); val it = itemsOf(b)
-            lvs[b] = lv; its[b] = it
+            val lv = lvs[b]!!; val it = its[b]!!
             gCap[b] = if (steps) room(lv.size + 1) else 0; iCap[b] = room(it.size)
             gAt[b] = gTotal; iAt[b] = iTotal
             gTotal += gCap[b]; iTotal += iCap[b]
         }
         starts = IntArray(maxOf(gTotal, 1)); items = IntArray(maxOf(iTotal, 1))
-        gUsed = gTotal; iUsed = iTotal; gLive = 0; iLive = 0
+        gUsed = gTotal; iUsed = iTotal; gLive = 0; iLive = 0; gRooms = gTotal; iRooms = iTotal
         widest = 0
         for (b in 0 until count) place(b, lvs[b]!!, its[b]!!)
         whole = true
@@ -123,10 +136,12 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
             if (gCap[b] != UNPLACED) {
                 gLive -= if (steps) groupEnd[b] - group[b] + 1 else 0
                 iLive -= usedItems(b)
+                gRooms -= gCap[b]; iRooms -= iCap[b]
             }
             gCap[b] = if (steps) room(needG) else 0; iCap[b] = room(itemsOf.size)
             gAt[b] = gUsed; iAt[b] = iUsed
             gUsed += gCap[b]; iUsed += iCap[b]
+            gRooms += gCap[b]; iRooms += iCap[b]
             // Пул вырос: прежнее на карте то же (место на карте растёт копией на самой карте, ensure), новое — отрезками.
             if (gUsed > starts.size) starts = starts.copyOf(maxOf(gUsed, starts.size + starts.size / 2))
             if (iUsed > items.size) items = items.copyOf(maxOf(iUsed, items.size + items.size / 2))
@@ -135,8 +150,8 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
             iLive -= usedItems(b)
         }
         place(b, levels, itemsOf)
-        // Мусора больше живого — всё заново подряд (планы наборов те же).
-        if (iUsed > 2 * maxOf(iLive, 1024) || (steps && gUsed > 2 * maxOf(gLive, 1024))) compactAll()
+        // Мусора больше живых мест — всё заново подряд (планы наборов те же).
+        if (iUsed - iRooms > maxOf(iRooms, 4096) || (steps && gUsed - gRooms > maxOf(gRooms, 4096))) compactAll()
     }
 
     private fun usedItems(b: Int): Int =
@@ -178,7 +193,7 @@ internal class PlanPool(private val cu: CudaDriver, private val stage: UploadSta
                 its[b] = items.copyOfRange(g0, groupEnd[b])
             }
         }
-        rebuild(count, { lvs[it]!! }, { its[it]!! })
+        rebuildFrom(count, lvs, its)
     }
 
     /**
