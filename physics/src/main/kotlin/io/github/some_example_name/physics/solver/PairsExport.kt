@@ -95,6 +95,67 @@ fun BodyState.exportContactPairs(keep: Boolean = false): ContactPairsExport {
     )
 }
 
+/**
+ * Широкая фаза для заливки по кускам (30.11; её данные держит карта — keep, кусок 30): массивы по частице, строки смежности и
+ * пар покоя — у [prev] (новое тело — выросшие, [g]), заново — задетые частицы [r] и их строки (r.adjRecords, r.restRecords,
+ * contactRanges); вершины контура и признаки — заново (это контур, а не мир). Байты те же, что у exportContactPairs(keep =
+ * true): прежде она копировала по событию весь мир (смежность, пары покоя, радиусы — у миллиона частиц десятки мегабайт), и
+ * заливка посреди тика (вариант Б) стоила на миллионе ~34 мс на остановку.
+ */
+fun BodyState.exportContactPairsPatch(prev: ContactPairsExport, r: RefreshRanges, g: ExportGrowth = ExportGrowth()): ContactPairsExport {
+    val ct = contacts ?: error("нет касаний")
+    // Сторож «областей тика (островов) на карте нет» — у выгрузки целиком (проход по контуру, ~0.3 мс у миллиона): по
+    // кускам его нет, а мир с карты острова и не берёт (deviceTickRefusal).
+    val full = !ct.bpValid || !ct.staticValid || ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f
+    val rp = ct.rest
+    val state = ct.restState
+    val grp = ct.group
+    val adjStart = g.i(prev.adjStart, n + 1); val adjEnd = g.i(prev.adjEnd, n); val adj = g.i(prev.adj, ct.adj.size)
+    val cellGroup = if (grp == null) null else g.i(prev.cellGroup ?: IntArray(0), n)
+    val restStart = g.i(prev.restStart, n + 1); val restOther = g.i(prev.restOther, rp.other.size)
+    val restTouch = g.b(prev.restTouch, state.size)
+    val radius = g.f(prev.contactRadius, n)
+    val sa = ct.adjStart; val se = ct.adjEnd; val rs = rp.start
+    r.particles.forEach { a, b ->
+        val to = minOf(b, n)
+        for (i in a until to) {
+            adjStart[i] = sa[minOf(i, sa.size - 1)]
+            adjEnd[i] = if (i < se.size) se[i] else sa[minOf(i, sa.size - 1)]
+            restStart[i] = rs[minOf(i, rs.size - 1)]
+            radius[i] = ct.contactRadiusOf(i)
+            if (cellGroup != null) cellGroup[i] = if (i < grp!!.size) grp[i] else 0
+        }
+        // Конец отрезка — начало следующей частицы (у последней — конец строк).
+        adjStart[to] = sa[minOf(to, sa.size - 1)]; restStart[to] = rs[minOf(to, rs.size - 1)]
+    }
+    r.adjRecords.forEach { a, b -> val to = minOf(b, adj.size, ct.adj.size); if (to > a) System.arraycopy(ct.adj, a, adj, a, to - a) }
+    r.restRecords.forEach { a, b ->
+        for (s in a until minOf(b, restOther.size, rp.other.size)) restOther[s] = rp.other[s]
+        for (s in a until minOf(b, restTouch.size, state.size)) restTouch[s] = if (state[s].toInt() == BoundaryContacts.REST_TOUCH) 1 else 0
+    }
+    return ContactPairsExport(
+        verts = ct.verts.copyOf(ct.vertCount),
+        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid,
+        full = full,
+        alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
+        staticRebuild = !ct.staticValid,
+        bpX = FloatArray(0), bpY = FloatArray(0), bpSweep = FloatArray(0),
+        movers = IntArray(0), gridKey = LongArray(0), gridV = IntArray(0), staticKey = LongArray(0), staticV = IntArray(0),
+        pairA = IntArray(0), pairB = IntArray(0),
+        adjStart = adjStart, adjEnd = adjEnd, adj = adj, cellGroup = cellGroup,
+        restStart = restStart, restOther = restOther, restTouch = restTouch, restTouchOn = ct.restTouchN > 0,
+        contactRadius = radius, cellSize = ct.cellSize, bpMargin = ct.bpMargin,
+        keep = true,
+    )
+}
+
+/** Можно ли выгрузку широкой фазы [prev] дополнить по кускам: та же раскладка строк (группы касаний есть или нет так же). */
+fun BodyState.pairsPatchable(prev: ContactPairsExport): Boolean {
+    val ct = contacts ?: return false
+    return (ct.group == null) == (prev.cellGroup == null) && prev.adj.size <= ct.adj.size &&
+        prev.restOther.size <= ct.rest.other.size && prev.restTouch.size <= ct.restState.size && prev.contactRadius.size <= n
+}
+
 /** Итог широкой фазы у Kotlin (после обновления): список пар, привязки, подвижные вершины, записи обеих сеток. */
 class ContactPairsSnapshot(
     val pairA: IntArray, val pairB: IntArray, val bpX: FloatArray, val bpY: FloatArray, val bpSweep: FloatArray,

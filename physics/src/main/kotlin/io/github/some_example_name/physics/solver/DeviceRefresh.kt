@@ -58,11 +58,13 @@ class RefreshRanges {
     val bends = IndexRuns(); val flaps = IndexRuns(); val edges = IndexRuns()
     /** Записи пар покоя и рёбер контура касаний — строки задетых частиц (contactRanges). */
     val restRecords = IndexRuns(); val bndRecords = IndexRuns()
+    /** Записи смежности касаний (широкая фаза) — строки задетых частиц (contactRanges). */
+    val adjRecords = IndexRuns()
     /** Пусто: массив состояния, который карта ведёт сама (заливка по кускам его не трогает). */
     val none = IndexRuns()
     fun clear() {
         particles.clear(); links.clear(); triangles.clear(); triangleIds.clear(); bends.clear(); flaps.clear(); edges.clear()
-        restRecords.clear(); bndRecords.clear()
+        restRecords.clear(); bndRecords.clear(); adjRecords.clear()
     }
 }
 
@@ -72,10 +74,12 @@ class RefreshRanges {
  */
 fun BodyState.contactRanges(r: RefreshRanges, restBefore: Int = -1, bndBefore: Int = -1) {
     val ct = contacts ?: return
-    val rs = ct.restPairs.start; val bs = ct.bndStart
+    val rs = ct.restPairs.start; val bs = ct.bndStart; val sa = ct.adjStart
     r.particles.forEach { a, b ->
         if (rs.isNotEmpty()) r.restRecords.add(rs[minOf(a, rs.size - 1)], rs[minOf(b, rs.size - 1)])
         if (bs.size > b) r.bndRecords.add(bs[a], bs[b])
+        // Строки смежности — с постоянной ёмкостью у частицы (LocalSurface.start): отрезок частиц — отрезок записей.
+        if (sa.isNotEmpty()) r.adjRecords.add(sa[minOf(a, sa.size - 1)], sa[minOf(b, sa.size - 1)])
     }
     if (restBefore >= 0) r.restRecords.add(restBefore, ct.restPairs.other.size)
     if (bndBefore >= 0) r.bndRecords.add(bndBefore, ct.bndOther.size)

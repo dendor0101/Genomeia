@@ -102,6 +102,8 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
   // -PeventsB=0 — события посреди тика по-старому (тик с событием — Kotlin с подшага события, биты как у Kotlin).
   if (project.hasProperty('eventsB')) systemProperty 'cuda.eventsB', project.property('eventsB')
+  // Свежая память карты — байты 0xFF (CudaDriver.POISON): чтение незалитого места расходится с Kotlin. -Ppoison=0 — без.
+  systemProperty 'cuda.poison', project.findProperty('poison') ?: '1'
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
 }

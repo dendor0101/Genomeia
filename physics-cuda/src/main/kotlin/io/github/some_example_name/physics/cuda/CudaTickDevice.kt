@@ -7,9 +7,11 @@ import io.github.some_example_name.physics.acceptDeviceMomentum
 import io.github.some_example_name.physics.applyDeviceKills
 import io.github.some_example_name.physics.applyDevicePierce
 import io.github.some_example_name.physics.applyDeviceTears
+import io.github.some_example_name.physics.applyDeviceWakes
 import io.github.some_example_name.physics.DEVICE_EV_KILL
 import io.github.some_example_name.physics.DEVICE_EV_PIERCE
 import io.github.some_example_name.physics.deviceBroadphaseThisTick
+import io.github.some_example_name.physics.deviceCellScaleLerpAt
 import io.github.some_example_name.physics.dropDeviceBroadphaseAfterEvents
 import io.github.some_example_name.physics.resumeDeviceTick
 import io.github.some_example_name.physics.DEVICE_REFUSALS
@@ -85,6 +87,13 @@ class CudaTickDevice(
     private var sleepVer = 0
     private var version = 0
     private var count = 0
+
+    /**
+     * Досчёт тика после остановки ставит все подшаги до конца, не глядя на неё (только сверки, CudaTick.resumeAll): подшаги
+     * за остановкой карта проходит холостыми, и итог обязан быть тем же, что у досчёта, который смотрит остановку.
+     */
+    var resumeAll = false
+        set(v) { field = v; chain?.resumeAll = v }
 
     /** Тиков, посчитанных картой. */
     var deviceTicks = 0L; private set
@@ -199,11 +208,11 @@ class CudaTickDevice(
         val captures = c.captures; val firstTick = c.ticksSinceStart == 0
         if (useGraph) c.tickGraph(input, joints, fast) else { c.tick(input, joints, fast); g.driver.streamSync(0L) }
         // Вариант Б: карта стоит после подшага с событиями — их учёт у Kotlin, топология на карту, тик дальше.
-        lastEventStep = -1; motionSaved = false; flowsSaved = false
+        lastEventStep = -1; wokeThisTick = false; motionSaved = false; flowsSaved = false
         // Остановка карты после подшага (флаги или события) снимается сразу: заливки и разбор ниже запускают ядра.
         val halt = c.takeHalt()
-        val b = if (g.eventsOn && halt >= 0) eventsB(world, st, g, c, fast, halt) else null
-        val bookkept = lastEventStep >= 0
+        val b = if (g.eventsOn && halt != 0) eventsB(world, st, g, c, fast, halt) else null
+        val bookkept = lastEventStep >= 0 || wokeThisTick
         // Итог тика — одним копированием в запас чтений (флаги ниже и приём итога берут байты оттуда).
         g.gatherTickResults()
         val tAfter = System.nanoTime()
@@ -418,6 +427,8 @@ class CudaTickDevice(
 
     /** Последний подшаг этого тика, после которого Kotlin сделал учёт событий карты (вариант Б), или −1. */
     private var lastEventStep = -1
+    /** В этом тике Kotlin будил спящих по удару с карты (кусок 3): мир Kotlin уже не на начале тика. */
+    private var wokeThisTick = false
     /** Тиков карты с событиями варианта Б, остановок (подшагов с событиями) в них, событий; тиков, отданных Kotlin после учёта. */
     var bTicks = 0L; private set
     var bHalts = 0L; private set
@@ -433,11 +444,34 @@ class CudaTickDevice(
      * дальше их разберёт [dropReason]); иначе — почему досчитать нельзя (тогда тик за Kotlin).
      */
     private fun eventsB(world: PhysicsWorld, st: BodyState, g: CudaSubstep, c: CudaTick, fast: Boolean, firstHalt: Int): String? {
-        var s = firstHalt
+        var raw = firstHalt
         while (true) {
-            if (s < 0) return null
-            // Флаги (событие касаний, нехватка места, …) — тик не карты; события того же подшага Kotlin не берёт.
+            if (raw == 0) return null
+            val s = CudaTick.haltStep(raw)
+            // Флаги (нехватка места, порванная липучка, …) — тик не карты; события того же подшага Kotlin не берёт.
             if (g.errors() != 0 || c.overflow()) return null
+            if (CudaTick.haltWake(raw)) {
+                // Удар по спящему (кусок 3): карта стоит сразу после сборки касаний подшага s. Kotlin будит спящих (точно,
+                // как noteSleepContacts и applyWakeRequests), карта готовит касания подшага заново и идёт дальше. События
+                // пределов этого подшага (если были) ждут в списке до его конца.
+                val sleepers = g.readWakes() ?: return "пробуждений подшага больше места на карте"
+                g.clearWakes()
+                val t = System.nanoTime()
+                c.haltedAfterPrepare(s)
+                st.deviceBroadphaseThisTick()
+                st.deviceCellScaleLerpAt(s)
+                wakeRuns.clear()
+                st.applyDeviceWakes(sleepers, sleepers.size, wakeRuns)
+                bHalts++; bWakes++; wokeThisTick = true
+                val t2 = System.nanoTime(); bParts[0] += t2 - t
+                if (!buildRanges(world, st) || !c.midPatch(st, ranges, null, wakeRuns)) return "заливка посреди тика не удалась"
+                journal.clear()
+                val t3 = System.nanoTime(); bParts[1] += t3 - t2
+                c.resume(s, fast, fromPairs = true)
+                bParts[2] += System.nanoTime() - t3
+                raw = c.takeHalt()
+                continue
+            }
             val ev = g.readEvents() ?: return "событий подшага больше места на карте"
             if (ev.isEmpty()) return "карта встала без событий и флагов"
             g.clearEvents()
@@ -451,43 +485,79 @@ class CudaTickDevice(
             var t = System.nanoTime()
             c.haltedAfter(s)
             st.deviceBroadphaseThisTick()
+            // Множители, которые ведёт плавность мышц, — на подшаг остановки, как у карты (заливка берёт их от Kotlin).
+            st.deviceCellScaleLerpAt(s)
             // Гибель касанием и пробой сдвигают отломки по нынешним положениям и замораживают погибших: положения и скорости
-            // карты — в мир Kotlin (начало тика — в запас: запасной путь вернёт его), назад на карту — задетые тела.
-            val motion = nk > 0 || pierce
-            if (motion) takeMotion(st, g)
+            // карты по телам этих клеток — в мир Kotlin (их числа начала тика — в запас: запасной путь вернёт), назад на карту —
+            // эти же тела. Только тела событий, а не весь мир (у миллиона частиц весь мир — 16 МБ на остановку).
+            var pa = IntArray(0); var pb = IntArray(0)
+            if (pierce) { val p = g.chainPierceNew(); pa = p.first; pb = p.second }
+            val motion = nk > 0 || pa.isNotEmpty()
+            if (motion) takeMotion(world, st, g, kills, nk, pa, pb)
             // Подшаг последний: среда тика на карте уже прошла, а деление организма даёт новому запас среды родителя — уже
             // нынешний (у Kotlin учёт тоже после среды подшага). Остальное у организмов карта посреди тика не меняет.
             if (s == SUBSTEPS - 1) takeFlows(st, g)
             if (bLog != null) bLog!!.add("$s:" + (links.joinToString(",") + "|" + kills.joinToString(",") + "|" + (if (pierce) "p" else "")))
             st.applyDeviceTears(links, nl)
             st.applyDeviceKills(kills, nk)
-            if (pierce) { val (pa, pb) = g.chainPierceNew(); st.applyDevicePierce(pa, pb, pa.size) }
+            if (pa.isNotEmpty()) st.applyDevicePierce(pa, pb, pa.size)
             lastEventStep = s; bHalts++; bEvents += ev.size
             var t2 = System.nanoTime(); bParts[0] += t2 - t
-            if (!buildRanges(world, st) || !c.midPatch(st, ranges, motion)) return "заливка посреди тика не удалась"
+            if (!buildRanges(world, st) || !c.midPatch(st, ranges, if (motion) motionRuns else null)) return "заливка посреди тика не удалась"
             journal.clear()
             t = System.nanoTime(); bParts[1] += t - t2
             c.resume(s + 1, fast)
             t2 = System.nanoTime(); bParts[2] += t2 - t
-            s = c.takeHalt()
+            raw = c.takeHalt()
         }
     }
 
-    // Положения и скорости Kotlin на начало тика (вариант Б, кусок 2): перед первым переносом их с карты в этом тике.
-    private var motionSaved = false
-    private var savedPx = FloatArray(0); private var savedPy = FloatArray(0)
-    private var savedVx = FloatArray(0); private var savedVy = FloatArray(0)
+    /** Разбуженные ударом частицы этой остановки (кусок 3): их учёт импульса и дрожь тика заливка берёт от Kotlin. */
+    private val wakeRuns = io.github.some_example_name.physics.IndexRuns()
+    /** Остановок тика на ударе по спящему (кусок 3). */
+    var bWakes = 0L; private set
 
-    /** Положения и скорости карты посреди тика — в мир Kotlin; его числа на начало тика — в запас (раз за тик). */
-    private fun takeMotion(st: BodyState, g: CudaSubstep) {
+    // Положения и скорости Kotlin на начало тика (вариант Б, кусок 2) — по частицам, перенесённым с карты в этом тике:
+    // номер и четыре числа; отметка тика у частицы — уже в запасе.
+    private var motionSaved = false
+    private var savedAt = IntArray(0); private var savedN = 0
+    private var savedMotion = FloatArray(0)
+    private var savedStamp = IntArray(0); private var stamp = 0
+    /** Тела событий этой остановки (их положения и скорости перенесены с карты и вернутся туда же). */
+    private val motionRuns = io.github.some_example_name.physics.IndexRuns()
+
+    /**
+     * Положения и скорости карты по телам клеток [cells] (гибель касанием) и концов рёбер [pa], [pb] (пробой) — в мир Kotlin;
+     * их числа начала тика — в запас (по частице, раз за тик). Тела — [motionRuns].
+     */
+    private fun takeMotion(world: PhysicsWorld, st: BodyState, g: CudaSubstep, cells: IntArray, nk: Int, pa: IntArray, pb: IntArray) {
         val n = st.n
-        if (!motionSaved) {
-            if (savedPx.size < n) { savedPx = FloatArray(n); savedPy = FloatArray(n); savedVx = FloatArray(n); savedVy = FloatArray(n) }
-            System.arraycopy(st.px, 0, savedPx, 0, n); System.arraycopy(st.py, 0, savedPy, 0, n)
-            System.arraycopy(st.vx, 0, savedVx, 0, n); System.arraycopy(st.vy, 0, savedVy, 0, n)
-            motionSaved = true
+        if (!motionSaved) { motionSaved = true; savedN = 0; stamp++ }
+        if (savedStamp.size < n) { savedStamp = IntArray(n + n / 8); stamp = 1 }
+        buildBodies(world)
+        motionRuns.clear()
+        fun body(v: Int) {
+            if (v !in 0 until n) return
+            val t = bodyAtOrBefore(v)
+            if (t >= 0 && v < bodyEnd[t]) motionRuns.add(bodyFirst[t], bodyEnd[t]) else motionRuns.add(v, v + 1)
         }
-        g.readPositions(st.px, st.py); g.readVelocities(st.vx, st.vy)
+        for (k in 0 until nk) body(cells[k])
+        for (k in pa.indices) { body(pa[k]); body(pb[k]) }
+        motionRuns.forEach { a, b ->
+            for (i in a until minOf(b, n)) {
+                if (savedStamp[i] == stamp) continue
+                savedStamp[i] = stamp
+                if (savedN == savedAt.size) { savedAt = savedAt.copyOf(maxOf(256, 2 * savedN)); savedMotion = savedMotion.copyOf(4 * savedAt.size) }
+                savedAt[savedN] = i
+                savedMotion[4 * savedN] = st.px[i]; savedMotion[4 * savedN + 1] = st.py[i]
+                savedMotion[4 * savedN + 2] = st.vx[i]; savedMotion[4 * savedN + 3] = st.vy[i]
+                savedN++
+            }
+        }
+        g.readMotionRuns(motionRuns, st.px, st.py, st.vx, st.vy)
+        // Эти тела заливка посреди тика берёт от Kotlin (положения и скорости): они и в её отрезках — даже если учёт их не
+        // задел (гибель неподвижной клетки Kotlin пропускает).
+        motionRuns.forEach { a, b -> journal.range(a, b) }
     }
 
     /** Запасной путь после учёта (тик целиком у Kotlin): положения, скорости и запас среды — снова на начало тика. */
@@ -498,9 +568,12 @@ class CudaTickDevice(
             flowsSaved = false
         }
         if (!motionSaved) return
-        val n = st.n
-        System.arraycopy(savedPx, 0, st.px, 0, n); System.arraycopy(savedPy, 0, st.py, 0, n)
-        System.arraycopy(savedVx, 0, st.vx, 0, n); System.arraycopy(savedVy, 0, st.vy, 0, n)
+        for (k in 0 until savedN) {
+            val i = savedAt[k]
+            st.px[i] = savedMotion[4 * k]; st.py[i] = savedMotion[4 * k + 1]
+            st.vx[i] = savedMotion[4 * k + 2]; st.vy[i] = savedMotion[4 * k + 3]
+        }
+        savedN = 0
         motionSaved = false
     }
 
@@ -640,7 +713,7 @@ class CudaTickDevice(
             val sub = CudaSubstep(nd, ptx)
             sub.eventsOn = eventsOn
             gpu = sub
-            chain = CudaTick(sub, DT / SUBSTEPS)
+            chain = CudaTick(sub, DT / SUBSTEPS).also { it.resumeAll = resumeAll }
         } else if (thread !== t) {
             d.usePrimaryContext(dev)
             thread = t
@@ -704,9 +777,12 @@ class CudaTickDevice(
         "карте $bpKept, откачена к снимку там же $bpRestored), отказов " +
         (1 until refusals.size).filter { refusals[it] > 0 }
             .joinToString(", ") { "${DEVICE_REFUSALS[it]} ${refusals[it]}" }.ifEmpty { "нет" } +
-        (if (eventsOn) "; вариант Б: тиков с событиями на карте $bTicks, остановок $bHalts, событий $bEvents, отдано Kotlin " +
+        (if (eventsOn) "; вариант Б: тиков с событиями на карте $bTicks, остановок $bHalts (из них на ударе по спящему $bWakes), событий $bEvents, отдано Kotlin " +
             "после учёта $bFallbacks; на остановку: учёт %.2f мс, заливка посреди тика %.2f мс, подшаги дальше %.2f мс"
-                .format(bParts[0] / 1e6 / maxOf(1L, bHalts), bParts[1] / 1e6 / maxOf(1L, bHalts), bParts[2] / 1e6 / maxOf(1L, bHalts))
+                .format(bParts[0] / 1e6 / maxOf(1L, bHalts), bParts[1] / 1e6 / maxOf(1L, bHalts), bParts[2] / 1e6 / maxOf(1L, bHalts)) +
+            (chain?.let { c -> " (заливка по частям выгрузка/копия: " + UPLOAD_PARTS.indices.joinToString(", ") {
+                "${UPLOAD_PARTS[it]} %.2f/%.2f".format(c.midExportNs[it] / 1e6 / maxOf(1L, bHalts), c.midUploadNs[it] / 1e6 / maxOf(1L, bHalts))
+            } + ")" } ?: "")
         else "") +
         "; время: " + timeReport()
     }

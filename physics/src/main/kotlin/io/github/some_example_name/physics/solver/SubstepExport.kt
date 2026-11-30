@@ -310,7 +310,8 @@ fun BodyState.exportSubstep(h: Float, cache: SubstepExportCache? = null): Subste
  * устройство заливает целиком только массивы состояния; топология — по журналу, как всегда.
  */
 fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges, cache: SubstepExportCache? = null,
-                                 resync: Boolean = false, grow: ExportGrowth = ExportGrowth(java.util.IdentityHashMap())): SubstepExport {
+                                 resync: Boolean = false, grow: ExportGrowth = ExportGrowth(java.util.IdentityHashMap()),
+                                 midTick: Boolean = false, bonesKept: Boolean = false): SubstepExport {
     val layout = constraintBlocks ?: error("нет раскладки блоков: мир ещё не собран")
     if (n > prev.n) r.particles.add(prev.n, n)
     if (conCount > prev.conA.size) r.links.add(prev.conA.size, conCount)
@@ -318,7 +319,7 @@ fun BodyState.exportSubstepPatch(h: Float, prev: SubstepExport, r: RefreshRanges
     val ids = maxOf(baked.triAlive.size, triFiberById.size); val oldIds = maxOf(prev.triAliveById.size, prev.triFiberById.size)
     if (ids > oldIds) r.triangleIds.add(oldIds, ids)
     val e = assembleSubstep(h, layout, prev, prev.links, prev.areas, prev.bends, prev.flaps, prev.limStart, prev.limItems,
-        prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles, grow)
+        prev.vel.viscosity, prev.drag.edges, prev.orient.steps, cache?.dragPairs, r.particles, grow, midTick, bonesKept)
     prepareAwakeSpans()
     // После тика Kotlin — сперва всё, что карта ведёт сама, целиком (копией массивов); топология и материал — по журналу.
     if (resync) { fillParticleState(e, 0, n); fillConstraintState(e) }
@@ -342,14 +343,18 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
                                       links: StageSteps, areas: StageSteps, bends: StageSteps, flaps: StageSteps,
                                       limStart: IntArray, limItems: IntArray,
                                       visc: StageSteps, edges: StageSteps, orient: StageSteps,
-                                      pairs: DragPairsCache?, dirty: IndexRuns?, grow: ExportGrowth = ExportGrowth()): SubstepExport {
+                                      pairs: DragPairsCache?, dirty: IndexRuns?, grow: ExportGrowth = ExportGrowth(),
+                                      midTick: Boolean = false, bonesKept: Boolean = false): SubstepExport {
     val g = grow
     val buckets = layout.buckets
     val hs = h * SLOW_CONSTRAINT_PERIOD
-    // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom).
-    val boneStart = IntArray(buckets + 1)
-    var boneList = IntArray(16); var boneN = 0
-    for (b in 0 until buckets) {
+    // Кости по наборам: бодрствующие, в порядке списка набора (как обходит solveConstraintBlockFrom). Посреди тика
+    // ([bonesKept], вариант Б) кости те же, что в прошлой выгрузке: состав кости меняется только между тиками
+    // (splitDirtyBones), бодрствование — только пробуждением (его заливка посреди тика выгружает кости заново).
+    val keptBones = if (bonesKept && prev != null) prev else null
+    val boneStart = keptBones?.boneStart ?: IntArray(buckets + 1)
+    var boneList = keptBones?.boneList ?: IntArray(16); var boneN = keptBones?.boneList?.size ?: 0
+    if (keptBones == null) for (b in 0 until buckets) {
         boneStart[b] = boneN
         if (!bonesRigid) continue
         var bone = layout.bones.head[b]
@@ -362,11 +367,15 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
         }
     }
     boneStart[buckets] = boneN
-    val memberStart = IntArray(rigidBones.size + 1)
-    for (b in rigidBones.indices) memberStart[b + 1] = memberStart[b] + rigidBones[b].size
-    val members = IntArray(memberStart[rigidBones.size]); val qx = FloatArray(members.size); val qy = FloatArray(members.size)
-    for (b in rigidBones.indices) {
-        rigidBones[b].copyInto(members, memberStart[b]); boneRestQx[b].copyInto(qx, memberStart[b]); boneRestQy[b].copyInto(qy, memberStart[b])
+    val memberStart = keptBones?.memberStart ?: IntArray(rigidBones.size + 1)
+    val members: IntArray; val qx: FloatArray; val qy: FloatArray
+    if (keptBones != null) { members = keptBones.members; qx = keptBones.boneQx; qy = keptBones.boneQy }
+    else {
+        for (b in rigidBones.indices) memberStart[b + 1] = memberStart[b] + rigidBones[b].size
+        members = IntArray(memberStart[rigidBones.size]); qx = FloatArray(members.size); qy = FloatArray(members.size)
+        for (b in rigidBones.indices) {
+            rigidBones[b].copyInto(members, memberStart[b]); boneRestQx[b].copyInto(qx, memberStart[b]); boneRestQy[b].copyInto(qy, memberStart[b])
+        }
     }
     // Вариант ядра связей — тот же выбор, что в solveBlockLinks.
     val kind = when {
@@ -411,7 +420,7 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
         contactRamp = if (prev == null) contactRamp.copyOf() else g.own(prev.contactRamp, contactRamp),
         bodyX = if (prev == null) body.x.copyOf() else g.own(prev.bodyX, body.x),
         bodyY = if (prev == null) body.y.copyOf() else g.own(prev.bodyY, body.y),
-        boneStart = boneStart, boneList = boneList.copyOf(boneN), memberStart = memberStart, members = members,
+        boneStart = boneStart, boneList = if (keptBones != null) boneList else boneList.copyOf(boneN), memberStart = memberStart, members = members,
         boneQx = qx, boneQy = qy, matchWeight = g.f(prev?.matchWeight, n),
         limStart = limStart, limItems = limItems,
         linkKind = kind, cellScalesOn = cellScalesOn, softnessOn = softnessOn, fibersOn = fibersOn, areasOn = areasOn,
@@ -435,7 +444,9 @@ private fun BodyState.assembleSubstep(h: Float, layout: ConstraintBlocks, prev: 
                 chunkFrom = from, chunkTo = to,
             )
         },
-        tick = exportTickInput(),
+        // Посреди тика ([midTick], вариант Б) вход тика уже на карте и применён (заливка его не берёт): прежний, без сборки
+        // списков плавности (у мира, где мышцы двигают каждый тик, — сотни тысяч записей).
+        tick = if (midTick && prev != null) prev.tick else exportTickInput(),
         orient = OrientExport(orient, g.slotsI(prev?.orient?.boundOpp, boundCount),
             g.slotsB(prev?.orient?.orientation, boundCount), bonesOn = bonesRigid, on = contacts != null && contactsOn),
     )

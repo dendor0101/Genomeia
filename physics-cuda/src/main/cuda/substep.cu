@@ -121,11 +121,15 @@ __constant__ DeviceWorld W;
 // substep and what the card needs to do an event at once - the edge of a link, the links of an edge (a chain by link), the
 // triangles of an edge (by id), the "gone" marks of the plasticity. Written by CudaSubstep.writeEvents with every upload;
 // on = 0 - the old way (an event stops the bucket).
+// The wakes (variant B, piece 3): contacts of this substep that wake a sleeper - pairs (contact index, sleeper) in the list
+// [wakes] (unordered, the host sorts them by contact as noteSleepContacts walks them); the substep stops after the build of
+// the contacts (halt_wake), Kotlin wakes the sleepers and the card prepares the contacts of the substep again.
 struct EventWorld {
     int* events; int* eventCount;
     const int* conEdge; const int* conOfEdge; const int* conNext; const int* edgeTriStart; const int* edgeTris;
     unsigned char* plasticGone;
-    int on; int cap;
+    int* wakes; int* wakeCount;
+    int on; int cap; int wakeCap;
 };
 
 __constant__ EventWorld EV;

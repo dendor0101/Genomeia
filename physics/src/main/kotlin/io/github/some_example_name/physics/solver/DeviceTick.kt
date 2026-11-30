@@ -112,6 +112,23 @@ fun BodyState.deviceBroadphaseThisTick() {
     contacts?.let { if (contactsOn) it.broadphaseOnDevice(invMass) }
 }
 
+/**
+ * Вариант Б, перед учётом остановки на подшаге [step]: множители клеток связей и треугольников, которые ведёт плавность мышц
+ * этого тика, — у Kotlin на этот подшаг, как у карты (lerpEdgeRange и lerpTriRange — те же числа, что её substep_lerps). У мира
+ * с картой плавность идёт только на карте, а у Kotlin множители до конца тика — «было» (endCellScaleLerp). Заливка посреди
+ * тика берёт множители задетых тел от Kotlin (кольца мышц у концов погибшего ребра): у остановки на подшаге раньше последнего
+ * плавность следующего подшага их переписывает, а после последнего карта осталась бы с «было» (30.11, сцена «столкновение
+ * мышечных тел»: связь 1.0 вместо 0.8 у эталона). Списки остаются: конец тика берёт множители с карты (readConCellScale) и
+ * опустошает списки (finishDeviceTick).
+ */
+fun BodyState.deviceCellScaleLerpAt(step: Int) {
+    if (lerpEdgeN == 0 && lerpTriN == 0) return
+    val last = step == SUBSTEPS - 1
+    val f = (step + 1).toFloat() / SUBSTEPS
+    lerpEdgeRange(0, lerpEdgeN, f, last)
+    lerpTriRange(0, lerpTriN, f, last)
+}
+
 /** События касаний на карте (вариант Б, кусок 2) — как EV_KILL и EV_PIERCE в block.cuh: гибель клетки (код несёт клетку) и пробой. */
 const val DEVICE_EV_KILL = 6
 const val DEVICE_EV_PIERCE = 7
@@ -139,6 +156,32 @@ fun BodyState.applyDeviceKills(cells: IntArray, count: Int) {
         ct?.dropFromContacts(v)
     }
     if (any) refreshSurface()
+}
+
+/**
+ * ПРОБУЖДЕНИЕ УДАРОМ С КАРТЫ — ВАРИАНТ Б, кусок 3 (точно, как Kotlin): касания подшага, будящие спящих ([sleepers] — в
+ * порядке касаний, с повторами, как их обходит noteSleepContacts), — запросы пробуждения и их исполнение (applyWakeRequests:
+ * масса, дрожь тика с места пробуждения, учёт импульса admitFrozen, наборы, пределы контура, широкая фаза). Карта стоит сразу
+ * после сборки касаний подшага, а после этого готовит касания заново — как второй prepare у Kotlin. Положения спящих на
+ * карте те же, что у Kotlin на начало тика (они не двигались). Разбуженные частицы — в [woken]: их учёт импульса и дрожь
+ * тика карта берёт от Kotlin.
+ */
+fun BodyState.applyDeviceWakes(sleepers: IntArray, count: Int, woken: IndexRuns) {
+    val s = sleep
+    if (count == 0) return
+    // Дрожь тика у мира с картой заводит приём её тика (acceptDeviceDrag), а Kotlin — начало своего тика (beginTickMotion):
+    // удар на первом тике карты застал бы её незаведённой, и место пробуждения не записалось бы (wakeOrganism). Числа других
+    // частиц здесь не важны: карта берёт от Kotlin только разбуженных.
+    if (tickJitterX.size != n) { tickJitterX = FloatArray(n); tickJitterY = FloatArray(n) }
+    // Организмы, которые проснутся: спят сейчас — в порядке первого запроса.
+    val orgs = java.util.LinkedHashSet<Int>()
+    for (k in 0 until count) {
+        val o = organismOf[sleepers[k]]
+        if (o >= 0 && s.asleep[o]) orgs.add(o)
+        s.requestWake(sleepers[k])
+    }
+    applyWakeRequests()
+    for (o in orgs) for (i in s.first[o]..s.last[o]) if (i in 0 until n && organismOf[i] == o) woken.add(i, i + 1)
 }
 
 /**

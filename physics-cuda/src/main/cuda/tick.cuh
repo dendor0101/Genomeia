@@ -200,8 +200,23 @@ extern "C" __global__ void ct_sleep_wake(const unsigned char* bits, float wake2,
         if (bits[sleeper] & 2) continue;
         const float dx = __fsub_rn(W.px[mover], W.jitterX[mover]), dy = __fsub_rn(W.py[mover], W.jitterY[mover]);
         const float limit2 = W.cellHomeCompliance[sleeper] > 0.0f ? ground2 : wake2;
-        if (__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) > limit2) atomicOr(W.err, ERR_SLEEP_WAKE);
+        if (__fadd_rn(__fmul_rn(dx, dx), __fmul_rn(dy, dy)) > limit2) {
+            // Variant B (piece 3): the wake is done by Kotlin after the build (halt_wake), exactly as noteSleepContacts.
+            if (EV.on) {
+                const int slot = atomicAdd(EV.wakeCount, 1);
+                if (slot < EV.wakeCap) { EV.wakes[2 * slot] = k; EV.wakes[2 * slot + 1] = sleeper; } else atomicOr(W.err, ERR_EVENT_ROOM);
+            } else atomicOr(W.err, ERR_SLEEP_WAKE);
+        }
     }
+}
+
+// Variant B (piece 3): a contact of this substep wakes a sleeper - the substep stops right after the build of its contacts
+// and the check (before the momentum note and the solve): Kotlin wakes the sleepers (applyWakeRequests) and prepares the
+// contacts again (BodySimulation.prepareContactStage), the card goes on from the pairs of this substep. Exact, as Kotlin.
+#define HALT_WAKE 0x10000
+extern "C" __global__ void halt_wake(int step) {
+    HALT_GUARD
+    if (blockIdx.x == 0 && threadIdx.x == 0 && EV.on && *EV.wakeCount > 0) haltAt = (step + 1) | HALT_WAKE;
 }
 
 // ---------------------------------------------------------------- multi-block exclusive scans

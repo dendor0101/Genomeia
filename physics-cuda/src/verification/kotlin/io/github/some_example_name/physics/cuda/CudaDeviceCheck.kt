@@ -2,6 +2,8 @@ package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.PhysicsWorkers
 import io.github.some_example_name.physics.PhysicsWorld
+import io.github.some_example_name.physics.lab.stands.GenomeBodies
+import io.github.some_example_name.physics.lab.stands.StandBody
 import io.github.some_example_name.physics.lab.stands.StandWorld
 
 /*
@@ -41,6 +43,14 @@ internal fun deviceScenes(pool: PhysicsWorkers?): Boolean {
     if (!deviceBTwins("столкновение, 3.0 связи за тик") { contactWorld(pool, speed = 3.0).first }) return false
     if (!deviceBTwins("столкновение, 10.0 связи за тик") { contactWorld(pool, speed = 10.0).first }) return false
     if (!deviceBTwins("поезд в стенку, 10.0 связи за тик") { wallWorld(pool, speed = 10.0).first }) return false
+    // Удар в спящих (кусок 3): карта встаёт после сборки касаний подшага, Kotlin будит, карта готовит касания заново — точно,
+    // как Kotlin (события пределов и касаний здесь — по варианту Б).
+    if (!deviceBTwins("удар в спящих, 0.5 связи за тик", wakes = true) { sleepyTargets(contactWorld(pool, speed = 0.5)) }) return false
+    if (!deviceBTwins("удар в спящих, 3.0 связи за тик", wakes = true) { sleepyTargets(contactWorld(pool, speed = 3.0)) }) return false
+    // Рост у спящих (рождения между тиками, удары по спящим): все пути варианта Б вместе, как в мире игры.
+    if (!deviceBTwins("рост у спящих", ticks = GROW_BY_SLEEPERS_TICKS, wakes = true) { growthBySleepers(pool) }) return false
+    // Мышцы посреди событий: несколько остановок в тике с плавностью мышц клеток (досчёт — запусками по одному).
+    if (!deviceBTwins("столкновение мышечных тел, 10.0 связи за тик") { muscleCollision(pool) }) return false
     return true
 }
 
@@ -230,6 +240,66 @@ private class EventScene(pool: PhysicsWorkers?, private val schedule: IntArray =
     }
 }
 
+/** Тиков сцены «рост у спящих»: тела дорастают за несколько десятков тиков и дальше толкают спящих соседей. */
+private const val GROW_BY_SLEEPERS_TICKS = 120
+
+/** Зазор между краем взрослого растущего тела и спящим соседом, единиц игры: меньше нуля — дорастая, тело в него упрётся. */
+private const val GROW_BY_SLEEPERS_GAP = -0.3
+
+/**
+ * Рост у спящих (вариант Б, все пути вместе — как в мире игры, где организмы растут вплотную друг к другу и к уснувшим): тела
+ * геномов со стадиями растут от зиготы, рядом с каждым — спящее тело другого генома у края взрослого. Рождения идут между
+ * тиками (заливка по кускам), новорождённые толкают спящего — удар будит (остановка на ударе, кусок 3). Сцена «рост тел
+ * геномов» со сном этого не давала: тела там врозь, и за 120 тиков у неё не было ни одной остановки.
+ */
+private fun growthBySleepers(pool: PhysicsWorkers?): StandWorld {
+    val growers = GenomeBodies.entries.filter { it.cells in 80..300 && it.stages > 2 }.shuffled(java.util.Random(20261127L)).take(4)
+        .map { GenomeBodies.shape(it.slug) }.filter { it.genome != null }
+    val others = GenomeBodies.entries.filter { it.cells in 80..200 }.shuffled(java.util.Random(20261130L)).take(growers.size)
+        .map { GenomeBodies.shape(it.slug) }
+    check(growers.isNotEmpty() && others.size == growers.size) { "CUDA_SUBSTEP рост у спящих: нет тел геномов" }
+    val w = StandWorld(pool)
+    val sleepers = ArrayList<StandBody>()
+    var cx = 0.0
+    for (k in growers.indices) {
+        val s = growers[k]; val o = others[k]
+        cx += s.halfWidth + 2.0
+        val z = s.genome!!.zygote
+        w.growing(s, cx + s.x[z], s.y[z], seed = z, period = 4, batch = 0)
+        val ox = cx + s.halfWidth + GROW_BY_SLEEPERS_GAP + o.halfWidth
+        sleepers += w.body(o, ox, 0.0)
+        cx = ox + o.halfWidth + 2.0
+    }
+    w.world.sleepOn = true
+    for (b in sleepers) w.world.sleepNow(b.particle(0))
+    return w
+}
+
+/**
+ * Столкновение мышечных тел (30.11): три пары тел геномов с мышцами на 10 связей за тик навстречу; мышцы каждые два тика то
+ * сокращаются, то отпускают (0.5 и 1.5, как у стендов толпы). Событий в тике несколько, и тики с ними — с плавностью мышц
+ * клеток: после первой остановки (граф тика) досчёт идёт запусками по одному, и хостовая часть подшага, поставленного за
+ * остановкой (очистка списков плавности на последнем), видна — без её отката вторая карта сверки (без подглядывания)
+ * расходится с эталоном. У сцен столкновений без мышц плавности нет, а у сцен роста — событий по одному на тик.
+ */
+private fun muscleCollision(pool: PhysicsWorkers?): StandWorld {
+    val shapes = GenomeBodies.entries.filter { it.cells in 80..400 && it.muscles > 0 }.shuffled(java.util.Random(20261130L)).take(6)
+        .map { GenomeBodies.shape(it.slug) }
+    check(shapes.size == 6 && shapes.all { it.muscleGroups > 0 }) { "CUDA_SUBSTEP столкновение мышечных тел: тел с мышцами меньше шести" }
+    val w = StandWorld(pool).also { it.noSleep() }
+    val bodies = ArrayList<StandBody>()
+    var x = 0.0
+    for (p in 0 until 3) {
+        val a = shapes[2 * p]; val b = shapes[2 * p + 1]
+        val ax = x + a.halfWidth; val bx = ax + a.halfWidth + 1.0 + b.halfWidth
+        bodies += w.body(a, ax, 0.0).also { w.kick(it, 10.0, 0.0) }
+        bodies += w.body(b, bx, 0.0).also { w.kick(it, -10.0, 0.0) }
+        x = bx + b.halfWidth + 6.0
+    }
+    w.during(0, DEVICE_TICKS) { t -> for ((i, b) in bodies.withIndex()) w.muscles(b, if ((t / 2 + i) % 2 == 0) 0.5f else 1.5f) }
+    return w
+}
+
 /** Тиков сцены «тела засыпают в покое»: засыпание — через SLEEP_TICKS (60) тиков покоя, дальше мир со спящими. */
 private const val SLEEP_SCENE_TICKS = 100
 
@@ -300,18 +370,23 @@ private fun deviceTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> S
  *    посреди тика, отказ), и у эталона — по закону Kotlin. Тик, отданный Kotlin после учёта (запасной путь), эталон
  *    повторить не может: дальше сверка — без него;
  *  - второй такой же мир на втором устройстве карты — побитово с первым каждый тик (детерминизм варианта Б: события в
- *    проходе пределов идут по порядку внутри набора, список на хосте — по номеру связи);
+ *    проходе пределов идут по порядку внутри набора, список на хосте — по номеру связи; вторая досчитывает без
+ *    подглядывания — итог не зависит от того, сколько подшагов хост поставил за остановкой);
  *  - разница законов — мир Kotlin с отложенным учётом на каждом тике против мира Kotlin без него (печатается худшее за
  *    сцену: погибших рёбер, положения в радиусах частицы, импульс мира к сумме модулей, наибольшая скорость). Порогов на
  *    неё нет: это закон, а не ошибка;
  *  - карта сделала события сама (тиков варианта Б больше нуля), иначе сцена не проверила своё.
  */
-private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> StandWorld): Boolean {
+private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, wakes: Boolean = false, build: () -> StandWorld): Boolean {
     val a = build(); val c = build(); val ref = build(); val lawB = build(); val plain = build()
     // Закон варианта Б целиком в Kotlin — отложенный учёт на каждом тике (без тиков, отданных Kotlin): с ним мерится
     // разница законов, без примеси запасного пути карты.
     lawB.world.state.deferredTears = io.github.some_example_name.physics.DeferredTears()
     val da = CudaTickDevice(eventsOn = true); val dc = CudaTickDevice(eventsOn = true)
+    // Вторая карта досчитывает тик без подглядывания: все подшаги за остановкой — холостые запуски. Хостовая часть холостого
+    // подшага (30.11: очистка списков плавности на последнем) не должна менять итог — у первой карты таких запусков ноль или
+    // один, смотря по времени, у второй — все.
+    dc.resumeAll = true
     a.world.tickDevice = da; c.world.tickDevice = dc
     val deferred = io.github.some_example_name.physics.DeferredTears()
     // Журналы событий по подшагам у карты и у эталона: при расхождении — первый подшаг, где события разные.
@@ -352,6 +427,14 @@ private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> 
                         println("  события по подшагам (подшаг:разрывы|гибель|пробой): записей у карты ${cardLog.size}, у эталона " +
                             "${refLog.size}; первое отличие — №$k: карта «${cardLog.getOrNull(k)?.take(300)}», эталон " +
                             "«${refLog.getOrNull(k)?.take(300)}»")
+                        val sleepDiff = (0 until minOf(sa.organismCount, sr.organismCount))
+                            .filter { sa.sleep.isAsleep(it) != sr.sleep.isAsleep(it) }
+                        if (sleepDiff.isNotEmpty()) println("  сон разошёлся у организмов ${sleepDiff.take(10)} (с картой спят: " +
+                            "${sleepDiff.take(10).map { sa.sleep.isAsleep(it) }})")
+                        val q = (0 until minOf(sa.n, sr.n)).firstOrNull { sa.vx[it].toRawBits() != sr.vx[it].toRawBits() }
+                        if (q != null) for ((name, x) in listOf("с картой" to sa, "эталон" to sr)) println("  частица #$q ($name): организм " +
+                            "${x.organismOf[q]} спит ${x.sleep.isAsleep(x.organismOf[q])}, обратная масса ${x.invMass[q]}, мёртвая " +
+                            "${x.cellDead[q]}, x ${x.px[q]} prevX ${x.prevX[q]} vx ${x.vx[q]} дрожь ${x.tickJitterX[q]}")
                         whereDiffers(sa, sr)
                         return false
                     }
@@ -375,7 +458,12 @@ private fun deviceBTwins(scene: String, ticks: Int = DEVICE_TICKS, build: () -> 
         a.world.tickDevice = null; c.world.tickDevice = null
         da.close(); dc.close()
     }
-    if (da.bTicks == 0L || da.bEvents == 0L || deferred.deferred == 0L) {
+    // Сцена удара в спящих проверяет пробуждение на карте (кусок 3): остановки на ударе должны быть.
+    if (wakes && da.bWakes == 0L) {
+        println("CUDA_SUBSTEP вариант Б ($scene): ни одной остановки на ударе по спящему — не проверено; ${da.report()}")
+        return false
+    }
+    if (!wakes && (da.bTicks == 0L || da.bEvents == 0L || deferred.deferred == 0L)) {
         println("CUDA_SUBSTEP вариант Б ($scene): карта не сделала ни одного события сама (у эталона отложено ${deferred.deferred}) — " +
             "не проверено; ${da.report()}")
         return false

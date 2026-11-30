@@ -18,6 +18,8 @@ import io.github.some_example_name.physics.deviceKeepsBroadphase
 import io.github.some_example_name.physics.edgeTriangleStarts
 import io.github.some_example_name.physics.edgeTriangles
 import io.github.some_example_name.physics.exportContactPairs
+import io.github.some_example_name.physics.exportContactPairsPatch
+import io.github.some_example_name.physics.pairsPatchable
 import io.github.some_example_name.physics.exportContactPreparePatch
 import io.github.some_example_name.physics.exportContactsPatch
 import io.github.some_example_name.physics.exportContactPrepare
@@ -157,26 +159,47 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      * (updateSurface сбрасывает её). false — что-то из состояния карты удержать не вышло или мир посреди тика стал другого
      * состава: тик дальше не карты.
      */
-    fun midPatch(st: BodyState, r: RefreshRanges, motion: Boolean = false): Boolean {
+    fun midPatch(st: BodyState, r: RefreshRanges, motion: io.github.some_example_name.physics.IndexRuns? = null,
+                 wake: io.github.some_example_name.physics.IndexRuns? = null): Boolean {
         if (st.planLayoutVersion() != planLayoutVersion || st.colorOrderOn != planColors || !st.patchableOnto(gpu.e)) return false
-        // Гибель касанием и пробой (кусок 2, [motion]): положения и скорости задетых тел — от Kotlin (перенесены с карты и
-        // поправлены учётом).
-        gpu.forceMotion = if (motion) r.particles else null
+        val ex0 = exportParts.copyOf(); val up0 = uploadNs.copyOf()
+        try { return midPatchParts(st, r, motion, wake) } finally {
+            for (k in 0 until 4) { midExportNs[k] += exportParts[k] - ex0[k]; midUploadNs[k] += uploadNs[k] - up0[k] }
+        }
+    }
+
+    /**
+     * Цена заливок посреди тика по частям (нс с начала, только для отчёта): выгрузка у Kotlin и копия на карту — мир, широкая
+     * фаза, касания, пластичность и сон (как [exportParts], [uploadNs], которые они тоже копят).
+     */
+    val midExportNs = LongArray(4)
+    val midUploadNs = LongArray(4)
+
+    private fun midPatchParts(st: BodyState, r: RefreshRanges, motion: io.github.some_example_name.physics.IndexRuns?,
+                              wake: io.github.some_example_name.physics.IndexRuns?): Boolean {
+        // Гибель касанием и пробой (кусок 2, [motion] — тела событий): их положения и скорости — от Kotlin (перенесены с
+        // карты и поправлены учётом). Пробуждение ударом (кусок 3, [wake] — разбуженные частицы): учёт импульса и дрожь тика.
+        gpu.forceMotion = motion
+        gpu.forceWake = wake
         var t = System.nanoTime()
         updatePlans(st, r)
         val counts = st.slotCounts()
         r.bends.add(counts[0], slotCounts[0]); r.flaps.add(counts[1], slotCounts[1]); r.edges.add(counts[2], slotCounts[2])
         slotCounts = counts
         val grow = ExportGrowth(java.util.IdentityHashMap())
-        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache, false, grow)
+        // Посреди тика вход тика не собирается (он на карте), а кости — прежние, кроме пробуждения (бодрствующие кости другие).
+        val ex = st.exportSubstepPatch(h, gpu.e, r, exportCache, false, grow, midTick = true, bonesKept = wake == null)
+        // Разбуженный — свой корень группы учёта импульса (admitFrozen); корни выгрузка по кускам не пишет (их ставит начало тика).
+        wake?.forEach { a, b -> for (i in a until minOf(b, ex.momentum.parent.size)) ex.momentum.parent[i] = i }
+        val blocked = st.momentumBlocked()
         val t2 = System.nanoTime(); exportNs += t2 - t; exportParts[0] += t2 - t
         gpu.grownFrom = grow.map
         gpu.midTick = true
         try {
-            gpu.upload(ex, st.momentumBlocked(), r)
+            gpu.upload(ex, blocked, r)
             t = System.nanoTime(); uploadNs[0] += t - t2
             finishUpload(st, keep = true, restore = false, t0 = t, r = r, grow = grow, mid = true)
-        } finally { gpu.grownFrom = null; gpu.midTick = false; gpu.forceMotion = null }
+        } finally { gpu.grownFrom = null; gpu.midTick = false; gpu.forceMotion = null; gpu.forceWake = null }
         midPatches++
         return gpu.midMissed == 0
     }
@@ -320,6 +343,27 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     }
 
     /** Планы на карте (по местам) против планов выгрузки целиком [q]: план каждого набора — тот же. */
+    /** Сверка широкой фазы по кускам (-Dcuda.patchCheck=1) с выгрузкой целиком (keep): ткань, радиусы, контур и признаки. */
+    private fun pairsMismatch(p: io.github.some_example_name.physics.ContactPairsExport,
+                              q: io.github.some_example_name.physics.ContactPairsExport): String? {
+        fun i(name: String, a: IntArray?, b: IntArray?): String? {
+            if (a == null || b == null) return if ((a == null) != (b == null)) "$name: есть у одной" else null
+            val n = minOf(a.size, b.size)
+            val k = (0 until n).firstOrNull { a[it] != b[it] } ?: return if (a.size < b.size) "$name: длина ${a.size} < ${b.size}" else null
+            return "$name[$k] = ${a[k]}, целиком ${b[k]}"
+        }
+        if (p.full != q.full || p.staticRebuild != q.staticRebuild || p.alwaysFull != q.alwaysFull || p.update != q.update ||
+            p.restTouchOn != q.restTouchOn || p.cellSize != q.cellSize || p.bpMargin != q.bpMargin) return "признаки или числа"
+        val kr = (0 until minOf(p.contactRadius.size, q.contactRadius.size))
+            .firstOrNull { p.contactRadius[it].toRawBits() != q.contactRadius[it].toRawBits() }
+        if (kr != null) return "contactRadius[$kr]"
+        val kt = (0 until minOf(p.restTouch.size, q.restTouch.size)).firstOrNull { p.restTouch[it] != q.restTouch[it] }
+        if (kt != null) return "restTouch[$kt]"
+        return i("verts", p.verts, q.verts) ?: i("adjStart", p.adjStart, q.adjStart) ?: i("adjEnd", p.adjEnd, q.adjEnd)
+            ?: i("adj", p.adj, q.adj) ?: i("cellGroup", p.cellGroup, q.cellGroup) ?: i("restStart", p.restStart, q.restStart)
+            ?: i("restOther", p.restOther, q.restOther)
+    }
+
     private fun planMismatch(q: io.github.some_example_name.physics.SubstepExport): String? {
         val stages = arrayOf(q.links, q.areas, q.bends, q.flaps, q.vel.viscosity, q.drag.edges, q.orient.steps)
         for (s in stages.indices) {
@@ -380,7 +424,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     /** Наборов (планов стадий и списков пределов), переписанных заливками по кускам, — для отчёта о цене. */
     var plansPatched = 0L; private set
 
-    // Касания, пластичность и сон прошлой заливки (их массивы заливка по кускам дополняет на месте).
+    // Касания, широкая фаза, пластичность и сон прошлой заливки (их массивы заливка по кускам дополняет на месте).
+    private var lastPairs: io.github.some_example_name.physics.ContactPairsExport? = null
     private var lastContacts: io.github.some_example_name.physics.ContactExport? = null
     private var lastPrepare: io.github.some_example_name.physics.ContactPrepareExport? = null
     private var lastPlastic: io.github.some_example_name.physics.PlasticExport? = null
@@ -396,19 +441,26 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         if (!mid) backwards = st.sweepBackwards
         contacts = st.contactsOn && st.contacts != null
         if (contacts) {
-            val px = st.exportContactPairs(keep || mid)
-            t2 = System.nanoTime(); exportNs += t2 - t; exportParts[1] += t2 - t
-            gpu.limitFixedTo(px.verts)
-            gpu.broadphase.upload(px, resident = true)
-            // Заливка могла выделить слоты снимка заново, а отброшенный тик (у Kotlin) берёт широкую фазу оттуда: начало тика
-            // — снова в снимок (кусок 30).
-            if (keep && restore) gpu.broadphase.snapshot()
-            t = System.nanoTime(); uploadNs[1] += t - t2
             // Заливка по кускам: массивы касаний по частице и строки пар покоя и рёбер контура — те же, заново только задетые тела.
             val lc = lastContacts; val lp = lastPrepare
             val patch = r != null && lc != null && lp != null && st.contactsPatchable(lc, lp)
             // Новое тело: его записи пар покоя и рёбер контура дописаны за прежними — их хвост тоже отрезок.
             if (patch) st.contactRanges(r!!, restBefore = lp!!.restOther.size, bndBefore = lp.bndOther.size)
+            // Широкая фаза по кускам (30.11): её данные держит карта (keep), а ткань (смежность, пары покоя, радиусы) — та же,
+            // что в прошлой выгрузке, кроме задетых тел. Прежде выгрузка копировала по событию весь мир.
+            val lpx = lastPairs
+            val pairsPatch = patch && (keep || mid) && lpx != null && st.pairsPatchable(lpx)
+            val px = if (pairsPatch) st.exportContactPairsPatch(lpx!!, r!!, grow) else st.exportContactPairs(keep || mid)
+            lastPairs = px
+            if (pairsPatch && PATCH_CHECK) pairsMismatch(px, st.exportContactPairs(true))
+                ?.let { error("широкая фаза по кускам разошлась с выгрузкой целиком: $it") }
+            t2 = System.nanoTime(); exportNs += t2 - t; exportParts[1] += t2 - t
+            gpu.limitFixedTo(px.verts)
+            gpu.broadphase.upload(px, resident = true, patch = if (pairsPatch) r else null, grownFrom = grow.map)
+            // Заливка могла выделить слоты снимка заново, а отброшенный тик (у Kotlin) берёт широкую фазу оттуда: начало тика
+            // — снова в снимок (кусок 30).
+            if (keep && restore) gpu.broadphase.snapshot()
+            t = System.nanoTime(); uploadNs[1] += t - t2
             val cx = if (patch) st.exportContactsPatch(lc!!, r!!, grow) else st.exportContacts(chain = true)
             val prepare = if (patch) st.exportContactPreparePatch(lp!!, r!!, resync, grow) else st.exportContactPrepare(chain = true)
             lastContacts = cx; lastPrepare = prepare
@@ -490,16 +542,33 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      */
     private fun tickStart() {
         gpu.clearHalt()
-        if (gpu.eventsOn) gpu.clearEvents()
+        if (gpu.eventsOn) { gpu.clearEvents(); gpu.clearWakes() }
         tickStartBackwards = backwards; tickStartChain = gpu.chainDirection
     }
 
-    /** После какого подшага карта стоит (событие варианта Б или флаги), или −1 — тик досчитан. Остановка снимается сразу. */
+    /**
+     * Остановка тика картой (событие варианта Б или флаги): слово haltAt — номер подшага + 1 и признак HALT_WAKE (встала
+     * сразу после сборки касаний подшага: удар по спящему, кусок 3); 0 — тик досчитан. Остановка снимается сразу. Номер
+     * подшага — [haltStep], признак — [haltWake].
+     */
     fun takeHalt(): Int {
         val at = gpu.haltedAt()
-        if (at == 0) return -1
+        if (at == 0) return 0
         gpu.clearHalt()
-        return at - 1
+        // Подшаги за остановкой карта прошла холостыми. Их хостовая часть — направления обходов (их ставят haltedAfter*) и
+        // очистка списков плавности на последнем подшаге: её — назад.
+        if (haltStep(at) < SUBSTEPS - 1) gpu.undoLastLerps()
+        return at
+    }
+
+    /**
+     * Хост — как сразу после сборки касаний подшага [step] (вариант Б, кусок 3): обход связей подшага прошёл, решения касаний
+     * ещё не было — направление обхода касаний после step подшагов.
+     */
+    fun haltedAfterPrepare(step: Int) {
+        backwards = tickStartBackwards xor ((step + 1) % 2 == 1)
+        gpu.chainDirection = tickStartChain xor (step % 2 == 1 && contacts && gpu.chainFlips)
+        if (contacts) firstUpdate = false
     }
 
     /**
@@ -519,14 +588,36 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      * не граф: после заливки посреди тика сетки ядер другие (вершин контура, пар), а сверка графа сухим прогоном — хост без
      * карты; запуски же идут, пока карта считает прежние (у миллиона частиц подшаг на карте ~2.7 мс, запуски подшага ~0.6).
      */
-    fun resume(from: Int, fastAllowed: Boolean) {
+    fun resume(from: Int, fastAllowed: Boolean, fromPairs: Boolean = false) {
+        val cu = gpu.driver
+        if (stepEvents[0] == 0L) { stepEvents[0] = cu.event(); stepEvents[1] = cu.event() }
         for (step in from until SUBSTEPS) {
-            blocks(step); pairs(step); prepare(step); solve(); velocities(step, fastAllowed); cancel(step)
+            // После пробуждения ударом ([fromPairs], кусок 3): подшаг [from] — с пар и подготовки касаний заново (обход связей
+            // его уже прошёл), без второй проверки удара — как второй prepare у Kotlin.
+            val again = fromPairs && step == from
+            if (!again) blocks(step)
+            pairs(step); prepare(step, wakeCheck = !again); solve(); velocities(step, fastAllowed); cancel(step)
             gpu.markErrAt(step)
+            // Карта считает этот подшаг, хост смотрит, не встала ли она на прошлом: запуски дальше остановки пусты (~0.6 мс
+            // хоста на подшаг, у миллиона ~9 остановок на тик), а запас в один подшаг держит карту занятой.
+            cu.record(stepEvents[step and 1])
+            if (step > from && !resumeAll) {
+                cu.waitEvent(stepEvents[(step - 1) and 1])
+                if (gpu.peekHalt() != 0) { cu.streamSync(0L); return }
+            }
         }
         endTick()
-        gpu.driver.streamSync(0L)
+        cu.streamSync(0L)
     }
+
+    /** События конца подшага досчёта ([resume]): по два, через раз. */
+    private val stepEvents = LongArray(2)
+
+    /**
+     * Досчёт без подглядывания: [resume] ставит все подшаги до конца тика (только сверки, CudaTickDevice.resumeAll). Сколько
+     * подшагов хост успел поставить за остановкой, у обычного досчёта зависит от времени; итог от этого зависеть не должен.
+     */
+    var resumeAll = false
 
     /** Тик без входов: всё, что после заливки входов тика (это и записывает граф). */
     private fun body(fastAllowed: Boolean) {
@@ -675,8 +766,11 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         graphs.clear()
     }
 
-    /** Освободить поток и графы. */
-    fun close() { dropGraphs(); gpu.driver.streamDestroy(gStream); gStream = 0L }
+    /** Освободить поток, графы и события досчёта. */
+    fun close() {
+        dropGraphs(); gpu.driver.streamDestroy(gStream); gStream = 0L
+        for (k in stepEvents.indices) if (stepEvents[k] != 0L) { gpu.driver.destroyEvent(stepEvents[k]); stepEvents[k] = 0L }
+    }
 
     // Части тика по порядку solveTick — отдельно, чтобы сверка могла звать их в точках ловушки Kotlin внутри подшага.
 
@@ -713,8 +807,8 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
         gpu.chainPairs(updateNow, full, static)
     }
 
-    /** Подшаг: CCD, пробой, сборка касаний, учёт импульса. */
-    fun prepare(step: Int) { if (contacts) gpu.chainPrepare(updateNow) }
+    /** Подшаг: CCD, пробой, сборка касаний, удар по спящему ([wakeCheck]), учёт импульса. */
+    fun prepare(step: Int, wakeCheck: Boolean = true) { if (contacts) gpu.chainPrepare(updateNow, step, wakeCheck) }
 
     /** Подшаг: решение касаний с упорами, события. */
     fun solve() { if (contacts) gpu.chainSolve() }
@@ -759,6 +853,15 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
     fun overflow(): Boolean = contacts && gpu.broadphase.overflow()
 
     companion object {
+        /** Признак остановки «сразу после сборки касаний подшага» в слове haltAt (HALT_WAKE в tick.cuh). */
+        const val HALT_WAKE = 0x10000
+
+        /** Подшаг остановки по слову [takeHalt] (−1 — не стоит). */
+        fun haltStep(raw: Int): Int = if (raw == 0) -1 else (raw and 0xFFFF) - 1
+
+        /** Встала ли карта сразу после сборки касаний (удар по спящему, кусок 3), а не в конце подшага. */
+        fun haltWake(raw: Int): Boolean = (raw and HALT_WAKE) != 0
+
         /** Сверка каждой заливки по кускам с выгрузкой целиком (-Dcuda.patchCheck=1): только сверки, у игры выключена. */
         private val PATCH_CHECK = System.getProperty("cuda.patchCheck") == "1"
 

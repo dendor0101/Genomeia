@@ -204,6 +204,8 @@ internal class UploadStage(private val cu: CudaDriver, private val scatter: Long
 internal class UploadPool(private val cu: CudaDriver, private val stage: UploadStage) {
     private var ptr = LongArray(64)
     private var room = LongArray(64)
+    /** Сколько байт слот просил в последней заливке (место [room] — с запасом): длина, верная на карте у рабочей памяти. */
+    private var used = LongArray(64)
     private var next = 0
     /**
      * Копия хоста содержимого слота на карте (только после заливки сверкой): у чисел int и байт — массив JVM того же вида
@@ -245,10 +247,18 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         return minOf(lengthOf(w), lengthOf(a))
     }
 
-    /** Посреди тика: рабочая память — та же (мало места — прежнее копией на карте), хвост за прежним местом — [value]. */
+    /**
+     * Посреди тика: рабочая память — та же (мало места — прежнее копией на карте), хвост за прежней длиной — [value]. Прежняя
+     * длина — сколько байт слот просил в прошлой заливке ([used]), а не его место: место с запасом в 1/8, и запас никто не
+     * заливал. Рабочая память посреди тика растёт часто (организм отделился — суммы организмов и их пар, контур сменился —
+     * рабочая память касаний, пробуждение — куски учёта импульса); до 30.11 хвост в пределах запаса оставался тем, что лежало
+     * на карте. Сверка с отравленной памятью (CudaDriver.POISON) расхождений от этого не нашла — ядра эти места сначала
+     * пишут, — но верна только длина, которую слот просил.
+     */
     private fun midWork(bytes: Long, value: Int): Long {
         val k = next
-        val had = if (k < ptr.size && ptr[k] != 0L) minOf(room[k], bytes) / 4 * 4 else 0L
+        // Заполнитель 0 и −1 кладётся побайтно, иначе — словами (такие слоты и просят словами).
+        val had = if (k < ptr.size && ptr[k] != 0L) minOf(used[k], bytes).let { if (value == 0 || value == -1) it else it / 4 * 4 } else 0L
         val p = slotKeep(bytes, had)
         if (bytes > had) stage.fill(p + had, value, bytes - had)
         written[next - 1] = null
@@ -278,12 +288,13 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
     private fun slot(bytes: Long): Long {
         if (next == ptr.size) {
             val c = 2 * next
-            ptr = ptr.copyOf(c); room = room.copyOf(c); shadow = shadow.copyOf(c); shadowKind = shadowKind.copyOf(c)
+            ptr = ptr.copyOf(c); room = room.copyOf(c); used = used.copyOf(c); shadow = shadow.copyOf(c); shadowKind = shadowKind.copyOf(c)
             shadowLen = shadowLen.copyOf(c).also { it.fill(-1, next, c) }
             written = written.copyOf(c)
         }
         val k = next++
         fresh = false
+        used[k] = bytes
         if (ptr[k] == 0L || bytes > room[k]) {
             cu.free(ptr[k]); ptr[k] = 0L
             room[k] = maxOf(bytes + bytes / 8, 64L)
@@ -335,6 +346,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         val k = next
         if (keep <= 0L || k >= ptr.size || ptr[k] == 0L || bytes <= room[k]) return slot(bytes)
         next++
+        used[k] = bytes
         val r = maxOf(bytes + bytes / 8, 64L)
         val p = cu.alloc(r)
         cu.copy(p, ptr[k], minOf(keep, room[k]))
@@ -369,11 +381,12 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         } else { stage.floats(p, a); copied += 4L * a.size }
         remember(a); return lost(p)
     }
-    fun intsRuns(a: IntArray, runs: IndexRuns?): Long {
+    fun intsRuns(a: IntArray, runs: IndexRuns?, force: IndexRuns? = null): Long {
         if (midTick) {
             val mk = midKept(a)
             if (mk >= 0) {
                 val p = slotKeep(4L * a.size, 4L * mk)
+                force?.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.ints(p + 4L * from, a, from, to - from); copied += 4L * (to - from) } }
                 if (a.size > mk) { stage.ints(p + 4L * mk, a, mk, a.size - mk); copied += 4L * (a.size - mk) }
                 remember(a); return lost(p)
             }
@@ -387,11 +400,12 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         } else { stage.ints(p, a); copied += 4L * a.size }
         remember(a); return lost(p)
     }
-    fun bytesRuns(a: ByteArray, runs: IndexRuns?): Long {
+    fun bytesRuns(a: ByteArray, runs: IndexRuns?, force: IndexRuns? = null): Long {
         if (midTick) {
             val mk = midKept(a)
             if (mk >= 0) {
                 val p = slotKeep(a.size.toLong(), mk.toLong())
+                force?.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.bytes(p + from, a, from, to - from); copied += (to - from).toLong() } }
                 if (a.size > mk) { stage.bytes(p + mk, a, mk, a.size - mk); copied += (a.size - mk).toLong() }
                 remember(a); return lost(p)
             }
@@ -405,11 +419,12 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         } else { stage.bytes(p, a); copied += a.size.toLong() }
         remember(a); return lost(p)
     }
-    fun doublesRuns(a: DoubleArray, runs: IndexRuns?): Long {
+    fun doublesRuns(a: DoubleArray, runs: IndexRuns?, force: IndexRuns? = null): Long {
         if (midTick) {
             val mk = midKept(a)
             if (mk >= 0) {
                 val p = slotKeep(8L * a.size, 8L * mk)
+                force?.forEach { from, end -> val to = minOf(end, a.size); if (to > from) { stage.doubles(p + 8L * from, a, from, to - from); copied += 8L * (to - from) } }
                 if (a.size > mk) { stage.doubles(p + 8L * mk, a, mk, a.size - mk); copied += 8L * (a.size - mk) }
                 remember(a); return lost(p)
             }
@@ -499,6 +514,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
         val k = next
         check(k < ptr.size && ptr[k] != 0L) { "слот $k пула ни разу не заливался: держать на карте нечего" }
         next++
+        used[k] = bytes
         if (bytes > room[k]) {
             val r = maxOf(bytes + bytes / 8, 64L)
             val p = cu.alloc(r)
@@ -650,7 +666,7 @@ internal class UploadPool(private val cu: CudaDriver, private val stage: UploadS
 
     fun free() {
         for (k in ptr.indices) { cu.free(ptr[k]); (shadow[k] as? java.nio.ByteBuffer)?.let { MemoryUtil.memFree(it) } }
-        ptr.fill(0L); room.fill(0L); written.fill(null); shadow.fill(null); shadowKind.fill(0); shadowLen.fill(-1); next = 0
+        ptr.fill(0L); room.fill(0L); used.fill(0L); written.fill(null); shadow.fill(null); shadowKind.fill(0); shadowLen.fill(-1); next = 0
         scratch?.let { MemoryUtil.memFree(it) }; scratch = null
     }
 
@@ -748,6 +764,16 @@ internal fun CudaDriver.readFloats(ptr: Long, out: FloatArray, count: Int = out.
     try {
         download(buf, ptr, 4L * count)
         buf.asFloatBuffer().get(out, 0, count)
+    } finally { MemoryUtil.memFree(buf) }
+}
+
+/** [count] чисел float с карты [ptr] — в [out] с места [at]. */
+internal fun CudaDriver.readFloatsAt(ptr: Long, out: FloatArray, at: Int, count: Int) {
+    if (count <= 0) return
+    val buf = MemoryUtil.memAlloc(4 * count)
+    try {
+        download(buf, ptr, 4L * count)
+        buf.asFloatBuffer().get(out, at, count)
     } finally { MemoryUtil.memFree(buf) }
 }
 
