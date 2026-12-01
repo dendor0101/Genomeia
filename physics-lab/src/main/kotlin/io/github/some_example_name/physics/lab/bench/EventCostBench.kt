@@ -53,6 +53,17 @@ fun main(args: Array<String>) {
     for (i in 0 until st.n) { if (st.px[i] < minX) minX = st.px[i]; if (st.px[i] > maxX) maxX = st.px[i]; if (st.py[i] > maxY) maxY = st.py[i] }
     val freeRadius = st.radius[0]
     var lastFree = -1
+    // Где ставится новое тело (01.12). По умолчанию — по своему описанию, то есть ПОВЕРХ прежнего экземпляра того же тела
+    // (он удаляется только после шага): шаг после нового тела тогда платит и за касания двух наложенных тел — в игре так
+    // не бывает. EVENT_NEW_AT=side: копия ставится в зеркальную сцену справа, а следующая копия того же тела — обратно на
+    // своё место; прежний экземпляр копию не задевает. Ход мира другой — отпечатки сверять только между прогонами с этим ключом.
+    val sideways = (System.getenv("EVENT_NEW_AT") ?: System.getProperty("event.newAt")) == "side"
+    val sideShift = (maxX - minX) + 8 * freeRadius
+    val atSide = BooleanArray(bodies.size)
+    fun shifted(def: BodyDefinition, dx: Float): BodyDefinition = BodyDefinition(
+        FloatArray(def.count) { def.x[it] + dx }, def.y, def.radius, def.isBone, def.isMuscle, def.linkA, def.linkB,
+        def.triA, def.triB, def.triC, def.triRestArea2, def.boneClusters, def.muscleClusters, def.scale,
+        def.linkRetireStart, def.linkRetireCells)
 
     val names = arrayOf("гибель клетки", "разрыв связи", "рождение клетки", "свободная +", "свободная −",
         "удаление тела", "уплотнение", "дописывание тела")
@@ -144,7 +155,9 @@ fun main(args: Array<String>) {
         // экземпляр удаляется, и мир уплотняется (если набралось).
         val kr = pick(r, 1, grow, bodies.size)
         var fresh = -1
-        callNs[7][r] = time { fresh = world.addBody(bodies[kr]) }
+        val def = if (!sideways) bodies[kr] else shifted(bodies[kr], if (atSide[kr]) 0f else sideShift)
+        if (sideways) atSide[kr] = !atSide[kr]
+        callNs[7][r] = time { fresh = world.addBody(def) }
         if (r >= from && partsOn) for (k in appendParts.indices) appendParts[k] += st.dbgAppendNs[k]
         // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
         deep = deepHash(deep, st)
