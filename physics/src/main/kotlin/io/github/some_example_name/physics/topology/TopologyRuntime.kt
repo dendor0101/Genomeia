@@ -731,8 +731,6 @@ private fun BodyState.settleTrianglesInPlace() {
     constraintBlocks?.areas?.packDirty()
     if (triInvertedAny) { triInverted.fill(false); triInvertedAny = false }
     val gone = baked.trianglesGone
-    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
-    recordTailTris(gone)
     if (gone > 0) {
         if (triSettled.size < body.triCount) triSettled = triSettled.copyOf(body.triCount)
         val ids = baked.goneTriangles
@@ -746,8 +744,6 @@ private fun BodyState.settleTrianglesInPlace() {
 private fun BodyState.settleConstraintsInPlace(nd: Int) {
     if (edgeSettled.size < baked.edgeCount) edgeSettled = edgeSettled.copyOf(baked.edgeCount)
     val gone = queuedDeadCons(nd)
-    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
-    recordTailCons(gone)
     for (k in 0 until nd) {
         val e = tearQueue[k]
         conOfEdge[e] = -1
@@ -787,11 +783,7 @@ internal fun BodyState.packWorkingLists() {
         // Самостоятельная смерть треугольника не меняет индексы связей и компоненты.
         // Контур уже обновлён через dirtyVertices; трогать все связи здесь незачем.
         if (triCount != baked.liveTriangleCount) {
-            // Отложенные записи упаковки по месту: хвост — как у прежней раскладки (DeferredPacking.kt).
-            val tail = deferredDeadTris > 0
-            if (tail) recordTailTris(baked.trianglesGone)
             compactTriangles()
-            if (tail) restoreTailTris()
             deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false
         }
         lap(0)
@@ -826,12 +818,8 @@ internal fun BodyState.packWorkingLists() {
         lnkCount = m
     }
 
-    // 2. Умершие при разрыве ребра или долгой инверсии треугольники. С отложенными записями упаковки по месту хвост —
-    //    как у прежней раскладки (DeferredPacking.kt).
-    val tailTris = deferredDeadTris > 0
-    if (tailTris) recordTailTris(baked.trianglesGone)
+    // 2. Умершие при разрыве ребра или долгой инверсии треугольники.
     compactTriangles()
-    if (tailTris) restoreTailTris()
 
     // 3. Рабочие связи решателя — тем же правилом, что при загрузке.
     //
@@ -844,8 +832,6 @@ internal fun BodyState.packWorkingLists() {
     // Рабочие связи — это полный список без внутрикостных, в том же порядке. Новый
     // полный список — старый без мёртвых, значит новые рабочие связи — ровно старые
     // рабочие без мёртвых, в том же порядке. Их и оставляем, вместе с длиной покоя.
-    val tailCons = deferredDeadCons > 0
-    if (tailCons) recordTailCons(queuedDeadCons(nd))
     run {
         var m = 0
         while (m < conCount && kept(conEdge[m])) m++
@@ -867,11 +853,9 @@ internal fun BodyState.packWorkingLists() {
             }
             c++
         }
-        // Хвост за уплотнённым списком — свободные места: следующее дописанное тело займёт
-        // их своими связями, и чужая цель дорастания им не нужна.
-        if (conGrowTarget.size > m) java.util.Arrays.fill(conGrowTarget, m, minOf(conCount, conGrowTarget.size), 0.0f)
+        // Хвост за уплотнённым списком — свободные места; новое тело пишет на них свои значения по умолчанию само
+        // (закон нового тела 01.12.2026, DeferredPacking.kt), поэтому остатки там никто не читает.
         conCount = m
-        if (tailCons) restoreTailCons()
         constraintBlocks?.links?.packDirty()
     }
 

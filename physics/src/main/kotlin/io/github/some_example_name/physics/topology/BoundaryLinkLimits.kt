@@ -96,8 +96,8 @@ internal class BoundaryLinkLimits {
     }
 
     /**
-     * Перенумерация связей без смены порядка (BodyState.relabelPackDeferred): связь c становится [newIndex][c];
-     * -1 — выбывшей связи в списке быть не должно, но если есть — уходит, остальные смыкаются.
+     * Перенумерация связей без смены порядка (уплотнение переносом, WorldCompaction): связь c становится [newIndex][c];
+     * -1 — выбывшая связь уходит, остальные смыкаются.
      */
     fun remap(newIndex: IntArray) {
         if (inPass) endPass()

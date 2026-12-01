@@ -1033,26 +1033,8 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var edgeSettled = BooleanArray(0)
     var triSettled = BooleanArray(0)
 
-    /**
-     * ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (DeferredPacking.kt, recordTail*). Полная упаковка сдвигала записи на тике
-     * разрыва, и места за новой длиной хранили значения записей с того тика; новое тело наследует их (выдержку пластики,
-     * возраст дорастания, волокно). Упаковка по месту сдвигает позже, поэтому значения будущего хвоста запоминаются на
-     * тике, где сдвинула бы полная, и кладутся на место при сдвиге. Мест хвоста [top − n, top): top — длина списка на
-     * прошлой сверке раскладок, n — сколько мест записано (буферы — от верхнего места вниз); end — номер в нашем
-     * списке, за которым одни погибшие с прошлой упаковки (их обход пропускает один раз).
-     */
-    internal var tailConTop = 0
-    internal var tailConN = 0
-    internal var tailConEnd = 0
-    internal var tailConHold = ByteArray(0)
-    internal var tailConGrowAge = ByteArray(0)
-    internal var tailConFiber = FloatArray(0)
-    internal var tailTriTop = 0
-    internal var tailTriN = 0
-    internal var tailTriEnd = 0
-    internal var tailTriHold = ByteArray(0)
-    /** Черновик перенумерации связей (relabelPackDeferred): новый номер записи; с запасом ёмкости, не состояние мира. */
-    internal var relabelIndex = IntArray(0)
+    // Хвоста списков прежней раскладки (наследование новым телом, recordTail*) и перенумерации перед новым телом больше
+    // нет: закон нового тела 01.12.2026 — тело начинает со значений по умолчанию (DeferredPacking.kt).
     /** Только для оракула упаковки (PackingTailOracleTest): каждая упаковка — полная, как до 28.11.2026. */
     internal var forceFullPacking = false
 

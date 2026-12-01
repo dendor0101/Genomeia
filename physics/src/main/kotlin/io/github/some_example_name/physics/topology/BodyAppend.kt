@@ -35,9 +35,10 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         val now = System.nanoTime(); dbgAppendNs[k] = now - lapT; lapT = now
         if (allocProbe != null) { val b = allocProbe.bytes(); dbgAppendBytes[k] = b - lapB; lapB = b }
     }
-    // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
-    // полная упаковка выбросила их на своём тике (DeferredPacking.kt).
-    relabelPackDeferred()
+    // ЗАКОН НОВОГО ТЕЛА (01.12.2026, DeferredPacking.kt): перенумерации перед новым телом нет — мёртвые записи,
+    // отложенные упаковкой по месту, остаются на местах, тело дописывается за ними и пишет свои значения по умолчанию
+    // (ниже). Прежде здесь шёл сдвиг всех записей мира после первой отложенной (A21s 30k — 6 мс из ~11.5). Часть разбора
+    // «перенумерация» (DBG_APPEND_PARTS[0]) оставлена ради одинаковых номеров частей у Kotlin и Rust — теперь она ~0.
     lap(0)
     val n0 = n; val l0 = body.linkCount; val t0 = body.triCount
     val bones0 = body.boneClusters.size; val muscles0 = body.muscleClusters.size
@@ -124,8 +125,9 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // описания на каждом новом теле. Нужно — не меньше этого числа (по номеру треугольника описания живёт его место в
     // блоках), растёт — в полтора раза. Массивы по номеру записи, чья ДЛИНА важна поведению (conGrowTarget, conGrowAge,
     // conFiberC2: окно коротких массивов, DeferredPacking.auxListsShort), растут по числу связей описания, как прежде, а
-    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело либо пишет само, либо наследует
-    // как прежде (хвост — DeferredPacking.recordTail*); за прежней точной длиной они нули, как у копии.
+    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело пишет само, все — значениями по
+    // умолчанию (закон нового тела 01.12.2026): прежде выдержку пластики, возраст дорастания и волокно оно наследовало от
+    // прежних хозяев мест (хвост списков), что держало перенумерацию перед каждым телом.
     val addLinks = lc - l0
     val lnkCap = grownCapacity(lnkA.size, lc)
     lnkA = lnkA.atLeast(lnkCap); lnkB = lnkB.atLeast(lnkCap); lnkEdge = lnkEdge.atLeast(lnkCap)
@@ -150,6 +152,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         triCellScale[t] = 1f; triSoftness[t] = 1f; triInverted[t] = false
     }
     triCount = tri0 + addTris
+    // Выдержка пластики треугольников нового тела — 0 (закон нового тела 01.12.2026; прежде — от прежних хозяев мест).
+    if (triHold.size > tri0) java.util.Arrays.fill(triHold, tri0, minOf(triCount, triHold.size), 0.toByte())
 
     // --- связи решателя: внутрикостные не создаются, как в fillConstraints ---
     val conCap = grownCapacity(conA.size, lc)
@@ -172,6 +176,14 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     linkTorn = linkTorn.atLeast(conCap); conDead = conDead.atLeast(conCap)
     conBoundary = conBoundary.atLeast(conCap); conTendon = conTendon.atLeast(conCap)
     if (conHold.isNotEmpty()) conHold = conHold.atLeast(conCap)
+    // ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ (закон нового тела 01.12.2026): выдержка пластики 0, возраст и цель дорастания 0, волокно 1
+    // («не посчитано», как у места, заведённого ensureFiberSize). Короткие массивы (окно — по числу связей описания) —
+    // в пределах своей длины: за ней запись и так читается со значением по умолчанию.
+    fun <T> fillLive(size: Int, fill: (Int, Int) -> T) { if (size > con0) fill(con0, minOf(conCount, size)) }
+    fillLive(conHold.size) { a, b -> java.util.Arrays.fill(conHold, a, b, 0.toByte()) }
+    fillLive(conGrowAge.size) { a, b -> java.util.Arrays.fill(conGrowAge, a, b, 0.toByte()) }
+    fillLive(conGrowTarget.size) { a, b -> java.util.Arrays.fill(conGrowTarget, a, b, 0.0f) }
+    fillLive(conFiberC2.size) { a, b -> java.util.Arrays.fill(conFiberC2, a, b, 1f) }
     // Связь каждого ребра — с запасом, как рёбра топологии (01.12.2026; прежде точная копия по числу рёбер мира на каждое
     // тело). Читается только по живым рёбрам; сверка с Rust пишет живую длину.
     conOfEdge = conOfEdge.atLeast(grownCapacity(conOfEdge.size, baked.edgeCount))
