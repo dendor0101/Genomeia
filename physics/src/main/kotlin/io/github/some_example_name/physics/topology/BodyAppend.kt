@@ -203,9 +203,12 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     for (i in n0 until n) isFree[i] = true
     for (k in lnk0 until lnkCount) { isFree[lnkA[k]] = false; isFree[lnkB[k]] = false }
     val full = 2.0f * Math.PI - PROBE_ANGLE_EPS
+    // Углы — из топологии нового тела (BakedTopology.restAngle: 3 · номер треугольника описания + вершина), а не acos второй
+    // раз (01.12.2026, нашла сессия rust-port): та же формула и те же входы, порядок сложения прежний — биты те же.
     for (t in tri0 until triCount) {
         val a = triA[t]; val b = triB[t]; val cc = triC[t]
-        probeAngle[a] += angleAt(a, b, cc); probeAngle[b] += angleAt(b, a, cc); probeAngle[cc] += angleAt(cc, a, b)
+        val corner = 3 * triId[t]
+        probeAngle[a] += baked.restAngle(corner); probeAngle[b] += baked.restAngle(corner + 1); probeAngle[cc] += baked.restAngle(corner + 2)
     }
     for (i in n0 until n) probe[i] = isFree[i] || probeAngle[i] < full
     lap(6)

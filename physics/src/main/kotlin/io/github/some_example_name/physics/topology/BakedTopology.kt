@@ -561,6 +561,12 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         return -1
     }
 
+    /**
+     * Угол покоя угла [corner] (3 · треугольник описания + вершина: 0 — A, 1 — B, 2 — C). Та же формула и те же входы, что
+     * у BodyState.angleAt, — побитово тот же угол (зонды нового тела берут его отсюда, а не считают acos второй раз).
+     */
+    internal fun restAngle(corner: Int): Float = restAngles[corner]
+
     private fun angle(v: Int, p: Int, q: Int): Float {
         val ax = (body.x[p] - body.x[v]).toFloat(); val ay = (body.y[p] - body.y[v]).toFloat()
         val bx = (body.x[q] - body.x[v]).toFloat(); val by = (body.y[q] - body.y[v]).toFloat()
