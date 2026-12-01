@@ -120,12 +120,22 @@ class Synapse(cellTypeId: Int): Cell(
         return SynapseState(weight = data.initialWeight ?: NOT_STARTED, inhibitory = data.inhibitory)
     }
 
-    /** Мутация меняет только режим, выученный вес остаётся. */
+    /**
+     * Мутация меняет режим, а вес — только если задаёт его явно: игрок вписал начальный вес в
+     * диалоге этой мутации (SynapseSection кладёт его в мутацию, только когда поле правили).
+     * Без него выученный вес остаётся.
+     *
+     * До 01.12 вес из мутации отбрасывался всегда: вес, вписанный уже существующему синапсу, не
+     * доходил ни до мира, ни до редактора, и на следующем тике редактор показывал пустое поле
+     * (отчёт genomeia-20261130-204418, Android). Выученные веса в геном пока не возвращаются,
+     * поэтому вес в геноме — это всегда вес, заданный игроком.
+     */
     override fun mutateSpecialData(current: SpecialModData, action: Action): SpecialModData? {
         val data = action.special as? SynapseData ?: return null
         val state = current as? SynapseState ?: return createSpecialData(action)
-        if (state.inhibitory == data.inhibitory) return null
-        return state.copy(inhibitory = data.inhibitory)
+        val weight = data.initialWeight ?: state.weight
+        if (state.inhibitory == data.inhibitory && state.weight == weight) return null
+        return state.copy(inhibitory = data.inhibitory, weight = weight)
     }
 
     override fun genomeDataOf(data: SpecialModData?): SpecialModData? =
@@ -422,7 +432,11 @@ object SynapseSection : CellEditorSection {
         var decayRate = actionSystem.action.a ?: actual?.a ?: Synapse.DEFAULT_DECAY_RATE
         var learningRate = actionSystem.action.b ?: actual?.b ?: Synapse.DEFAULT_LEARNING_RATE
         var depression = actionSystem.action.c ?: actual?.c ?: Synapse.DEFAULT_DEPRESSION
-        fun data() = (actionSystem.action.special ?: actual?.special) as? SynapseData ?: SynapseData.DEFAULT
+        // Вес клетки сейчас (actual — из её состояния, Synapse.genomeDataOf) в мутацию не переносится: мутация с весом
+        // ставит его синапсу (Synapse.mutateSpecialData), и галочка торможения сбросила бы им выученный в мире вес.
+        // В мутацию вес попадает, только если игрок правил поле.
+        val actualData = actual?.special as? SynapseData
+        fun data() = actionSystem.action.special as? SynapseData ?: actualData?.copy(initialWeight = null) ?: SynapseData.DEFAULT
 
         fun memoryText() = bundle.format("synapse.memory", Synapse.memoryTicks(decayRate))
 
@@ -469,7 +483,7 @@ object SynapseSection : CellEditorSection {
             visLabel("${bundle.get("synapse.initialWeight")}:", font = game.extraLargeFont) { left().padRight(16.dp()) }
                 .hint(bundle.get("synapse.initialWeight.hint"))
             visTextField(
-                text = data().initialWeight?.toString() ?: "",
+                text = (data().initialWeight ?: actualData?.initialWeight)?.toString() ?: "",
                 hint = "0..1",
                 textFieldFilter = FloatDigitsOnlyFilter(false),
                 onTextChange = { text ->
@@ -506,7 +520,8 @@ object SynapseSection : CellEditorSection {
         if (to != null && to.inhibitory != from?.inhibitory) {
             out.append("${bundle.get("synapse.inhibitory")}: ${from?.inhibitory} -> ${to.inhibitory}\n")
         }
-        if (to != null && to.initialWeight != from?.initialWeight) {
+        // Мутация без веса вес не трогает (Synapse.mutateSpecialData) — это не «вес -> null».
+        if (to?.initialWeight != null && to.initialWeight != from?.initialWeight) {
             out.append("${bundle.get("synapse.initialWeight")}: ${from?.initialWeight} -> ${to.initialWeight}\n")
         }
     }
