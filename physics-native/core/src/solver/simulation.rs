@@ -223,7 +223,16 @@ impl BodyState {
 
     fn solve_substeps_timed(&mut self, h: f32) {
         let substeps = self.substeps();
+        // Время каждого подшага (dbg_substep_ns, стенд цены событий 01.12.2026): работа по новому телу сидит в первом
+        // подшаге, а простой воркеров перед шагом тянется по нескольким. Только время, на логику не влияет.
+        let mut ts = crate::lap::now_ns();
         for step in 0..substeps {
+            if step > 0 {
+                let now = crate::lap::now_ns();
+                let k = (step as usize - 1).min(self.dbg_substep_ns.len() - 1);
+                self.dbg_substep_ns[k] += now.wrapping_sub(ts);
+                ts = now;
+            }
             self.slow_constraints_now = step % SLOW_CONSTRAINT_PERIOD == 0;
             self.update_muscle_scale((step + 1) as f32 / substeps as f32);
             self.apply_cell_scale_lerp(step, substeps);
@@ -309,6 +318,10 @@ impl BodyState {
                 self.momentum_cancel();
                 self.clamp_speed();
             }
+        }
+        if substeps > 0 {
+            let k = (substeps as usize - 1).min(self.dbg_substep_ns.len() - 1);
+            self.dbg_substep_ns[k] += crate::lap::now_ns().wrapping_sub(ts);
         }
     }
 

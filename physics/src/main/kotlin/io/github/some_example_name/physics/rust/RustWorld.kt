@@ -277,6 +277,8 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
 
     /** Стадии последнего тика (0–7) и время раскраски с начала процесса (8) — стенд цены событий, только Rust. */
     fun stepPartNs(k: Int): Long = call(162, k).toLong()
+    /** Время подшага [k] последнего тика (договор ABI 18; PhysicsWorld.substepNs). */
+    fun substepNs(k: Int): Long = call(167, k).toLong()
 
     companion object {
         /**

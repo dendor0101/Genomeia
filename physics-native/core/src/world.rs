@@ -347,6 +347,7 @@ impl PhysicsWorld {
         }
         // Разбор стадий тика (dbg_step_ns) — только время.
         st.dbg_step_ns = [0; 16];
+        st.dbg_substep_ns = [0; 32];
         let t0 = crate::lap::now_ns();
         st.clear_death_logs();
         st.update_muscles(dt);

@@ -116,12 +116,18 @@ fun main(args: Array<String>) {
     val stepNames = arrayOf("мышцы и множители", "начало тика", "острова", "блоки", "касания", "прочее подшагов",
         "после подшагов", "рамка")
     val stepOn = world.stepPartNs(0) >= 0
-    val stepCats = arrayOf("тишина", "после разрыва", "после дописывания", "после уплотнения")
+    // «после простоя» — шаг после паузы главного потока без события (EVENT_IDLE_MS, ниже): контроль к шагу после нового тела.
+    val stepCats = arrayOf("тишина", "после разрыва", "после дописывания", "после уплотнения", "после простоя")
     val stepSums = Array(stepCats.size) { LongArray(stepNames.size + 1) }
     // Части касаний подшагов (операция 162, стадии 9–15; 01.12.2026: что в касаниях шага после нового тела дороже тишины).
     val ctNames = arrayOf("prepare", "из него широкая фаза", "сон", "импульс касаний", "кости", "решение",
         "гибель, пробой и контур")
     val ctSums = Array(stepCats.size) { LongArray(ctNames.size) }
+    // Время по подшагам (операция 167; 01.12.2026, совет основной сессии): работа по новому телу сидит в первом подшаге, а
+    // простой воркеров перед шагом тянется по нескольким. Печать — первые SUB_SHOWN подшагов и сумма остальных.
+    // По кругам, чтобы печатать медиану: в круге с ростом ёмкости средние раздуваются (совет основной сессии).
+    val subRounds = Array(stepCats.size) { Array(rounds) { LongArray(32) } }
+    var subCount = 0
     fun stepTimed(r: Int, cat: Int): Long {
         val c0 = if (stepOn) world.stepPartNs(8) else 0L
         val ns = timeOf { world.step() }
@@ -130,14 +136,25 @@ fun main(args: Array<String>) {
             for (k in stepNames.indices) s[k] += world.stepPartNs(k)
             s[stepNames.size] += world.stepPartNs(8) - c0
             for (k in ctNames.indices) ctSums[cat][k] += world.stepPartNs(9 + k)
+            for (k in 0 until 32) {
+                val t = world.substepNs(k)
+                subRounds[cat][r][k] = t
+                if (t > 0 && k + 1 > subCount) subCount = k + 1
+            }
         }
         return ns
     }
+    // ПРОСТОЙ БЕЗ СОБЫТИЯ (EVENT_IDLE_MS, как у EventCostBench основной сессии; 01.12.2026): после шага без событий главный
+    // поток спит столько же, сколько длится вызов нового тела, и шаг после такого простоя меряется отдельно — сколько в
+    // «шаге после нового тела» стоит само пробуждение воркеров (на телефоне они паркуются), а не физика события.
+    val idleMs = (System.getenv("EVENT_IDLE_MS") ?: System.getProperty("event.idleMs"))?.toIntOrNull() ?: 0
+    val idleNs = LongArray(rounds)
     var hash = CrowdScene.HASH_SEED
     repeat(5) { world.step() }
     for (r in 0 until rounds) {
         world.step()
         quietNs[r] = stepTimed(r, 0)
+        if (idleMs > 0) { Thread.sleep(idleMs.toLong()); idleNs[r] = stepTimed(r, 4) }
 
         val kd = pickBody(r, 0, grow, bodies.size)
         val first = world.bodyFirst(ids[kd]); val count = world.bodyCount(ids[kd])
@@ -189,7 +206,8 @@ fun main(args: Array<String>) {
     fun med(a: LongArray) = a.copyOfRange(from, a.size).sorted().let { it[it.size / 2] } / 1e6
     fun worst(a: LongArray) = a.copyOfRange(from, a.size).max() / 1e6
     val quiet = med(quietNs)
-    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds порядок=${if (midAppend) "mid" else "old"} копия=$newAt уплотнение=${if (autoCompact) "auto" else "явное"} острова=${config["ISLANDS"] ?: "по умолчанию"} шаг без событий: медиана %.2f мс".format(quiet))
+    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds порядок=${if (midAppend) "mid" else "old"} копия=$newAt уплотнение=${if (autoCompact) "auto" else "явное"} острова=${config["ISLANDS"] ?: "по умолчанию"} простой=${idleMs}мс шаг без событий: медиана %.2f мс".format(quiet))
+    if (idleMs > 0) println("EVENT простой %d мс   шаг после: медиана %.2f, прибавка %.2f мс".format(idleMs, med(idleNs), med(idleNs) - quiet))
     for (k in names.indices) {
         println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
             names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))
@@ -219,6 +237,14 @@ fun main(args: Array<String>) {
     if (stepOn) for ((ci, cat) in stepCats.withIndex()) {
         val s = ctSums[ci]
         println("EVENT_STEPCT $cat " + ctNames.indices.joinToString("; ") { "%s %.2f".format(ctNames[it], s[it] / 1e6 / measured) })
+    }
+    // По подшагам: медиана по кругам времени подшага, мс (у «после простоя» — только при EVENT_IDLE_MS).
+    if (stepOn && subCount > 0) for ((ci, cat) in stepCats.withIndex()) {
+        val rs = subRounds[ci]
+        if ((from until rounds).all { r -> rs[r].all { it == 0L } }) continue
+        println("EVENT_SUBSTEPS $cat " + (0 until subCount).joinToString(" ") { k ->
+            "%.2f".format(med(LongArray(rounds) { r -> rs[r][k] }))
+        })
     }
     println("EVENT_HASH %016x".format(hash))
 }

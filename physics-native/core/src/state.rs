@@ -314,6 +314,9 @@ pub struct BodyState {
     /// подшагов, 7 рамка; 8 не используется (раскраска — общий счётчик); 9–15 — части касаний подшагов
     /// (simulation.rs, substep_contacts). Только время, на логику не влияет.
     pub dbg_step_ns: [u64; 16],
+    /// Время каждого подшага последнего тика (solve_substeps; 01.12.2026, стенд цены событий: работа по новому телу — в
+    /// первом подшаге, простой воркеров — по нескольким); подшаги за 32-м — в последнем месте. Только время.
+    pub dbg_substep_ns: [u64; 32],
     pub dbg_lap_t: u64,
     pub dbg_sub_t: u64,
 
@@ -626,6 +629,7 @@ impl BodyState {
             dbg_block_build_ns: [0; 8],
             dbg_block_transfer_ns: [0; 8],
             dbg_step_ns: [0; 16],
+            dbg_substep_ns: [0; 32],
             dbg_lap_t: 0,
             dbg_sub_t: 0,
             temp_retire_start: Vec::new(),

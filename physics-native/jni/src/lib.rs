@@ -722,6 +722,8 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
                 None => -1.0,
             };
         }
+        // Время подшага i последнего тика (PhysicsWorld.substepNs, стенд цены событий; договор ABI 18), наносекунды.
+        167 => return w.state.dbg_substep_ns[iu.min(31)] as f64,
         // Разбор дописывания тела по частям (PhysicsWorld.appendPartNs, стенд цены событий): наносекунды части i
         // последнего вызова — те же 14 частей, что DBG_APPEND_PARTS Kotlin.
         156 => return w.state.dbg_append_ns[iu] as f64,

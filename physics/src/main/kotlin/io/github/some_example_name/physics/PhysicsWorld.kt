@@ -1160,6 +1160,9 @@ class PhysicsWorld(
     /** Стадии последнего тика Rust (0–7) и время раскраски с начала процесса (8); у Kotlin — −1 (свои таймеры стадий). */
     fun stepPartNs(k: Int): Long = engine?.stepPartNs(k) ?: -1L
 
+    /** Время подшага [k] последнего тика у Rust (стенд цены событий); у Kotlin — −1. */
+    fun substepNs(k: Int): Long = engine?.substepNs(k) ?: -1L
+
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 
