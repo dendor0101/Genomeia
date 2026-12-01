@@ -169,6 +169,62 @@ class PackingTailOracleTest {
     }
 
     /**
+     * ПЕРЕНУМЕРАЦИЯ В ОКНЕ КОРОТКИХ МАССИВОВ (новый закон 29.11.2026; сцена — как shortArraysShiftedByRenumberingMatch у
+     * Rust, нашёл пробел его мутант). Массив цели дорастания кончается ровно перед связями тела N. Разрывы в теле A: у
+     * полной упаковки записи N сразу сдвигаются внутрь массива, у упаковки по месту остаются мёртвые записи A, и сдвигает
+     * их перенумерация перед следующим телом M. Запись из-за длины массива обязана получить значение по умолчанию у
+     * обеих — иначе связь N берёт цель дорастания связи G, стоявшей там прежде (мутант moveShortRun без заполнения этот
+     * тест роняет; прежняя сцена окна его не проходила: перенумерации в окне там нет).
+     */
+    @Test fun shortArraysShiftedByRenumberingMatch() {
+        val worlds = listOf(world(full = true), world(full = false))
+        var a = -1; var g = -1
+        for (w in worlds) {
+            a = w.addBody(body(0f, 0f, 14, 10))
+            g = w.addBody(body(1.6f, 0f, 9, 7))
+        }
+        repeat(3) { for (w in worlds) w.step() }
+        var shifted = 0
+        for (round in 0 until 6) {
+            for (w in worlds) {
+                val st = w.state
+                // Цель дорастания у связей G; массив — ровно до конца нынешнего списка.
+                if (st.conGrowTarget.size < st.conCount) st.conGrowTarget = st.conGrowTarget.copyOf(st.conCount)
+                val gFirst = w.bodyFirst(g); val gCount = w.bodyCount(g)
+                for (c in 0 until st.conCount) {
+                    val i = st.conA[c]
+                    if (i >= gFirst && i < gFirst + gCount && !st.baked.edgeDead[st.conEdge[c]])
+                        st.conGrowTarget[c] = st.conRest[c] * 1.01f + (st.conEdge[c] % 5) * 1e-4f
+                }
+                // Тело N — его связи за длиной массива.
+                w.addBody(body(3.0f + round * 1.2f, 0f, 6, 5))
+                // Разрывы в A перед следующим телом.
+                val first = w.bodyFirst(a); val count = w.bodyCount(a)
+                val ec = st.baked.edgeCount
+                var e = (round * 104729) % ec
+                var killed = 0
+                for (guard in 0 until ec) {
+                    val u = st.baked.edgeU(e)
+                    if (!st.baked.edgeDead[e] && u >= first && u < first + count) { w.killEdge(e); if (++killed == 24) break }
+                    e = (e + 7) % ec
+                }
+                w.step()
+                if (w === worlds[1] && st.deferredDeadCons > 0 && st.conGrowTarget.size < st.conCount) shifted++
+                // Тело M: у упаковки по месту перенумерация сдвигает записи N внутрь массива.
+                w.addBody(body(3.0f + round * 1.2f, 1.0f, 5, 4))
+            }
+            assertEquals("круг $round: цели дорастания", growth(worlds[0].state), growth(worlds[1].state))
+            repeat(2) { for (w in worlds) w.step() }
+            val x = worlds[0].state; val y = worlds[1].state
+            for (i in 0 until x.n) {
+                assertEquals("круг $round: x частицы $i", x.px[i].toRawBits(), y.px[i].toRawBits())
+                assertEquals("круг $round: y частицы $i", x.py[i].toRawBits(), y.py[i].toRawBits())
+            }
+        }
+        assertTrue("перенумерация в окне коротких массивов ни разу не шла ($shifted)", shifted >= 3)
+    }
+
+    /**
      * ДОПИСАННОЕ РАСТУЩЕЕ ТЕЛО (зигота, почти все клетки не рождены) и упаковка по месту. markUnborn гасит рёбра
      * нерождённых клеток нового тела, и их треугольники умирают как нерождённые — из рабочего списка они не выбывают
      * (родятся клетки — оживут). До 29.11.2026 они попадали в выбывшие: упаковка по месту отмечала их выброшенными, а

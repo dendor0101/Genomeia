@@ -9,13 +9,19 @@ package io.github.some_example_name.physics
  * порядке номеров набора — обход читает набор от start[b]. Наборы швов сдвигаются на число новых блоков
  * ([shiftBuckets]), как их номера при полной сборке.
  */
-class DenseBlockIndex(capacity: Int, blocks: Int) {
+class DenseBlockIndex(capacity: Int, blocks: Int, donor: DenseBlockIndex? = null) {
     var start = IntArray(blocks); private set
     var count = IntArray(blocks); private set
     var liveCount = IntArray(blocks); private set
-    var items = IntArray(capacity); private set
-    var owner = IntArray(capacity) { -1 }; private set
-    private var position = IntArray(capacity) { -1 }
+    // ДОНОР (перенос блоков при уплотнении, BlockTransfer.kt, 30.11.2026): индекс прежней раскладки отдаёт свои массивы по
+    // номерам, а не новые заводятся: владельцы и места — сразу, заполненные как у нового (перенос их не читает), записи — как
+    // есть (перенос дочитывает их до finishBuild, а пишет их только finishBuild). Раскраску — нет: adoptColors читает её у
+    // прежнего, а участки прежних наборов лежат не по порядку номеров (дописанные тела кладут свои в конец, наборы швов при
+    // этом сдвигаются в номерах), и сдвиг в общем массиве затёр бы ещё не прочитанное (оракул поймал). Прежний индекс после
+    // переноса не читается. На телефоне выделение этих массивов на весь мир и первая запись в них стоили дороже заполнения.
+    var items: IntArray = donor?.items?.takeIf { it.size >= capacity } ?: IntArray(capacity); private set
+    var owner: IntArray = donor?.owner?.takeIf { it.size >= capacity }?.also { java.util.Arrays.fill(it, -1) } ?: IntArray(capacity) { -1 }; private set
+    private var position: IntArray = donor?.position?.takeIf { it.size >= capacity }?.also { java.util.Arrays.fill(it, -1) } ?: IntArray(capacity) { -1 }
     private var dirty = BooleanArray(blocks)
     private var dirtyBlocks = IntArray(blocks)
     private var dirtyCount = 0
@@ -46,6 +52,18 @@ class DenseBlockIndex(capacity: Int, blocks: Int) {
     fun enableColors() { colorsOn = true; if (colorItems.size != items.size) colorItems = IntArray(items.size); colorStale.fill(true) }
     fun colorStale(block: Int): Boolean = colorStale[block]
     fun colorDone(block: Int, live: Int) { colorCount[block] = live; colorStale[block] = false }
+
+    /**
+     * Раскраска набора [block], перенесённая при уплотнении мира (BlockTransfer.kt): [m] номеров [src] с [srcFrom],
+     * переведённых картой [map]. Только после [finishBuild] и [enableColors], когда набор — ровно эти номера по этой
+     * карте в том же порядке: раскраска — функция порядка набора и общих частиц, перенумерация её не меняет.
+     */
+    fun adoptColors(block: Int, src: IntArray, srcFrom: Int, m: Int, map: IntArray) {
+        val dst = colorItems; val from = start[block]
+        lengthsBeforeLoop(dst.size or src.size or map.size)
+        for (k in 0 until m) dst[from + k] = map[src[srcFrom + k]]
+        colorCount[block] = m; colorStale[block] = false
+    }
 
     fun clear() {
         owner.fill(-1); position.fill(-1); count.fill(0); liveCount.fill(0)

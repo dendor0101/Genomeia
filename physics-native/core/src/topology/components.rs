@@ -28,6 +28,17 @@ impl LocalComponents {
     pub fn new(n: usize, count: i32) -> LocalComponents {
         LocalComponents { seen: vec![0; n], front_a: vec![0; n], front_b: vec![0; n], stamp: 0, count }
     }
+
+    /// `compactTo`: мир уплотнён (перенос, шаг 3 «без пересборок мира», 30.11.2026) — компоненты переживают уплотнение,
+    /// меняется число организмов. Метки обхода [seen] — номера прежних обходов, меньше следующего: от старых номеров
+    /// клеток в них вреда нет (итог разбиения от меток не зависит). Черновики короче мира — заново (тот же итог).
+    pub fn compact_to(&mut self, n: usize, count: i32) {
+        if self.seen.len() < n || self.front_a.len() < n || self.front_b.len() < n {
+            *self = LocalComponents::new(n, count);
+            return;
+        }
+        self.count = count;
+    }
     pub fn add_cell(v: usize, of: &[i32], size: &mut [i32], mass: &mut [f32], rest_inv_mass: &[f32]) {
         let o = of[v] as usize;
         size[o] += 1;

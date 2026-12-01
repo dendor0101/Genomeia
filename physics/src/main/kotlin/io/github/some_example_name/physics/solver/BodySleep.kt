@@ -121,17 +121,27 @@ class BodySleep(var on: Boolean) : Cloneable {
      */
     internal fun compact(orgNew: IntArray, orgCount: Int, particleNew: IntArray, n: Int) {
         version++
-        val a = BooleanArray(n); val c = IntArray(n); val b = BooleanArray(n)
-        val f = IntArray(n); val l = IntArray(n)
         var count = 0
-        if (asleep.size >= orgCount) for (o in 0 until orgCount) {
-            val k = orgNew[o]
-            if (k < 0) continue
-            a[k] = asleep[o]; c[k] = calmTicks[o]; b[k] = busy[o]
-            f[k] = particleNew[first[o]]; l[k] = particleNew[last[o]]
-            if (a[k]) count++
+        if (asleep.size >= orgCount && calmTicks.size >= orgCount && busy.size >= orgCount &&
+            first.size >= orgCount && last.size >= orgCount) {
+            // НА МЕСТЕ (30.11.2026, шаг 3 «без пересборок мира»): номер организма только уменьшается, проход — по
+            // возрастанию, поэтому каждое место прочитано до записи; ёмкость прежняя (append растит её, только когда мала),
+            // хвост за оставшимися — нули, как у новых массивов прежде.
+            var m = 0
+            for (o in 0 until orgCount) {
+                val k = orgNew[o]
+                if (k < 0) continue
+                asleep[k] = asleep[o]; calmTicks[k] = calmTicks[o]; busy[k] = busy[o]
+                first[k] = particleNew[first[o]]; last[k] = particleNew[last[o]]
+                if (asleep[k]) count++
+                m = k + 1
+            }
+            java.util.Arrays.fill(asleep, m, orgCount, false); java.util.Arrays.fill(calmTicks, m, orgCount, 0)
+            java.util.Arrays.fill(busy, m, orgCount, false)
+            java.util.Arrays.fill(first, m, orgCount, 0); java.util.Arrays.fill(last, m, orgCount, 0)
+        } else {
+            asleep = BooleanArray(n); calmTicks = IntArray(n); busy = BooleanArray(n); first = IntArray(n); last = IntArray(n)
         }
-        asleep = a; calmTicks = c; busy = b; first = f; last = l
         asleepCount = count
         var m = 0
         for (k in 0 until wakeQueueN) { val v = particleNew[wakeQueue[k]]; if (v >= 0) wakeQueue[m++] = v }

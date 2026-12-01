@@ -253,6 +253,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS; PhysicsWorld.blockBuildPartNs). */
     fun blockBuildPartNs(k: Int): Long = call(159, k).toLong()
 
+    /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS; PhysicsWorld.blockTransferPartNs). */
+    fun blockTransferPartNs(k: Int): Long = call(161, k).toLong()
+
     companion object {
         /**
          * Разобранные параметры решателя в порядке `Config::from_slice` (physics-native/core/src/config.rs). Длина и

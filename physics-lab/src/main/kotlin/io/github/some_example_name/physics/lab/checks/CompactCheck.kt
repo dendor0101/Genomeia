@@ -31,11 +31,19 @@ fun main(args: Array<String>) {
     val config = PhysicsConfig(DemoSettings.fromEnvironment().snapshot())
     val scale = WorldScale.of(bodies[0])
     val still = bodies.indices.drop(1).first { bodies[it].muscleClusters.isEmpty() && bodies[it].count > 50 }
-    val swimmer = bodies.indices.drop(1).first { bodies[it].muscleClusters.isNotEmpty() }
     var ok = true
     ok = variant("удалено до первого шага", bodies, still, 0, after, config, scale) == OK && ok
     ok = variant("неподвижное", bodies, still, before, after, config, scale) == OK && ok
-    ok = variant("плавающее", bodies, swimmer, before, after, config, scale) == OK && ok
+    // Плавающее B — первое тело с мышцами, которое до удаления не задевает остальных (условие оракула), как у варианта
+    // «разрывы, рост, сон». До 30.11.2026 бралось первое с мышцами: на append-small оно задевало соседей на 46-м тике, и
+    // вариант не проходился вовсе (проверка падала с «не годится как оракул» ещё на alpha c3778f4b).
+    var swim = TOUCHED
+    for (b in bodies.indices.drop(1)) {
+        if (bodies[b].muscleClusters.isEmpty()) continue
+        swim = variant("плавающее", bodies, b, before, after, config, scale)
+        if (swim != TOUCHED) break
+    }
+    ok = swim == OK && ok
     // Таран может задеть B: тогда берётся следующее тело — выбор зависит только от сцены.
     var rich = TOUCHED
     for (b in bodies.indices.drop(1)) {
@@ -160,16 +168,39 @@ private val contactScratch = setOf("boneCx", "boneCy", "keptKeys", "mark", "move
     // мира, как и счётчик пересборок широкой фазы.
     "pierceA", "pierceB", "movedMark", "movedStamp", "bpBuilds",
     // Вид контакта и список упоров в неподвижное (cFixed): пишутся в каждом подшаге до чтения.
-    "cFixed", "fixedList")
+    "cFixed", "fixedList",
+    // Добавлены 30.11.2026 (проверка падала на них ещё на alpha c3778f4b — поля появились без записи сюда):
+    // счётчики широкой фазы за историю мира (сбросы, локальные обновления; bpEpoch — номер сброса для запасов
+    // островов, сравнивается только на равенство со своим же снимком) — у X в них и удалённое тело;
+    "bpEpoch", "bpCalls", "bpFull", "bpLocal", "bpLocalStatic",
+    // разбор помеченных за одно обновление кандидатов (шаг 1, 29.11): заполняется и читается в том же вызове;
+    "pendMovers", "pendAdded", "pendStatic", "pendOut", "scratchIds",
+    // граница отсева пробоя: пишется у подвижных вершин в подшаге обновления пар и читается у них в нём и в следующем,
+    // у неподвижных считается по месту; уплотнение сбрасывает широкую фазу, и первый же подшаг пишет её заново;
+    "pierceReach", "pierceMove",
+    // слоты пар покоя уцелевших пар (одно обновление), кость у контакта, счёт касаний кости (таблица с поколением) и
+    // её масса и момент — всё на подшаг; метки трения (номер прохода pass) и неуязвимости делящихся (номер шага, ставит
+    // хозяин каждый шаг до чтения): читается только совпадение с текущим номером.
+    "keptSlot", "cBone", "btKeys", "btVals", "btStamp", "btGen", "btUsed", "boneI", "boneM",
+    "pass", "frcStamp", "immuneStamp")
 
-/** Диапазоны бодрствующих частиц сна: живая часть — spanCount, за ней остатки прошлых тиков. */
-private val sleepScratch = setOf("sleep.spanStart", "sleep.spanEnd")
+/**
+ * Диапазоны бодрствующих частиц сна: живая часть — spanCount, за ней остатки прошлых тиков. Все диапазоны мира
+ * (allSpan*) — кэш по номеру правки сна и числу частиц, пересобирается перед чтением (rebuildAllSpansIfNeeded);
+ * scopeVersion — номер смены области (острова), по нему пересобираются куски (30.11.2026).
+ */
+private val sleepScratch = setOf("sleep.spanStart", "sleep.spanEnd", "sleep.allSpanStart", "sleep.allSpanEnd",
+    "sleep.allSpanCount", "sleep.allSpansVersion", "sleep.allSpansN", "sleep.scopeVersion")
 
 private fun scratch(key: String): Boolean {
     if (key in sleepScratch) return true
+    // Черновик соседей вершины контура: updateVertex пишет его до чтения (30.11.2026: контур переезжает при уплотнении, и
+    // в черновике остаются соседи из прежней истории).
+    if (key == "localBoundary.neighbors") return true
     if (!key.startsWith("contacts.")) return false
     val rest = key.removePrefix("contacts.")
-    return rest.startsWith("staticGrid.") || rest.startsWith("keys.") || rest in contactScratch
+    // Накопители кластеров костей (rigidBatch.begin обнуляет в начале прохода) — как у SnapshotCheck.
+    return rest.startsWith("staticGrid.") || rest.startsWith("keys.") || rest.startsWith("rigidBatch.") || rest in contactScratch
 }
 
 private fun sameHidden(x: PhysicsWorld, y: PhysicsWorld, label: String, tick: Int): Boolean {
@@ -195,12 +226,15 @@ private fun filtersMatchRebuild(w: PhysicsWorld, label: String): Boolean {
         }
         error("нет поля $name")
     }
+    // [a] — уплотнённое, его массивы с запасом ёмкости (Capacity.kt; топология — BakedTopology.compactFrom), [b] — постройка
+    // с нуля. Сверяется живая часть — длина постройки (у неё массивы точные), а за ней у уплотнённого — только нули: до
+    // 29.11.2026 массивы были точными и сверялись целиком.
     fun same(a: Any, b: Any): Boolean = when (a) {
-        is IntArray -> a.contentEquals(b as IntArray)
-        is LongArray -> a.contentEquals(b as LongArray)
-        is FloatArray -> a.contentEquals(b as FloatArray)
-        is DoubleArray -> a.contentEquals(b as DoubleArray)
-        is BooleanArray -> a.contentEquals(b as BooleanArray)
+        is IntArray -> (b as IntArray).let { a.size >= it.size && a.copyOf(it.size).contentEquals(it) && (it.size until a.size).all { k -> a[k] == 0 } }
+        is LongArray -> (b as LongArray).let { a.size >= it.size && a.copyOf(it.size).contentEquals(it) && (it.size until a.size).all { k -> a[k] == 0L } }
+        is FloatArray -> (b as FloatArray).let { a.size >= it.size && a.copyOf(it.size).contentEquals(it) && (it.size until a.size).all { k -> a[k] == 0f } }
+        is DoubleArray -> (b as DoubleArray).let { a.size >= it.size && a.copyOf(it.size).contentEquals(it) && (it.size until a.size).all { k -> a[k] == 0.0 } }
+        is BooleanArray -> (b as BooleanArray).let { a.size >= it.size && a.copyOf(it.size).contentEquals(it) && (it.size until a.size).all { k -> !a[k] } }
         else -> a == b
     }
     val fresh = io.github.some_example_name.physics.BakedTopology(st.body)
@@ -213,8 +247,20 @@ private fun filtersMatchRebuild(w: PhysicsWorld, label: String): Boolean {
         io.github.some_example_name.physics.CONTACT_SCALE, st.config.contacts.CONTACT_SEAL,
         io.github.some_example_name.physics.PROBE_ANGLE_EPS, free, probe, st.probeOn)
     for (v in 0 until st.n) surface.update(v)
-    for (f in listOf("adj", "adjEnd", "boundary", "opposite", "boundaryEnd", "radius", "active"))
-        if (!same(field(st.localSurface, f), field(surface, f))) bad.add("surface.$f")
+    // Поверхность — по живым частям (30.11.2026: при уплотнении она сдвигается на месте, LocalSurface.compactInPlace): по
+    // клетке — [0, n), строки смежности и контура — до своих концов; места строк за концом не читаются.
+    val a = st.localSurface
+    fun ints(x: Any, from: Int, to: Int): List<Int> = (x as IntArray).copyOfRange(from, to).toList()
+    for (f in listOf("adjEnd", "boundaryEnd")) if (ints(field(a, f), 0, st.n) != ints(field(surface, f), 0, st.n)) bad.add("surface.$f")
+    if (!(a.radius.copyOf(st.n)).contentEquals(surface.radius.copyOf(st.n))) bad.add("surface.radius")
+    if (!(a.active.copyOf(st.n)).contentEquals(surface.active.copyOf(st.n))) bad.add("surface.active")
+    val rowsOk = (0 until st.n).all { v ->
+        a.start[v] == surface.start[v] && a.adjEnd[v] == surface.adjEnd[v] && a.boundaryEnd[v] == surface.boundaryEnd[v] &&
+            ints(a.adj, a.start[v], a.adjEnd[v]) == ints(surface.adj, surface.start[v], surface.adjEnd[v]) &&
+            ints(a.boundary, a.start[v], a.boundaryEnd[v]) == ints(surface.boundary, surface.start[v], surface.boundaryEnd[v]) &&
+            ints(a.opposite, a.start[v], a.boundaryEnd[v]) == ints(surface.opposite, surface.start[v], surface.boundaryEnd[v])
+    }
+    if (!rowsOk) bad.add("surface.adj/boundary/opposite")
     if (!free.contentEquals(st.isFree)) bad.add("surface.free")
     if (!probe.contentEquals(st.probe)) bad.add("surface.probe")
     if (bad.isNotEmpty()) { println("COMPACT [$label]: фильтр разошёлся с постройкой: $bad"); return false }

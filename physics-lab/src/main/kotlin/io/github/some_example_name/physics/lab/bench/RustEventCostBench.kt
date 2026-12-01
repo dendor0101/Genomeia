@@ -70,6 +70,9 @@ fun main(args: Array<String>) {
     val compactParts = LongArray(8)
     val compactSub = LongArray(io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS.size)
     val blockParts = LongArray(io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS.size)
+    // Части переноса блоков (30.11, шаг 3 «без пересборок мира»; у Rust — операция 161): при переносе полной сборки при
+    // уплотнении нет, и её части остаются от прошлой — печатаются, только если переноса не было (как у EventCostBench).
+    val transferParts = LongArray(io.github.some_example_name.physics.DBG_BLOCK_TRANSFER_PARTS.size)
     var compactMeasured = 0
     fun compactTimed(r: Int): Long {
         var done = false
@@ -79,6 +82,7 @@ fun main(args: Array<String>) {
             for (k in compactParts.indices) compactParts[k] += world.compactPartNs(k)
             for (k in compactSub.indices) compactSub[k] += world.compactSubPartNs(k)
             for (k in blockParts.indices) blockParts[k] += world.blockBuildPartNs(k)
+            for (k in transferParts.indices) transferParts[k] += world.blockTransferPartNs(k)
         }
         return ns
     }
@@ -152,7 +156,12 @@ fun main(args: Array<String>) {
     val cm = maxOf(1, compactMeasured)
     println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / cm) })
     println("EVENT_SUBPARTS уплотнение " + sub.indices.joinToString("; ") { "%s %.2f".format(sub[it], compactSub[it] / 1e6 / cm) })
-    println("EVENT_BLOCKPARTS уплотнение " + blk.indices.joinToString("; ") { "%s %.2f".format(blk[it], blockParts[it] / 1e6 / cm) })
+    val tr = io.github.some_example_name.physics.DBG_BLOCK_TRANSFER_PARTS
+    if (transferParts.any { it > 0L }) {
+        println("EVENT_TRANSFERPARTS уплотнение " + tr.indices.joinToString("; ") { "%s %.2f".format(tr[it], transferParts[it] / 1e6 / cm) })
+    } else {
+        println("EVENT_BLOCKPARTS уплотнение " + blk.indices.joinToString("; ") { "%s %.2f".format(blk[it], blockParts[it] / 1e6 / cm) })
+    }
     println("EVENT_HASH %016x".format(hash))
 }
 

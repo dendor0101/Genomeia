@@ -42,14 +42,20 @@ internal fun BodyState.subLap(k: Int) {
  * их рёбра, треугольники, связи, кости, мышцы и организмы не задевают остальные).
  * Зовётся между тиками. Стоимость — порядка мира: проход по всем массивам и пересборка
  * производного, как при загрузке, но без запекания пар покоя.
+ *
+ * [canonical] — производное полной сборкой, как при загрузке снимка (запись снимка: «известная точка»). Иначе
+ * (удаление тел, закон «всё локально» с 30.11.2026) блоки решателя переезжают с раскраской (BlockTransfer.kt).
  */
-internal fun BodyState.compactWorld(removed: BooleanArray) {
+internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = false) {
     // Отложенные разрывы удалённого тела (removeBody) доигрываются сейчас: тогда в рабочих
     // списках не остаётся его записей, и очередь разрывов пуста.
     var lapT = System.nanoTime()
     fun lap(k: Int) { val now = System.nanoTime(); dbgCompactNs[k] = now - lapT; lapT = now }
     if (tearsPending) rebuildTimed()
     splitDirtyBones()
+    // Блоки — в прежних номерах до самого переноса: дальше их никто не правит (номера списков уже новые).
+    val oldBlocks = if (canonical) null else constraintBlocks
+    constraintBlocks = null
     lap(0)
     val nOld = n
     require(removed.size >= nOld) { "removed — по частице мира" }
@@ -81,26 +87,50 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     subLap(-1)
 
     // --- частицы ---
-    // Новые массивы точно по n, как при загрузке. Сдвиг на месте с прежней ёмкостью (f17ce74c…f0c6fa4e) оставлял массивы
-    // частиц длиннее мира, а с ними каждый тик после уплотнения шёл медленнее (раскладка в памяти, см. growParticleArrays,
-    // 29.11.2026). Значения оставшихся переносятся кусками (KeptRuns): удалённые тела целиком, поэтому кусков — по числу
-    // промежутков между ними, и массив едет System.arraycopy; номера в значениях (кость, мышца, организм) переводятся
-    // отдельным проходом по одному массиву. Итог тот же, что у поштучного pick.
+    // Постоянные — сдвигом на месте с прежней ёмкостью (q; запас — Capacity.particleCapacity, решение автора 29.11): номера
+    // только уменьшаются, поэтому прямой проход безопасен; хвост за новым n — нули, как у новой копии. Необязательные (их
+    // размер у кода — признак «заведён»: ловушки, сон, давление, раздавленные) — новыми массивами точно по n (p).
+    // Значения оставшихся переносятся кусками (KeptRuns): удалённые тела целиком, поэтому кусков — по числу промежутков
+    // между ними, и массив едет System.arraycopy; номера в значениях (кость, мышца, организм) переводятся отдельным
+    // проходом по одному массиву. Итог тот же, что у поштучного pick.
     val pr = KeptRuns().also { it.ofMap(pNew, nOld) }
     fun p(a: FloatArray): FloatArray = if (a.size < nOld) a else FloatArray(nNew).also { pr.copyWithin(a, a.size, it) }
     fun p(a: BooleanArray): BooleanArray = if (a.size < nOld) a else BooleanArray(nNew).also { pr.copyWithin(a, a.size, it) }
     fun p(a: IntArray, values: IntArray? = null): IntArray = if (a.size < nOld) a else
         IntArray(nNew).also { pr.copyWithin(a, a.size, it); if (values != null) remapValues(it, nNew, values) }
-    cellDead = p(cellDead); cellUnborn = p(cellUnborn); cellScale = p(cellScale); cellScaleTarget = p(cellScaleTarget); dragScale = p(dragScale)
-    cellSoftness = p(cellSoftness); cellNoContact = p(cellNoContact); cellGroup = p(cellGroup)
-    cellFiberX = p(cellFiberX); cellFiberY = p(cellFiberY) // волокно мышцы (MuscleFiber.kt)
-    cellGrip = p(cellGrip); gripsDirty = true
-    cellHomeCompliance = p(cellHomeCompliance); cellHomeX = p(cellHomeX); cellHomeY = p(cellHomeY)
-    px = p(px); py = p(py); prevX = p(prevX); prevY = p(prevY); vx = p(vx); vy = p(vy)
-    invMass = p(invMass); restInvMass = p(restInvMass); matchWeight = p(matchWeight)
-    inContact = p(inContact); radius = p(radius); isFree = p(isFree)
-    probe = p(probe); probeAngle = p(probeAngle); crushedCell = p(crushedCell)
-    boneOf = p(boneOf, bNew); boneClusterOf = p(boneClusterOf, bNew); muscleOf = p(muscleOf, mNew); organismOf = p(organismOf, oNew)
+    fun q(a: FloatArray): FloatArray {
+        if (a.size < nOld) return a
+        pr.move(a); java.util.Arrays.fill(a, nNew, nOld, 0.0f); return a
+    }
+    fun q(a: BooleanArray): BooleanArray {
+        if (a.size < nOld) return a
+        pr.move(a); java.util.Arrays.fill(a, nNew, nOld, false); return a
+    }
+    fun q(a: IntArray, values: IntArray? = null): IntArray {
+        if (a.size < nOld) return a
+        pr.move(a)
+        if (values != null) remapValues(a, nNew, values)
+        java.util.Arrays.fill(a, nNew, nOld, 0); return a
+    }
+    cellDead = q(cellDead); cellUnborn = q(cellUnborn); cellScale = q(cellScale); cellScaleTarget = q(cellScaleTarget); dragScale = q(dragScale)
+    // Действующие множители клеток (производное шага мышц) — с клетками, точно по n, как их держит recomputeCellScales;
+    // источник — сосед того же тела, номер переводится. Закон «всё локально» (30.11.2026): уплотнение множители не
+    // пересчитывает; запись снимка (canonical) пересчитывает, как прежде. Массивы не по числу частиц — мир ждёт полного
+    // пересчёта (новое тело до шага, advanceCellScales): ждёт и дальше — пустые, а не прежние, длина которых могла бы
+    // случайно совпасть с новым n.
+    if (!canonical) {
+        if (cellScaleEff.size == nOld && cellScaleSrc.size == nOld) { cellScaleEff = p(cellScaleEff); cellScaleSrc = p(cellScaleSrc, pNew) }
+        else { cellScaleEff = FloatArray(0); cellScaleSrc = IntArray(0) }
+    }
+    cellSoftness = q(cellSoftness); cellNoContact = q(cellNoContact); cellGroup = q(cellGroup)
+    cellFiberX = q(cellFiberX); cellFiberY = q(cellFiberY) // волокно мышцы (MuscleFiber.kt)
+    cellGrip = q(cellGrip); gripsDirty = true
+    cellHomeCompliance = q(cellHomeCompliance); cellHomeX = q(cellHomeX); cellHomeY = q(cellHomeY)
+    px = q(px); py = q(py); prevX = q(prevX); prevY = q(prevY); vx = q(vx); vy = q(vy)
+    invMass = q(invMass); restInvMass = q(restInvMass); matchWeight = q(matchWeight)
+    inContact = q(inContact); radius = q(radius); isFree = q(isFree)
+    probe = q(probe); probeAngle = q(probeAngle); crushedCell = p(crushedCell)
+    boneOf = q(boneOf, bNew); boneClusterOf = q(boneClusterOf, bNew); muscleOf = q(muscleOf, mNew); organismOf = q(organismOf, oNew)
     trapTicks = p(trapTicks); trapOrg = p(trapOrg, oNew); foldTicks = p(foldTicks)
     sleepAnchorX = p(sleepAnchorX); sleepAnchorY = p(sleepAnchorY)
     tickJitterX = p(tickJitterX); tickJitterY = p(tickJitterY)
@@ -114,13 +144,17 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     if (watchCell in 0 until nOld) watchCell = pNew[watchCell]
     trapCrashCell = -1; trapCrashTri = -1
 
-    // --- организмы: ёмкость по числу частиц, как при загрузке; новые массивы, как у частиц, значения — кусками ---
+    // --- организмы: ёмкость по числу частиц, как при загрузке; постоянные — сдвигом на месте, как частицы (номера
+    // организмов тоже только уменьшаются), с прежним запасом; необязательные — новыми точно по n ---
     val orr = KeptRuns().also { it.ofMap(oNew, orgCount) }
     fun o(a: FloatArray): FloatArray = FloatArray(nNew).also { orr.copyWithin(a, a.size, it) }
-    organismSize = IntArray(nNew).also { orr.copyWithin(organismSize, organismSize.size, it) }; organismMass = o(organismMass)
-    flowVX = o(flowVX); flowVY = o(flowVY)
+    fun qo(a: FloatArray): FloatArray { orr.move(a); java.util.Arrays.fill(a, orgNewCount, orgCount, 0.0f); return a }
+    orr.move(organismSize); java.util.Arrays.fill(organismSize, orgNewCount, orgCount, 0)
+    organismMass = qo(organismMass)
+    flowVX = qo(flowVX); flowVY = qo(flowVY)
     if (orgSleepDrift2.size >= orgCount) orgSleepDrift2 = o(orgSleepDrift2)
-    comAccX = FloatArray(nNew); comAccY = FloatArray(nNew)
+    // Накопители центра масс — нули, как у новых массивов прежде.
+    java.util.Arrays.fill(comAccX, 0.0f); java.util.Arrays.fill(comAccY, 0.0f)
     if (orgPrev.isNotEmpty()) { orgPrev = IntArray(nNew); orgSeed = IntArray(nNew) }
     if (orgFlowX.isNotEmpty()) { orgFlowX = FloatArray(nNew); orgFlowY = FloatArray(nNew) }
     organismCount = orgNewCount
@@ -142,14 +176,26 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     // --- рабочие списки: ёмкость по полному описанию, как при загрузке, хвост пуст ---
     subLap(0)
     compactLinks(pNew, eNew)
-    compactConstraints(pNew, eNew, mNew, def.linkCount)
-    compactTriangleList(pNew, tNew, mNew)
+    val conOld = conCount; val triOld = triCount
+    val conRuns = compactConstraints(pNew, eNew, mNew, def.linkCount)
+    val triRuns = compactTriangleList(pNew, tNew, mNew)
+    val maps = oldBlocks?.let {
+        CompactMaps(it, pNew, nOld, IntArray(conOld).also { m -> conRuns.mapInto(m, conOld) },
+            IntArray(triOld).also { m -> triRuns.mapInto(m, triOld) }, bNew, eNew)
+    }
     // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
     // Пометки linkTorn и triInverted переехали значениями; их списки — по ним (rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0
     edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
     collectTornMarks()
     if (triGrowTarget.isNotEmpty()) triGrowTarget = pick(triGrowTarget, tNew, minOf(old.triCount, triGrowTarget.size), def.triCount)
+    // Волокно треугольников — по постоянному номеру: номера переводятся сдвигом вниз на месте (номера только уменьшаются),
+    // хвост — «без волокна», как у ещё не посчитанных (закон «всё локально», 30.11.2026; канонический путь пересчитает).
+    if (!canonical && triFiberById.isNotEmpty()) {
+        val a = triFiberById; val m0 = minOf(a.size, old.triCount)
+        for (id in 0 until m0) { val t2 = tNew[id]; if (t2 >= 0) a[t2] = a[id] }
+        java.util.Arrays.fill(a, minOf(def.triCount, a.size), m0, false)
+    }
     var m = 0
     for (k in 0 until growEdgeN) { val e = eNew[growEdges[k]]; if (e >= 0) growEdges[m++] = e }
     growEdgeN = m
@@ -172,7 +218,7 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
     lap(3)
     restPairs = restPairs?.keep(pNew, nNew)
     sleep.compact(oNew, orgCount, pNew, n)
-    rebuildDerived(localSurface, pNew, ::lap)
+    rebuildDerived(localSurface, pNew, ::lap, maps)
 }
 
 /**
@@ -185,9 +231,10 @@ internal fun BodyState.compactWorld(removed: BooleanArray) {
  *
  * [oldSurface] с [pNew] — строки поверхности переезжают фильтром (уплотнение); null —
  * поверхность считается заново по всем клеткам (загрузка; CompactCheck сверяет, что это
- * одно и то же).
+ * одно и то же). [transfer] — блоки решателя переносом (BlockTransfer.kt), null — полной сборкой.
  */
-internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?, lap: (Int) -> Unit = {}) {
+internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?, lap: (Int) -> Unit = {},
+                                      transfer: CompactMaps? = null) {
     subLap(-1)
     fractureOrientation = FractureOrientation(body, baked)
     conOfEdge = IntArray(baked.edgeCount).also { java.util.Arrays.fill(it, -1) }
@@ -199,7 +246,13 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     // Когда-либо связанные пары — функция описания: все связи без внутрикостных, как при
     // загрузке (fillConstraints). Ключ пары однозначно не раскладывается при миллионе
     // частиц, поэтому не переводится, а строится заново.
-    if (everLinked != null) everLinked = everLinkedOf(body)
+    //
+    // ПРИ ПЕРЕНОСЕ — СБРОС (30.11.2026). Пары нужны только для запекания пар покоя, когда тех нет (сборка касаний с нуля:
+    // TopologyRuntime, BoundaryContacts.reconfigure без restPairs), а после первой сборки касаний пары покоя есть всегда:
+    // новое тело запекает свои по своим связям, уплотнение и снимок их переносят. Пересчёт здесь (сортировка всех пар мира,
+    // A21s 30k — ~10 мс) на биты не влиял. Сброшенные посчитает тот, кому понадобятся (permanentLinkedPairs, если null);
+    // каноническая точка (запись и чтение снимка) считает их, как прежде.
+    everLinked = if (transfer != null) null else if (everLinked != null || contacts != null) everLinkedOf(body) else null
     deadCount = 0
     for (i in 0 until n) if (cellDead[i] && !cellUnborn[i]) deadCount++
     subLap(2)
@@ -209,37 +262,60 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     val surfaceFrom = oldSurface
     // Ёмкость по клетке — как у массивов частиц (они с запасом, Capacity.kt): первое новое тело после уплотнения
     // дописывает поверхность без копии.
-    localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
-        config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
-    if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
+    if (transfer != null && surfaceFrom != null) {
+        // Перенос (закон «всё локально», 30.11.2026): та же поверхность, строки — вниз на месте (LocalSurface.compactInPlace).
+        surfaceFrom.compactInPlace(baked, body, boneOf, cellDead, radius, isFree, probe, pNew!!, transfer.nOld)
+        localSurface = surfaceFrom
+    } else {
+        localSurface = LocalSurface(body, baked, boneOf, cellDead, radius, CONTACT_SCALE,
+            config.contacts.CONTACT_SEAL, PROBE_ANGLE_EPS, isFree, probe, probeOn, capacity = px.size)
+        if (surfaceFrom != null) localSurface.compactFrom(surfaceFrom, pNew!!) else for (v in 0 until n) localSurface.update(v)
+    }
     subLap(3)
-    localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
-    // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
-    // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
-    // состава, ни порядка. Внутренних клеток — почти все.
-    val vs = baked.vertStart; val ve = baked.vertEdge; val use = baked.triUse; val edgeDead = baked.edgeDead
-    for (v in 0 until n) {
-        var surface = false
-        for (s in vs[v] until vs[v + 1]) { val e = ve[s]; if (!edgeDead[e] && use[e] <= 1) { surface = true; break } }
-        if (surface) localBoundary.updateVertex(v)
+    val use = baked.triUse
+    if (transfer != null) {
+        // Уплотнение по закону «всё локально» — контур переезжает в порядке сборки с нуля (LocalBoundaryConstraints.compactFrom).
+        localBoundary.compactFrom(baked, body, boneOf, transfer.pNew, transfer.nOld, transfer.eNew)
+    } else {
+        localBoundary = LocalBoundaryConstraints(body, baked, boneOf, edgeCapacity = baked.edgeDead.size, cellCapacity = px.size)
+        // Клетке без живого ребра на одном треугольнике или без треугольников updateVertex
+        // ничего не добавит — ни ребра контура, ни изгиба, ни лоскута; пропуск не меняет ни
+        // состава, ни порядка. Внутренних клеток — почти все.
+        val vs = baked.vertStart; val ve = baked.vertEdge; val edgeDead = baked.edgeDead
+        for (v in 0 until n) {
+            var surface = false
+            for (s in vs[v] until vs[v + 1]) { val e = ve[s]; if (!edgeDead[e] && use[e] <= 1) { surface = true; break } }
+            if (surface) localBoundary.updateVertex(v)
+        }
     }
     syncBoundaryArrays()
     baked.clearDirty()
     subLap(4)
     lap(4)
-    localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
-        restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
-    for (c in 0 until conCount) {
-        conBoundary[c] = !baked.edgeDead[conEdge[c]] && use[conEdge[c]] <= 1
-        conTendon[c] = (muscleOf[conA[c]] >= 0) != (muscleOf[conB[c]] >= 0)
+    if (transfer == null) {
+        localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
+            restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
+        for (c in 0 until conCount) {
+            conBoundary[c] = !baked.edgeDead[conEdge[c]] && use[conEdge[c]] <= 1
+            conTendon[c] = (muscleOf[conA[c]] >= 0) != (muscleOf[conB[c]] >= 0)
+        }
+        rebuildBoundaryLinkLimits()
+    } else {
+        // Перенос (закон «всё локально», 30.11.2026): массивы организмов сдвинуты на месте — компоненты те же, с новой
+        // топологией; граница и сухожилие переехали со связями (compactConstraints); общий список пределов контура —
+        // перенумерацией и отбором с сортировкой (BoundaryLinkLimits.normalize): ровно то, что дала бы пересборка, без
+        // прохода по всем связям мира.
+        localComponents.compactTo(baked, organismCount, organismOf)
+        boundaryLinkLimits.remap(transfer.conNew)
+        boundaryLinkLimits.normalize { c -> !conDead[c] && conBoundary[c] && !sleep.isAsleep(organismOf[conA[c]]) }
     }
-    rebuildBoundaryLinkLimits()
     lap(5)
     val ct = contacts
     if (ct != null) {
         ct.resize(n, radius)
+        // Поверхность при переносе — та же, на месте: касания делят с ней массивы, строки ей не затирать (fromSurface).
         ct.reconfigure(conA, conB, conCount, boundA, boundB, boundCount, boundOpp,
-            body.x, body.y, probeCells(), cellDead, restPairs, everLinked)
+            body.x, body.y, probeCells(), cellDead, restPairs, everLinked, fromSurface = transfer != null)
         ct.attachSurface(localSurface)
         ct.organismOf = organismOf
         ct.noContact = cellNoContact
@@ -250,13 +326,18 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     applyNoContact()
     lap(6)
     subLap(-1)
-    // Множители связей и треугольников — по нынешним множителям клеток (списки новые).
-    // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само.
-    fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
-        if (a.size >= need) a.also { java.util.Arrays.fill(it, 0, live, 1f) } else FloatArray(need) { 1f }
-    conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
-    conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
-    recomputeCellScales()
+    // Множители связей и треугольников — по нынешним множителям клеток (загрузка снимка и запись — «известная точка»).
+    // На месте, по живой длине (29.11.2026): массивы с запасом ёмкости, места за длиной новое тело пишет само. При
+    // переносе (закон «всё локально», 30.11.2026) они уже переехали со своими записями (compactConstraints,
+    // compactTriangleList), действующие множители клеток — с клетками: пересчёта нет (между тиками это те же значения —
+    // кольца ведут их по месту, плавность к концу тика пуста; BlockTransferOracleTest сверяет).
+    if (transfer == null) {
+        fun ones(a: FloatArray, need: Int, live: Int): FloatArray =
+            if (a.size >= need) a.also { java.util.Arrays.fill(it, 0, live, 1f) } else FloatArray(need) { 1f }
+        conCellScale = ones(conCellScale, conA.size, conCount); triCellScale = ones(triCellScale, triA.size, triCount)
+        conSoftness = ones(conSoftness, conA.size, conCount); triSoftness = ones(triSoftness, triA.size, triCount)
+        recomputeCellScales()
+    }
     // Черновики подшага (mark пишет их до чтения): тот же объект под новое n, если плечо то же (29.11.2026).
     val arm = SPIN_MIN_ARM * linkScale
     val im = internalMom
@@ -264,7 +345,7 @@ internal fun BodyState.rebuildDerived(oldSurface: LocalSurface?, pNew: IntArray?
     subLap(5)
     planSweepLazily()
     constraintBlocks = null
-    initializeConstraintBlocks()
+    if (transfer != null) transferConstraintBlocks(transfer.blocks, transfer) else initializeConstraintBlocks()
     subLap(6)
     // Номера рёбер новые (уплотнение) или прочитаны заново (снимок): указатель временных связей роста — заново.
     rebuildTempRetire()
@@ -336,8 +417,8 @@ private fun BodyState.compactLinks(pNew: IntArray, eNew: IntArray) {
     lnkCount = runs.kept
 }
 
-/** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. */
-private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: IntArray, cap: Int) {
+/** Связи решателя оставшихся тел: длина покоя, пластика, смерть и дорастание едут с ними. Куски — для переноса блоков. */
+private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: IntArray, cap: Int): KeptRuns {
     val grow = if (conGrowTarget.isNotEmpty()) FloatArray(cap) else conGrowTarget
     val growAge = if (conGrowAge.isNotEmpty()) ByteArray(cap) else conGrowAge
     val holdOn = conHold.isNotEmpty()
@@ -352,6 +433,11 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
         runs.add(f, c - f)
     }
     runs.move(conRest); runs.move(conDead); runs.move(linkTorn)
+    // Множитель мышцы, мягкость и волокно связи — с ней (закон «всё локально», 30.11.2026; в каноническом пути — записи
+    // снимка — их потом пересчитывает rebuildDerived). Волокно — по числу связей описания (ensureFiberSize).
+    if (conCellScale.size >= count) runs.move(conCellScale)
+    if (conSoftness.size >= count) runs.move(conSoftness)
+    if (fibersOn) { ensureFiberSize(); runs.move(conFiberC2) }
     // Выдержка: место за длиной массива — ноль, как поштучное «если запись в массиве».
     if (holdOn) runs.moveWithin(conHold, conHold.size)
     if (grow.isNotEmpty()) runs.copyWithin(conGrowTarget, conGrowTarget.size, grow)
@@ -361,13 +447,17 @@ private fun BodyState.compactConstraints(pNew: IntArray, eNew: IntArray, mNew: I
     val m = runs.kept
     if (holdOn) java.util.Arrays.fill(conHold, m, conHold.size, 0)
     conGrowTarget = grow; conGrowAge = growAge
-    // Граница и сухожилие — заново по оставшимся (rebuildDerived); прежде — новые массивы, хвост — false.
-    java.util.Arrays.fill(conBoundary, false); java.util.Arrays.fill(conTendon, false)
+    // Граница и сухожилие связи — с ней (закон «всё локально», 30.11.2026): границу ведёт по месту
+    // updateBoundaryLinkLimit, сухожилие — свойство её концов. В каноническом пути (запись снимка) их потом считает заново
+    // rebuildDerived; места за длиной новое тело пишет само.
+    if (conBoundary.size >= count) runs.move(conBoundary)
+    if (conTendon.size >= count) runs.move(conTendon)
     conCount = m
+    return runs
 }
 
-/** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. */
-private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray) {
+/** Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и пластика едут с ними. Куски — для переноса блоков. */
+private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: IntArray): KeptRuns {
     val holdOn = triHold.isNotEmpty()
     val runs = KeptRuns()
     val tA = triA; val ids = triId
@@ -380,6 +470,9 @@ private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: 
         runs.add(f, t - f)
     }
     runs.move(triRestArea2); runs.move(triInverted)
+    // Множитель мышцы и мягкость треугольника — с ним (как у связей в compactConstraints).
+    if (triCellScale.size >= count) runs.move(triCellScale)
+    if (triSoftness.size >= count) runs.move(triSoftness)
     if (holdOn) runs.moveWithin(triHold, triHold.size)
     runs.moveMapped(triA, pNew); runs.moveMapped(triB, pNew); runs.moveMapped(triC, pNew)
     runs.moveMapped(triId, tNew); runs.moveMappedKeepNegative(triMuscle, mNew)
@@ -387,6 +480,7 @@ private fun BodyState.compactTriangleList(pNew: IntArray, tNew: IntArray, mNew: 
     java.util.Arrays.fill(triInverted, m, triInverted.size, false)
     if (holdOn) java.util.Arrays.fill(triHold, m, triHold.size, 0)
     triCount = m
+    return runs
 }
 
 /** Номера в значениях [a] на [0, count) — по карте [values]; −1 остаётся −1 (кость, мышца, организм частицы). */
@@ -427,6 +521,12 @@ internal class KeptRuns {
             while (i < size && map[i] >= 0) i++
             add(f, i - f)
         }
+    }
+
+    /** Карта номеров на [0, size): [dst][прежний] — новый или −1 (перенос блоков решателя, BlockTransfer.kt). */
+    fun mapInto(dst: IntArray, size: Int) {
+        java.util.Arrays.fill(dst, 0, size, -1)
+        for (k in 0 until count) { val f = from[k]; val t = to[k]; for (j in 0 until len[k]) dst[f + j] = t + j }
     }
 
     /** Массив любого примитивного типа — кусками вниз. */
@@ -531,11 +631,16 @@ internal fun BodyState.everLinkedOf(def: BodyDefinition): LinkedPairs {
 /**
  * Пары покоя оставшихся частиц: строки по частице в прежнем порядке, с новыми номерами.
  * Пары покоя бывают только внутри тела, поэтому строка оставшейся частицы целиком остаётся.
+ *
+ * НА МЕСТЕ (30.11.2026, шаг 3 «без пересборок мира»): пары сдвигаются вниз в тех же массивах (место пары только
+ * уменьшается, а проход идёт по возрастанию — каждое место прочитано до записи), ёмкость прежняя, освободившийся хвост —
+ * нули, как у новых массивов прежде. Новыми заводились пять массивов на все пары мира (~6 на частицу).
  */
 private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
     // Живые длины n и total: массивы пар — с запасом ёмкости (appendRestPairs).
     val nOld = n
-    val sNew = IntArray(total) { -1 }
+    val totalOld = total
+    val sNew = IntArray(totalOld) { -1 }
     val st = IntArray(nNew + 1)
     var total = 0
     for (i in 0 until nOld) {
@@ -544,12 +649,17 @@ private fun RestPairs.keep(pNew: IntArray, nNew: Int): RestPairs {
         for (s in start[i] until start[i + 1]) if (pNew[other[s]] >= 0) sNew[s] = total++
         st[j + 1] = total
     }
-    val o = IntArray(total); val mi = IntArray(total)
-    val dd = FloatArray(total); val di = FloatArray(total); val ev = BooleanArray(total)
-    for (s in 0 until this.total) {
+    val o = other; val mi = mirror; val dd = d2; val di = dist; val ev = ever
+    lengthsBeforeLoop(sNew.size or o.size or mi.size or dd.size or di.size or ev.size or pNew.size)
+    for (s in 0 until totalOld) {
         val k = sNew[s]
         if (k < 0) continue
-        o[k] = pNew[other[s]]; mi[k] = sNew[mirror[s]]; dd[k] = d2[s]; di[k] = dist[s]; ev[k] = ever[s]
+        o[k] = pNew[o[s]]; mi[k] = sNew[mi[s]]; dd[k] = dd[s]; di[k] = di[s]; ev[k] = ev[s]
     }
-    return RestPairs(st, o, mi, dd, di, ev)
+    java.util.Arrays.fill(o, total, totalOld, 0); java.util.Arrays.fill(mi, total, totalOld, 0)
+    java.util.Arrays.fill(dd, total, totalOld, 0f); java.util.Arrays.fill(di, total, totalOld, 0f)
+    java.util.Arrays.fill(ev, total, totalOld, false)
+    System.arraycopy(st, 0, start, 0, nNew + 1)
+    java.util.Arrays.fill(start, nNew + 1, nOld + 1, 0)
+    return RestPairs(start, o, mi, dd, di, ev, nNew, total)
 }

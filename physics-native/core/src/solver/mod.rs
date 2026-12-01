@@ -1,6 +1,7 @@
 //! Решатель: стадии подшага, блоки и швы, куски проходов, мышцы, среда, учёт импульса, сон
 //! (`physics/.../solver/*.kt`).
 
+pub mod block_transfer;
 pub mod blocks;
 pub mod blocks_oracle;
 pub mod bones;

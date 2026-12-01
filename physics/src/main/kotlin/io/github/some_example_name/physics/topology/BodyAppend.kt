@@ -235,8 +235,7 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // Новые вершины обновлены целиком, вместе с пометками нерождённых рёбер.
     if (born != null) baked.clearDirty()
     lap(8)
-    // Компоненты держат ссылки на массивы по частицам: заново, если массивы переехали (сейчас — на каждом теле, см.
-    // growParticleArrays).
+    // Компоненты держат ссылки на массивы по частицам: заново — только если массивы переехали (кончился запас).
     if (particlesMoved) localComponents = LocalComponents(baked, organismOf, organismSize, organismMass,
         restInvMass, cellDead, flowVX, flowVY, organismCount, sleep)
     else localComponents.count = organismCount
@@ -280,35 +279,41 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
 
 /**
  * Массивы по частицам и по организмам — до нового числа частиц; новые элементы по умолчанию. Возвращает, завёл ли
- * он новые массивы (тогда держатели ссылок — LocalComponents — заводятся заново); сейчас — всегда.
+ * он новые массивы (тогда держатели ссылок — LocalComponents — заводятся заново).
  *
- * ТОЧНО ПО n, НОВЫМИ МАССИВАМИ И В ПРЕЖНЕМ ПОРЯДКЕ, БЕЗ ЗАПАСА ЁМКОСТИ (29.11.2026). Запас (1.5×, Capacity.kt) у этих
- * массивов был с eaf60b63 и экономил на новом теле ~6 мс (A21s, 30k), но мир после рождений с ним считал КАЖДЫЙ тик
- * медленнее: Galaxy A21s, настоящие геномы (genomeBench 20000 7 60 300 one, 22 тыс. клеток, 40 тел через addBody,
- * сборки вперемешку в одном процессе) — 198.4 → 236.9 мс на тик (×1.19), сильнее всего проходы по частицам
- * («восстановление скоростей» ×1.53, «скорости и среда» ×1.49). Опыты на временных сборках: весь запас выключен —
- * ×1.03, точно только эти массивы — ×1.04 (проходы по частицам ×0.92–1.02), блоки решателя заново при новом теле, а
- * запас оставлен — ×1.04, но проходы по частицам по-прежнему ×1.3. Причина — раскладка массивов в памяти (ART кладёт
- * большие массивы с начала страницы, см. ArrayHeaders.kt); у списков, касаний и топологии запас не мешает.
+ * ПОСТОЯННЫЕ — С ЗАПАСОМ ЁМКОСТИ (particleCapacity, Capacity.kt): копия всего мира — только когда запас кончился, иначе
+ * пишется лишь место нового тела [n0, n). История: запас 1.5× был с eaf60b63, 29.11 его сняли — на Galaxy A21s мир после
+ * рождений с ним считал КАЖДЫЙ тик медленнее (genomeBench 20000 7 60 300 one: 198.4 → 236.9 мс, ×1.19; проходы по
+ * частицам ×1.5; причина — раскладка больших массивов в памяти ART, ArrayHeaders.kt), а точная копия стоила проход по
+ * миру на каждое тело (S24 100k — 16–28 мс). На S24 тот же запас тик не замедлил (21.9 → 21.6 мс); на телефонах в игре
+ * считает Rust. Решение автора 29.11 вечером — запас вернуть и замерить на всех устройствах.
+ *
+ * Необязательные (ловушки, сон, давление, раздавленные, прежние организмы, запас среды) — точно по n: их размер у кода —
+ * признак «заведён» и «сбросить при смене n», а запас изменил бы эти решения и биты.
  */
 private fun BodyState.growParticleArrays(n0: Int): Boolean {
-    cellDead = cellDead.copyOf(n); cellUnborn = cellUnborn.copyOf(n)
-    cellScale = cellScale.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1f) }
-    cellScaleTarget = cellScaleTarget.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1f) }
-    cellSoftness = cellSoftness.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1f) }
-    cellFiberX = cellFiberX.copyOf(n); cellFiberY = cellFiberY.copyOf(n) // волокно мышцы: у новых — нет, пока не задано
-    cellNoContact = cellNoContact.copyOf(n)
-    cellGroup = cellGroup.copyOf(n)
-    cellGrip = cellGrip.copyOf(n)
-    cellHomeCompliance = cellHomeCompliance.copyOf(n); cellHomeX = cellHomeX.copyOf(n); cellHomeY = cellHomeY.copyOf(n)
-    dragScale = dragScale.copyOf(n).also { java.util.Arrays.fill(it, n0, n, 1.0f) }
-    px = px.copyOf(n); py = py.copyOf(n); prevX = prevX.copyOf(n); prevY = prevY.copyOf(n)
-    vx = vx.copyOf(n); vy = vy.copyOf(n)
-    invMass = invMass.copyOf(n); restInvMass = restInvMass.copyOf(n); matchWeight = matchWeight.copyOf(n)
-    inContact = inContact.copyOf(n)
-    boneOf = boneOf.copyOf(n); boneClusterOf = boneClusterOf.copyOf(n); muscleOf = muscleOf.copyOf(n)
-    radius = radius.copyOf(n); isFree = isFree.copyOf(n)
-    probe = probe.copyOf(n); probeAngle = probeAngle.copyOf(n)
+    val cap = particleCapacity(px.size, n)
+    val grown = cap > px.size
+    cellDead = cellDead.atLeast(cap); cellUnborn = cellUnborn.atLeast(cap)
+    cellScale = cellScale.atLeast(cap); cellScaleTarget = cellScaleTarget.atLeast(cap); cellSoftness = cellSoftness.atLeast(cap)
+    cellFiberX = cellFiberX.atLeast(cap); cellFiberY = cellFiberY.atLeast(cap) // волокно мышцы: у новых — нет, пока не задано
+    cellNoContact = cellNoContact.atLeast(cap); cellGroup = cellGroup.atLeast(cap); cellGrip = cellGrip.atLeast(cap)
+    cellHomeCompliance = cellHomeCompliance.atLeast(cap); cellHomeX = cellHomeX.atLeast(cap); cellHomeY = cellHomeY.atLeast(cap)
+    dragScale = dragScale.atLeast(cap)
+    px = px.atLeast(cap); py = py.atLeast(cap); prevX = prevX.atLeast(cap); prevY = prevY.atLeast(cap)
+    vx = vx.atLeast(cap); vy = vy.atLeast(cap)
+    invMass = invMass.atLeast(cap); restInvMass = restInvMass.atLeast(cap); matchWeight = matchWeight.atLeast(cap)
+    inContact = inContact.atLeast(cap)
+    boneOf = boneOf.atLeast(cap); boneClusterOf = boneClusterOf.atLeast(cap); muscleOf = muscleOf.atLeast(cap)
+    radius = radius.atLeast(cap); isFree = isFree.atLeast(cap)
+    probe = probe.atLeast(cap); probeAngle = probeAngle.atLeast(cap)
+    // Место нового тела — значения по умолчанию, как у copyOf прежде (за живой длиной запас чист — его держат нулями
+    // уплотнение и сброс, — но место ставится явно: дописывание не зависит от того, откуда взялся запас).
+    for (a in arrayOf(cellDead, cellUnborn, cellNoContact, inContact, isFree, probe)) java.util.Arrays.fill(a, n0, n, false)
+    for (a in arrayOf(cellFiberX, cellFiberY, cellGrip, cellHomeCompliance, cellHomeX, cellHomeY, px, py, prevX, prevY,
+            vx, vy, invMass, restInvMass, matchWeight, radius, probeAngle)) java.util.Arrays.fill(a, n0, n, 0.0f)
+    for (a in arrayOf(cellScale, cellScaleTarget, cellSoftness, dragScale)) java.util.Arrays.fill(a, n0, n, 1.0f)
+    for (a in arrayOf(cellGroup, boneOf, boneClusterOf, muscleOf)) java.util.Arrays.fill(a, n0, n, 0)
     crushedCell = crushedCell.copyOf(n)
     if (trapTicks.size == n0) trapTicks = trapTicks.copyOf(n)
     if (trapOrg.size == n0) trapOrg = trapOrg.copyOf(n).also { java.util.Arrays.fill(it, n0, n, -1) }
@@ -317,14 +322,16 @@ private fun BodyState.growParticleArrays(n0: Int): Boolean {
         sleepAnchorX = sleepAnchorX.copyOf(n); sleepAnchorY = sleepAnchorY.copyOf(n)
         orgSleepDrift2 = orgSleepDrift2.copyOf(n)
     }
-    // По организмам: ёмкость по числу частиц, как в buildOrganisms.
-    organismOf = organismOf.copyOf(n); orgQueue = IntArray(n)
+    // По организмам: ёмкость по числу частиц, как в buildOrganisms; постоянные — с тем же запасом.
+    organismOf = organismOf.atLeast(cap); orgQueue = orgQueue.atLeast(cap)
     if (orgPrev.size >= n0) { orgPrev = orgPrev.copyOf(n); orgSeed = orgSeed.copyOf(n) }
-    organismSize = organismSize.copyOf(n); organismMass = organismMass.copyOf(n)
-    flowVX = flowVX.copyOf(n); flowVY = flowVY.copyOf(n)
-    comAccX = comAccX.copyOf(n); comAccY = comAccY.copyOf(n)
+    organismSize = organismSize.atLeast(cap); organismMass = organismMass.atLeast(cap)
+    flowVX = flowVX.atLeast(cap); flowVY = flowVY.atLeast(cap)
+    comAccX = comAccX.atLeast(cap); comAccY = comAccY.atLeast(cap)
+    for (a in arrayOf(organismOf, organismSize)) java.util.Arrays.fill(a, n0, n, 0)
+    for (a in arrayOf(organismMass, flowVX, flowVY, comAccX, comAccY)) java.util.Arrays.fill(a, n0, n, 0.0f)
     if (orgFlowX.size >= n0) { orgFlowX = orgFlowX.copyOf(n); orgFlowY = orgFlowY.copyOf(n) }
-    return true
+    return grown
 }
 
 /** Поза покоя кости [b] — те же шаги, что buildBoneRestPose для одного кластера. */

@@ -322,6 +322,9 @@ pub struct BodyState {
     pub dbg_compact_ns: [u64; 8],
     pub dbg_compact_sub_ns: [u64; 8],
     pub dbg_block_build_ns: [u64; 8],
+    /// Части последнего переноса блоков при уплотнении (`dbgBlockTransferNs`, `DBG_BLOCK_TRANSFER_PARTS` в
+    /// BlockTransfer.kt; solver/block_transfer.rs). Только время.
+    pub dbg_block_transfer_ns: [u64; 8],
     pub dbg_lap_t: u64,
     pub dbg_sub_t: u64,
 
@@ -643,6 +646,7 @@ impl BodyState {
             dbg_compact_ns: [0; 8],
             dbg_compact_sub_ns: [0; 8],
             dbg_block_build_ns: [0; 8],
+            dbg_block_transfer_ns: [0; 8],
             dbg_lap_t: 0,
             dbg_sub_t: 0,
             temp_retire_start: Vec::new(),

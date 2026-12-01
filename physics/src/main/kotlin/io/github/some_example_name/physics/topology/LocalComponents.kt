@@ -2,7 +2,7 @@ package io.github.some_example_name.physics
 
 /** После удаления ребра меняется только меньший из отделившихся кусков. ID остальных стабильны. */
 class LocalComponents(
-    private val topology: BakedTopology,
+    private var topology: BakedTopology,
     private val of: IntArray,
     private val size: IntArray,
     private val mass: FloatArray,
@@ -17,6 +17,16 @@ class LocalComponents(
     private val frontA = IntArray(of.size)
     private val frontB = IntArray(of.size)
     private var stamp = 0
+
+    /**
+     * Мир уплотнён (перенос, шаг 3 «без пересборок мира», 30.11.2026): массивы организмов и клеток — те же объекты (сдвиг
+     * на месте), поэтому компоненты переживают уплотнение; меняются топология и число организмов. Метки обхода [seen] —
+     * номера прежних обходов, меньше следующего: от старых номеров клеток в них вреда нет.
+     */
+    internal fun compactTo(topology: BakedTopology, count: Int, of: IntArray) {
+        if (DEBUG_CHECKS) check(of === this.of) { "компоненты организмов — на прежнем массиве организмов" }
+        this.topology = topology; this.count = count
+    }
 
     /** Клетка родилась (рост тела): снова считается в размере и массе своего организма. */
     fun addCell(v: Int) {

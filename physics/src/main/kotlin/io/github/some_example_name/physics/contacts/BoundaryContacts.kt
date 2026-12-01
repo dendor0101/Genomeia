@@ -1006,18 +1006,30 @@ class BoundaryContacts(
         restPairs: RestPairs?,
         /** Пары, связанные на ЦЕЛОМ теле. Нужны, только если restPairs не передан. */
         everLinked: LinkedPairs?,
+        /**
+         * Смежность и контур клеток сразу заменит поверхность (attachSurface после вызова), и её массивы живут дальше
+         * (уплотнение на месте, LocalSurface.compactInPlace, 30.11.2026): сюда ничего не пишется, иначе затёрлась бы
+         * поверхность, с которой касания делят массивы. Смежность по связям, которая нужна внутри вызова (одинокая
+         * клетка, пары покоя: «связаны ли» и prevDeg), строится, как прежде, но в свой черновик [cfgAdj]; строки контура
+         * здесь никто не читает — их не строим. Итог тот же (отпечаток стенда событий; без черновика «связаны ли» читало
+         * чужие строки, и биты расходились).
+         */
+        fromSurface: Boolean = false,
     ) {
         var tCfg = System.nanoTime()
         fun cfgLap(k: Int) { val now = System.nanoTime(); cfgNs[k] += now - tCfg; tCfg = now }
         adjStart = IntArray(n + 1)
         adjEnd = IntArray(n)
-        bndStart = IntArray(n + 1); bndEnd = IntArray(n)
+        if (!fromSurface) { bndStart = IntArray(n + 1); bndEnd = IntArray(n) }
         val deg = cfgDeg
         java.util.Arrays.fill(deg, 0)
         for (c in 0 until conCount) { deg[conA[c]]++; deg[conB[c]]++ }
         adjStart[0] = 0
         for (i in 0 until n) adjStart[i + 1] = adjStart[i] + deg[i]
-        if (adj.size < adjStart[n]) adj = IntArray(adjStart[n] * 2)
+        if (fromSurface) {
+            if (cfgAdj.size < adjStart[n]) cfgAdj = IntArray(grownCapacity(cfgAdj.size, adjStart[n]))
+            adj = cfgAdj
+        } else if (adj.size < adjStart[n]) adj = IntArray(adjStart[n] * 2)
         System.arraycopy(adjStart, 0, deg, 0, n)
         for (c in 0 until conCount) {
             adj[deg[conA[c]]++] = conB[c]
@@ -1049,11 +1061,11 @@ class BoundaryContacts(
         // Радиус контакта — половина самого длинного граничного ребра клетки,
         // с запасом. См. contactRadius: круги соседей по контуру обязаны
         // перекрываться, иначе в мембране остаётся щель.
-        // Граничные рёбра каждой клетки — для поиска пробоя, см. findPierce.
-        if (bndStart.size != n + 1) bndStart = IntArray(n + 1)
-        java.util.Arrays.fill(bndStart, 0)
-        for (e in 0 until boundCount) { bndStart[boundA[e]]++; bndStart[boundB[e]]++ }
-        run {
+        // Граничные рёбра каждой клетки — для поиска пробоя, см. findPierce. Из поверхности — её же (fromSurface).
+        if (!fromSurface) {
+            if (bndStart.size != n + 1) bndStart = IntArray(n + 1)
+            java.util.Arrays.fill(bndStart, 0)
+            for (e in 0 until boundCount) { bndStart[boundA[e]]++; bndStart[boundB[e]]++ }
             var acc = 0
             for (i in 0 until n) { val d = bndStart[i]; bndStart[i] = acc; acc += d }
             bndStart[n] = acc
@@ -1067,8 +1079,8 @@ class BoundaryContacts(
                 bndOpp[fill[boundB[e]]] = boundOpp[e]
                 bndOther[fill[boundB[e]]++] = boundA[e]
             }
+            for (i in 0 until n) bndEnd[i] = bndStart[i + 1]
         }
-        for (i in 0 until n) bndEnd[i] = bndStart[i + 1]
         cfgLap(1)
         java.util.Arrays.fill(contactRadius, 0.0f)
         for (e in 0 until boundCount) {
@@ -1199,28 +1211,32 @@ class BoundaryContacts(
         this.radius = radius
         // Массивы — с прежней ёмкостью (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы
         // их все заново (grow). Содержимое — с нуля, как прежде; живая длина — n.
+        //
+        // ТЕ ЖЕ ОБЪЕКТЫ (30.11.2026, «без пересборок мира»): массив этой ёмкости заполняется на месте значением нового
+        // (нули, у меток −1), а не заводится заново; сетки — очисткой (её же делает каждая полная пересборка сетки), список
+        // повреждений — пустым. На телефоне выделение двух десятков массивов на весь мир стоило дороже заполнения.
         val cap = maxOf(newN, contactRadius.size)
-        contactRadius = FloatArray(cap)
-        bpX = FloatArray(cap); bpY = FloatArray(cap); bpSweep = FloatArray(cap)
-        mark = IntArray(cap)
-        toi = FloatArray(cap); ccdParent = IntArray(cap)
-        islM = FloatArray(cap); islX = FloatArray(cap); islY = FloatArray(cap)
-        frcX = FloatArray(cap); frcY = FloatArray(cap); frcW = FloatArray(cap)
-        frcS = FloatArray(cap); frcZ = IntArray(cap)
-        frcStamp = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        damage = ContactDamageCandidates(cap); startDeep = ContactDamageCandidates(cap)
-        onBound = BooleanArray(cap)
-        vertSlot = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        verts = IntArray(cap)
-        prevRadius = FloatArray(cap); prevBound = BooleanArray(cap); prevDeg = IntArray(cap)
-        cfgDeg = IntArray(cap + 1)
-        movedMark = IntArray(cap)
-        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — новые (полная пересборка ниже).
-        pendingMark = BooleanArray(cap); pendingN = 0; isMover = BooleanArray(cap); moverCount = 0
+        contactRadius = contactRadius.refilled(cap)
+        bpX = bpX.refilled(cap); bpY = bpY.refilled(cap); bpSweep = bpSweep.refilled(cap)
+        mark = mark.refilled(cap)
+        toi = toi.refilled(cap); ccdParent = ccdParent.refilled(cap)
+        islM = islM.refilled(cap); islX = islX.refilled(cap); islY = islY.refilled(cap)
+        frcX = frcX.refilled(cap); frcY = frcY.refilled(cap); frcW = frcW.refilled(cap)
+        frcS = frcS.refilled(cap); frcZ = frcZ.refilled(cap)
+        frcStamp = frcStamp.refilled(cap, -1)
+        damage.grow(cap); startDeep.grow(cap)
+        onBound = onBound.refilled(cap)
+        vertSlot = vertSlot.refilled(cap, -1)
+        verts = verts.refilled(cap)
+        prevRadius = prevRadius.refilled(cap); prevBound = prevBound.refilled(cap); prevDeg = prevDeg.refilled(cap)
+        cfgDeg = cfgDeg.refilled(cap + 1)
+        movedMark = movedMark.refilled(cap)
+        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — пустые (полная пересборка ниже).
+        pendingMark = pendingMark.refilled(cap); pendingN = 0; isMover = isMover.refilled(cap); moverCount = 0
         inStatic = BooleanArray(0); inStaticAny = false; staticCount = 0
-        staticGrid = AnchoredContactGrid(cap)
+        staticGrid = staticGrid.emptyFor(cap)
         radiusMinimum = ContactRadiusMinimum(newN)
-        shards = Array(shards.size) { AnchoredContactGrid(cap) }
+        shards = Array(shards.size) { shards[it].emptyFor(cap) }
         parallelCandidates = null; parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
         // Тёплый старт (необязательный) — множители прошлых подшагов по парам: после
@@ -1334,6 +1350,8 @@ class BoundaryContacts(
     val cfgNs = LongArray(4)
 
     private var cfgDeg = IntArray(n + 1)
+    /** Черновик смежности по связям для reconfigure(fromSurface): пишется до чтения, живёт между уплотнениями (30.11.2026). */
+    private var cfgAdj = IntArray(0)
 
     /** Разбор: пара последнего maxPenetration. */
     var worstI = -1
@@ -4124,3 +4142,12 @@ class RestPairs(
 }
 
 
+
+/**
+ * Массив на [cap] мест с содержимым нового ([value]; у Float и Boolean — нули): тот же объект, если он этой длины, — заполнение
+ * на месте вместо выделения (BoundaryContacts.resize при уплотнении, 30.11.2026).
+ */
+internal fun FloatArray.refilled(cap: Int): FloatArray = if (size == cap) also { java.util.Arrays.fill(it, 0.0f) } else FloatArray(cap)
+internal fun BooleanArray.refilled(cap: Int): BooleanArray = if (size == cap) also { java.util.Arrays.fill(it, false) } else BooleanArray(cap)
+internal fun IntArray.refilled(cap: Int, value: Int = 0): IntArray =
+    if (size == cap) also { java.util.Arrays.fill(it, value) } else IntArray(cap).also { if (value != 0) java.util.Arrays.fill(it, value) }

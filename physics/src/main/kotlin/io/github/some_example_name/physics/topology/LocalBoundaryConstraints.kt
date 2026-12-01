@@ -21,6 +21,39 @@ class VertexPairs(n: Int, private val vertexInBlock: Boolean = false, capacity: 
         head = head.atLeast(grownCapacity(head.size, n)); java.util.Arrays.fill(head, cells, n, -1)
         cells = n
     }
+
+    /**
+     * МИР УПЛОТНЁН (перенос, шаг 3 «без пересборок мира», 30.11.2026): пары оставшихся клеток — в новых номерах ([pNew];
+     * клеток было [nOld], стало [nNew]) и в порядке сборки с нуля (updateVertex по возрастанию клеток): по клетке-вершине, у
+     * клетки — в порядке добавления (её список обратный: add кладёт в голову). Ёмкость прежняя; места за числом пар не
+     * читаются (остатки там — как у живой структуры после clear). Блоки отключены: раскладку переносит уплотнение
+     * (BlockTransfer.kt).
+     */
+    internal fun compactFrom(pNew: IntArray, nOld: Int, nNew: Int) {
+        val m0 = count
+        val order = IntArray(m0)
+        var m = 0
+        for (v in 0 until nOld) {
+            if (pNew[v] < 0) continue
+            val from = m
+            var s = head[v]
+            while (s >= 0) { order[m++] = s; s = next[s] }
+            var i = from; var j = m - 1
+            while (i < j) { val t = order[i]; order[i] = order[j]; order[j] = t; i++; j-- }
+        }
+        val na = IntArray(m); val nb = IntArray(m); val no = IntArray(m); val nr = FloatArray(m)
+        for (s in 0 until m) { val k = order[s]; na[s] = pNew[a[k]]; nb[s] = pNew[b[k]]; no[s] = pNew[owner[k]]; nr[s] = rest[k] }
+        java.util.Arrays.fill(head, 0, maxOf(nOld, cells), -1)
+        for (s in 0 until m) {
+            a[s] = na[s]; b[s] = nb[s]; owner[s] = no[s]; rest[s] = nr[s]
+            val v = no[s]
+            prev[s] = -1; next[s] = head[v]
+            if (head[v] >= 0) prev[head[v]] = s
+            head[v] = s
+        }
+        count = m; cells = nNew
+        blockLayout = null; blockIndex = null
+    }
     /** Вершина пары: у створки — клетка, при которой угол между голыми связями к a и b. */
     var owner = IntArray(maxOf(n, 16)); private set
     private var next = IntArray(owner.size)
@@ -69,7 +102,7 @@ class VertexPairs(n: Int, private val vertexInBlock: Boolean = false, capacity: 
 /** Контур, изгиб и лоскуты обновляются на месте; полного обхода связей при разрыве нет. */
 class LocalBoundaryConstraints(
     private var body: BodyDefinition,
-    private val topology: BakedTopology,
+    private var topology: BakedTopology,
     private var boneOf: IntArray,
     /** Ёмкость по ребру и по клетке (не меньше живых): уплотнение передаёт прежнюю, см. Capacity.kt. */
     edgeCapacity: Int = topology.edgeCount,
@@ -115,6 +148,46 @@ class LocalBoundaryConstraints(
 
     /** Рёбер мира: [slotOf] — с запасом ёмкости, живая длина — эта. */
     private var edges = topology.edgeCount
+
+    /**
+     * МИР УПЛОТНЁН (перенос, шаг 3 «без пересборок мира», 30.11.2026; закон «всё локально» — уплотнение лишь
+     * перенумерация): места контура, изгибы и створки оставшихся тел остаются, номера клеток и рёбер в них — новые ([pNew],
+     * [eNew]; клеток было [nOld]), [topology] и [body] — уплотнённые. Порядок — тот, что дала бы сборка с нуля (updateVertex
+     * по возрастанию клеток): место контура — по возрастанию номера ребра (ребро получает место у меньшей своей клетки, её
+     * рёбра идут по возрастанию номера: ключи рёбер упорядочены), изгибы и створки — по клетке-вершине
+     * ([VertexPairs.compactFrom]). Живой порядок помнит историю (место ушедшего ребра занимает последнее), и у мира, где
+     * удалённого тела не было, она другая (CompactCheck сверяет контур поэлементно). Ёмкость прежняя; места за числом мест
+     * не читаются (остатки там — как у живой структуры после ухода ребра). Сборка с нуля заводила массивы по рёбрам мира
+     * и проходила все клетки (A21s 30k — ~27 мс).
+     */
+    internal fun compactFrom(topology: BakedTopology, body: BodyDefinition, boneOf: IntArray, pNew: IntArray, nOld: Int,
+                             eNew: IntArray) {
+        val m0 = count
+        val keys = LongArray(m0)
+        var m = 0
+        for (k in 0 until m0) {
+            val e2 = eNew[edgeAt[k]]
+            if (e2 >= 0) keys[m++] = (e2.toLong() shl 32) or k.toLong()
+        }
+        java.util.Arrays.sort(keys, 0, m)
+        val na = IntArray(m); val nb = IntArray(m); val no = IntArray(m); val nr = ByteArray(m)
+        for (s in 0 until m) {
+            val k = keys[s].toInt()
+            na[s] = pNew[a[k]]; nb[s] = pNew[b[k]]
+            val c = opposite[k]; no[s] = if (c < 0) c else pNew[c]
+            nr[s] = orientation[k]
+        }
+        java.util.Arrays.fill(slotOf, 0, edges, -1)
+        for (s in 0 until m) {
+            val e2 = (keys[s] ushr 32).toInt()
+            a[s] = na[s]; b[s] = nb[s]; opposite[s] = no[s]; orientation[s] = nr[s]; edgeAt[s] = e2; slotOf[e2] = s
+        }
+        count = m
+        this.topology = topology; this.body = body; this.boneOf = boneOf
+        edges = topology.edgeCount
+        bend.compactFrom(pNew, nOld, body.count); flap.compactFrom(pNew, nOld, body.count)
+        detachBlocks()
+    }
 
     /** Отключить раскладку по блокам: дописывание тела перестраивает блоки заново. */
     internal fun detachBlocks() {

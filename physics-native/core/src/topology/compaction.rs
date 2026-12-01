@@ -7,6 +7,12 @@
 //!
 //! Массивы частиц, организмов и рабочие списки сдвигаются кусками на месте (KeptRuns, как у Kotlin с 29.11), а не
 //! переписываются поштучно в новые массивы: итог тот же, длины те же (у списков — по описанию, хвост — нули).
+//!
+//! УПЛОТНЕНИЕ ПЕРЕНОСОМ (закон «всё локально», шаг 3, Kotlin d4809ac7…ef5e72e5, 30.11.2026): производное не собирается
+//! заново, а переезжает — блоки решателя с раскраской (solver/block_transfer.rs), контур в порядке сборки с нуля
+//! (LocalBoundaryConstraints::compact_from), множители, мягкость, волокно, граница и сухожилие — со своими записями,
+//! компоненты организмов переживают уплотнение, общий список пределов — перенумерацией и отбором. Запись снимка
+//! (`canonical`) — прежним путём полной сборки: «известная точка», как у прочитанного снимка.
 
 use std::sync::Arc;
 
@@ -15,10 +21,12 @@ use crate::contacts::{ContactTopology, RestPairs};
 use crate::damage::fracture::FractureOrientation;
 use crate::definition::BodyDefinition;
 use crate::params::{CONTACT_SCALE, PROBE_ANGLE_EPS};
+use crate::solver::block_transfer::CompactMaps;
+use crate::solver::blocks::ConstraintBlocks;
 use crate::state::BodyState;
 use crate::topology::boundary::LocalBoundaryConstraints;
 use crate::topology::components::LocalComponents;
-use crate::topology::kept_runs::{settle_tail, KeptRuns};
+use crate::topology::kept_runs::{settle_tail, settle_tail_with, KeptRuns};
 use crate::topology::linked::LinkedPairs;
 use crate::topology::surface::LocalSurface;
 
@@ -160,6 +168,51 @@ fn keep_definition(
     }
 }
 
+/// `RestPairs.keep` НА МЕСТЕ (шаг 3д «без пересборок мира», Kotlin 92423685, 30.11.2026): пары сдвигаются вниз в тех же
+/// массивах — место пары только уменьшается, а проход идёт по возрастанию, поэтому каждое место прочитано до записи;
+/// длины — по оставшимся, как у [keep_rest_pairs]. Новыми заводились пять массивов на все пары мира (~6 на частицу).
+fn keep_rest_pairs_in_place(rp: &mut RestPairs, p_new: &[i32], n_new: usize) {
+    let n_old = rp.start.len() - 1;
+    let total_old = rp.other.len();
+    let mut s_new = vec![-1i32; total_old];
+    let mut st = vec![0i32; n_new + 1];
+    let mut total = 0i32;
+    for i in 0..n_old {
+        let j = p_new[i];
+        if j < 0 {
+            continue;
+        }
+        for s in rp.start[i]..rp.start[i + 1] {
+            let s = s as usize;
+            if p_new[rp.other[s] as usize] >= 0 {
+                s_new[s] = total;
+                total += 1;
+            }
+        }
+        st[j as usize + 1] = total;
+    }
+    for s in 0..total_old {
+        let k = s_new[s];
+        if k < 0 {
+            continue;
+        }
+        let k = k as usize;
+        rp.other[k] = p_new[rp.other[s] as usize];
+        rp.mirror[k] = s_new[rp.mirror[s] as usize];
+        rp.d2[k] = rp.d2[s];
+        rp.dist[k] = rp.dist[s];
+        rp.ever[k] = rp.ever[s];
+    }
+    let total = total as usize;
+    rp.other.truncate(total);
+    rp.mirror.truncate(total);
+    rp.d2.truncate(total);
+    rp.dist.truncate(total);
+    rp.ever.truncate(total);
+    rp.start.truncate(n_new + 1);
+    rp.start.copy_from_slice(&st);
+}
+
 /// `RestPairs.keep`: пары покоя без удалённых частиц, в новых номерах.
 fn keep_rest_pairs(rp: &RestPairs, p_new: &[i32], n_new: usize) -> RestPairs {
     let n_old = rp.start.len() - 1;
@@ -203,8 +256,10 @@ fn keep_rest_pairs(rp: &RestPairs, p_new: &[i32], n_new: usize) -> RestPairs {
 }
 
 impl BodyState {
-    /// `compactWorld`: выбросить частицы [removed] (по частице мира) и всё, что на них держится.
-    pub fn compact_world(&mut self, removed: &[bool]) {
+    /// `compactWorld`: выбросить частицы [removed] (по частице мира) и всё, что на них держится. [canonical] — производное
+    /// полной сборкой, как при загрузке снимка (запись снимка); иначе (удаление тел, закон «всё локально» с 30.11.2026)
+    /// оно переезжает (solver/block_transfer.rs).
+    pub fn compact_world(&mut self, removed: &[bool], canonical: bool) {
         // Разбор времени по частям (dbg_compact_ns, dbg_compact_sub_ns; те же места, что lap и subLap у Kotlin) — только
         // время, на логику не влияет.
         self.dbg_lap_t = crate::lap::now_ns();
@@ -212,10 +267,15 @@ impl BodyState {
             self.rebuild_timed();
         }
         self.split_dirty_bones();
+        // Блоки — в прежних номерах до самого переноса (oldBlocks Kotlin): дальше их никто не правит, номера списков уже
+        // новые. Запись снимка собирает их заново.
+        let old_blocks: Option<ConstraintBlocks> = self.constraint_blocks.take().filter(|_| !canonical);
         self.compact_lap(0);
         let n_old = self.n;
         assert!(removed.len() >= n_old, "removed — по частице мира");
         let old = std::mem::take(&mut self.body);
+        // Связей прежнего описания: у Kotlin описание мира до конца рабочих списков ещё прежнее (ensureFiberSize).
+        let old_link_count = old.link_count();
         let mut p_new = vec![0i32; n_old];
         let mut n_new = 0usize;
         for i in 0..n_old {
@@ -262,6 +322,20 @@ impl BodyState {
         per_particle(&mut self.cell_scale, pn, no, nn);
         per_particle(&mut self.cell_scale_target, pn, no, nn);
         per_particle(&mut self.drag_scale, pn, no, nn);
+        // Действующие множители клеток (производное шага мышц) — с клетками, точно по n, как их держит
+        // recompute_cell_scales; источник — сосед того же тела, номер переводится. Закон «всё локально» (30.11.2026):
+        // уплотнение множители не пересчитывает; запись снимка (canonical) пересчитывает, как прежде. Массивы не по числу
+        // частиц — мир ждёт полного пересчёта (новое тело до шага, advance_cell_scales): ждёт и дальше — пустые, а не
+        // прежние, длина которых могла бы случайно совпасть с новым n.
+        if !canonical {
+            if self.cell_scale_eff.len() == n_old && self.cell_scale_src.len() == n_old {
+                per_particle(&mut self.cell_scale_eff, pn, no, nn);
+                per_particle_ids(&mut self.cell_scale_src, pn, no, nn, Some(&p_new));
+            } else {
+                self.cell_scale_eff = Vec::new();
+                self.cell_scale_src = Vec::new();
+            }
+        }
         per_particle(&mut self.cell_softness, pn, no, nn);
         per_particle(&mut self.cell_no_contact, pn, no, nn);
         per_particle_ids(&mut self.cell_group, pn, no, nn, None);
@@ -358,8 +432,12 @@ impl BodyState {
         // --- связи, рабочие связи, треугольники ---
         self.sub_lap(Some(0));
         self.compact_links(&p_new, &e_new, def.link_count());
-        self.compact_constraints(&p_new, &e_new, &m_new, def.link_count());
-        self.compact_triangle_list(&p_new, &t_new, &m_new, def.tri_count());
+        let (con_old, tri_old) = (self.con_count, self.tri_count);
+        let con_runs = self.compact_constraints(&p_new, &e_new, &m_new, def.link_count(), old_link_count, old_tri_count);
+        let tri_runs = self.compact_triangle_list(&p_new, &t_new, &m_new, def.tri_count());
+        // Карты номеров рабочих списков — для переноса блоков (CompactMaps.conNew/triNew Kotlin).
+        let (con_new, tri_new) =
+            if old_blocks.is_some() { (con_runs.map_into(con_old), tri_runs.map_into(tri_old)) } else { (Vec::new(), Vec::new()) };
         // Мёртвые записи, оставленные упаковкой по месту, выброшены фильтрами выше: списки — как после полной упаковки.
         // Пометки link_torn и tri_inverted переехали значениями; их списки — по ним (rebuild_after_tear).
         self.clear_deferred_packing();
@@ -367,6 +445,23 @@ impl BodyState {
         if !self.tri_grow_target.is_empty() {
             let count = old_tri_count.min(self.tri_grow_target.len());
             self.tri_grow_target = pick(&self.tri_grow_target, &t_new, count, def.tri_count());
+        }
+        // Волокно треугольников — по постоянному номеру: номера переводятся сдвигом вниз на месте (номера только
+        // уменьшаются), хвост — «без волокна», как у ещё не посчитанных (закон «всё локально», 30.11.2026; канонический
+        // путь пересчитает). Длина прежняя — как у Kotlin.
+        if !canonical && !self.tri_fiber_by_id.is_empty() {
+            let a = &mut self.tri_fiber_by_id;
+            let m0 = a.len().min(old_tri_count);
+            for id in 0..m0 {
+                let t2 = t_new[id];
+                if t2 >= 0 {
+                    a[t2 as usize] = a[id];
+                }
+            }
+            let from = def.tri_count().min(a.len());
+            if from < m0 {
+                a[from..m0].fill(false);
+            }
         }
         let mut m = 0usize;
         for k in 0..self.grow_edge_n {
@@ -401,18 +496,33 @@ impl BodyState {
         let old_vert_start = self.baked.compact_in_place(n_old, old_tri_count, &def, &p_new, &e_new, &t_new, &link_kept);
         self.body = def;
         self.compact_lap(3);
-        if let Some(rp) = self.rest_pairs.as_ref() {
-            let kept = keep_rest_pairs(rp, &p_new, n_new);
-            self.rest_pairs = Some(Arc::new(kept));
+        if let Some(mut rp) = self.rest_pairs.take() {
+            // НА МЕСТЕ (шаг 3д, Kotlin 92423685): ссылку касаний на пары отпустить — тогда пары сдвигаются в своих массивах
+            // (Arc::get_mut), без новых массивов на все пары мира; держит ли их ещё кто-то — копия, как прежде. Касания
+            // получат их заново в reconfigure: «те же пары» там решает Arc::ptr_eq, и после уплотнения это не те же —
+            // полный пересчёт состояний пар, как и с новым Arc прежде (у Kotlin — новый объект RestPairs на тех же массивах).
+            if let Some(ct) = self.contacts.as_mut() {
+                ct.release_rest_pairs();
+            }
+            match Arc::get_mut(&mut rp) {
+                Some(r) => keep_rest_pairs_in_place(r, &p_new, n_new),
+                None => rp = Arc::new(keep_rest_pairs(&rp, &p_new, n_new)),
+            }
+            self.rest_pairs = Some(rp);
         }
         self.sleep.compact(&o_new, org_count, &p_new, self.n);
         let old_surface = std::mem::take(&mut self.local_surface);
-        self.rebuild_derived(Some((&old_surface, &old_vert_start, &p_new)));
+        let transfer = old_blocks.map(|blocks| {
+            let maps = CompactMaps { p_new: &p_new, n_old, con_new: &con_new, tri_new: &tri_new, b_new: &b_new, e_new: &e_new };
+            (blocks, maps)
+        });
+        self.rebuild_derived(Some((old_surface, &old_vert_start, &p_new)), transfer);
     }
 
     /// `rebuildDerived`: производное заново — по картам уплотнения ([from]: прежняя поверхность, vertStart прежней
-    /// топологии, карта частиц) или с нуля (снимок).
-    pub fn rebuild_derived(&mut self, from: Option<(&LocalSurface, &[i32], &[i32])>) {
+    /// топологии, карта частиц) или с нуля (снимок). [transfer] — блоки решателя до уплотнения и карты: производное
+    /// переносом (закон «всё локально», solver/block_transfer.rs; поверхность — та же, на месте); None — полной сборкой.
+    pub fn rebuild_derived(&mut self, from: Option<(LocalSurface, &[i32], &[i32])>, transfer: Option<(ConstraintBlocks, CompactMaps)>) {
         // Части уплотнения 4–7 — только из уплотнения (у Kotlin lap передаёт compactWorld), подчасти — всегда.
         let laps = from.is_some();
         self.sub_lap(None);
@@ -424,9 +534,19 @@ impl BodyState {
             self.con_next_for_edge[c] = self.con_of_edge[e];
             self.con_of_edge[e] = c as i32;
         }
-        if self.ever_linked.is_some() {
-            self.ever_linked = Some(self.ever_linked_of());
-        }
+        // Когда-либо связанные пары — функция описания (все связи без внутрикостных и временных). ПРИ ПЕРЕНОСЕ — СБРОС
+        // (шаг 3е «без пересборок мира», Kotlin 3587dd47, 30.11.2026): они нужны только для запекания пар покоя, когда тех
+        // нет (сборка касаний с нуля, runtime.rs), а после первой сборки касаний пары покоя есть всегда — новое тело
+        // запекает свои по своим связям, уплотнение и снимок их переносят. Сброшенные посчитает тот, кому понадобятся
+        // (permanent_linked_pairs, если None); дописывание тела к None ничего не прибавляет. Каноническая точка (запись и
+        // чтение снимка) считает их, если они были или касания есть.
+        self.ever_linked = if transfer.is_some() {
+            None
+        } else if self.ever_linked.is_some() || self.contacts.is_some() {
+            Some(self.ever_linked_of())
+        } else {
+            None
+        };
         self.dead_count = 0;
         for i in 0..self.n {
             if self.cell_dead[i] && !self.cell_unborn[i] {
@@ -435,31 +555,46 @@ impl BodyState {
         }
         self.sub_lap(Some(2));
         let n = self.n;
-        self.local_surface =
-            LocalSurface::new(n, &self.baked, CONTACT_SCALE, self.cfg.contacts.contact_seal, PROBE_ANGLE_EPS, self.probe_on);
-        match from {
-            Some((old_surface, old_start, p_new)) => {
-                self.local_surface.compact_from(old_surface, old_start, &self.baked.vert_start, p_new);
+        match (from, transfer.as_ref()) {
+            (Some((mut surface, old_start, p_new)), Some((_, maps))) => {
+                // Перенос (закон «всё локально», шаг 3д): та же поверхность, строки — вниз на месте (compact_in_place).
+                surface.compact_in_place(old_start, &self.baked.vert_start, p_new, maps.n_old, n, self.baked.vert_other.len());
+                self.local_surface = surface;
             }
-            None => {
+            (Some((old_surface, old_start, p_new)), None) => {
+                self.local_surface = LocalSurface::new(n, &self.baked, CONTACT_SCALE, self.cfg.contacts.contact_seal,
+                    PROBE_ANGLE_EPS, self.probe_on);
+                self.local_surface.compact_from(&old_surface, old_start, &self.baked.vert_start, p_new);
+            }
+            (None, _) => {
+                self.local_surface = LocalSurface::new(n, &self.baked, CONTACT_SCALE, self.cfg.contacts.contact_seal,
+                    PROBE_ANGLE_EPS, self.probe_on);
                 for v in 0..n {
                     self.surface_update(v);
                 }
             }
         }
         self.sub_lap(Some(3));
-        self.local_boundary = LocalBoundaryConstraints::new(n, &self.baked);
-        for v in 0..n {
-            let mut surface = false;
-            for s in self.baked.vert_start[v]..self.baked.vert_start[v + 1] {
-                let e = self.baked.vert_edge[s as usize] as usize;
-                if !self.baked.edge_dead[e] && self.baked.tri_use[e] <= 1 {
-                    surface = true;
-                    break;
-                }
+        match transfer.as_ref() {
+            Some((_, maps)) => {
+                // Уплотнение по закону «всё локально» — контур переезжает в порядке сборки с нуля.
+                self.local_boundary.compact_from(self.baked.edge_count, n, maps.p_new, maps.n_old, maps.e_new);
             }
-            if surface {
-                self.boundary_update_vertex(v);
+            None => {
+                self.local_boundary = LocalBoundaryConstraints::new(n, &self.baked);
+                for v in 0..n {
+                    let mut surface = false;
+                    for s in self.baked.vert_start[v]..self.baked.vert_start[v + 1] {
+                        let e = self.baked.vert_edge[s as usize] as usize;
+                        if !self.baked.edge_dead[e] && self.baked.tri_use[e] <= 1 {
+                            surface = true;
+                            break;
+                        }
+                    }
+                    if surface {
+                        self.boundary_update_vertex(v);
+                    }
+                }
             }
         }
         self.baked.clear_dirty();
@@ -467,14 +602,32 @@ impl BodyState {
         if laps {
             self.compact_lap(4);
         }
-        self.local_components = LocalComponents::new(n, self.organism_count as i32);
-        for c in 0..self.con_count {
-            let e = self.con_edge[c] as usize;
-            self.con_boundary[c] = !self.baked.edge_dead[e] && self.baked.tri_use[e] <= 1;
-            self.con_tendon[c] =
-                (self.muscle_of[self.con_a[c] as usize] >= 0) != (self.muscle_of[self.con_b[c] as usize] >= 0);
+        match transfer.as_ref() {
+            None => {
+                self.local_components = LocalComponents::new(n, self.organism_count as i32);
+                for c in 0..self.con_count {
+                    let e = self.con_edge[c] as usize;
+                    self.con_boundary[c] = !self.baked.edge_dead[e] && self.baked.tri_use[e] <= 1;
+                    self.con_tendon[c] =
+                        (self.muscle_of[self.con_a[c] as usize] >= 0) != (self.muscle_of[self.con_b[c] as usize] >= 0);
+                }
+                self.rebuild_boundary_link_limits();
+            }
+            Some((_, maps)) => {
+                // Перенос (закон «всё локально», 30.11.2026): массивы организмов сдвинуты на месте — компоненты те же;
+                // граница и сухожилие переехали со связями (compact_constraints); общий список пределов контура —
+                // перенумерацией и отбором с сортировкой (normalize): ровно то, что дала бы пересборка, без прохода по
+                // всем связям мира.
+                self.local_components.compact_to(n, self.organism_count as i32);
+                self.boundary_link_limits.remap(maps.con_new);
+                let (dead, boundary, con_a, organism_of, sleep) =
+                    (&self.con_dead, &self.con_boundary, &self.con_a, &self.organism_of, &self.sleep);
+                self.boundary_link_limits.normalize(|c| {
+                    let c = c as usize;
+                    !dead[c] && boundary[c] && !sleep.is_asleep(organism_of[con_a[c] as usize])
+                });
+            }
         }
-        self.rebuild_boundary_link_limits();
         if laps {
             self.compact_lap(5);
         }
@@ -496,7 +649,12 @@ impl BodyState {
             };
             let ct = self.contacts.as_mut().unwrap();
             ct.resize(n);
-            ct.reconfigure(&topo, &rest);
+            // При переносе строки контура клеток тут же заменит поверхность — их не строим (Kotlin fromSurface).
+            if transfer.is_some() {
+                ct.reconfigure_from_surface(&topo, &rest);
+            } else {
+                ct.reconfigure(&topo, &rest);
+            }
             ct.attach_surface(&self.local_surface, &self.baked.vert_start);
         }
         self.apply_no_contact();
@@ -504,14 +662,23 @@ impl BodyState {
             self.compact_lap(6);
         }
         self.sub_lap(None);
-        self.con_cell_scale = cap_vec(1.0, self.con_a.len());
-        self.tri_cell_scale = cap_vec(1.0, self.tri_a.len());
-        self.con_softness = cap_vec(1.0, self.con_a.len());
-        self.tri_softness = cap_vec(1.0, self.tri_a.len());
-        self.recompute_cell_scales();
+        // Множители связей и треугольников — по нынешним множителям клеток (загрузка и запись снимка — «известная
+        // точка»). При переносе (закон «всё локально», 30.11.2026) они уже переехали со своими записями
+        // (compact_constraints, compact_triangle_list), действующие множители клеток — с клетками: пересчёта нет (между
+        // тиками это те же значения — кольца ведут их по месту, плавность к концу тика пуста).
+        if transfer.is_none() {
+            self.con_cell_scale = cap_vec(1.0, self.con_a.len());
+            self.tri_cell_scale = cap_vec(1.0, self.tri_a.len());
+            self.con_softness = cap_vec(1.0, self.con_a.len());
+            self.tri_softness = cap_vec(1.0, self.tri_a.len());
+            self.recompute_cell_scales();
+        }
         self.sub_lap(Some(5));
         self.constraint_blocks = None;
-        self.initialize_constraint_blocks();
+        match transfer {
+            Some((old, maps)) => self.transfer_constraint_blocks(&old, &maps),
+            None => self.initialize_constraint_blocks(),
+        }
         self.sub_lap(Some(6));
         self.rebuild_temp_retire();
         self.structure_version = self.structure_version.wrapping_add(1);
@@ -582,8 +749,11 @@ impl BodyState {
 
     /// Связи решателя оставшихся тел: длина покоя, смерть, разрыв, мышца и ребро едут с ними кусками на месте
     /// (compactConstraints Kotlin). Выдержка пластики и дорастание — новые массивы длины [cap] (их длина — поведение:
-    /// окно коротких массивов), значения за прежней длиной — нули, как прежде.
-    fn compact_constraints(&mut self, p_new: &[i32], e_new: &[i32], m_new: &[i32], cap: usize) {
+    /// окно коротких массивов), значения за прежней длиной — нули, как прежде. С закона «всё локально» (30.11.2026) с
+    /// ними едут и множитель мышцы, мягкость, волокно, граница и сухожилие. [old_links], [old_tris] — связей и
+    /// треугольников прежнего описания (длины волокна, ensureFiberSize Kotlin). Куски — для переноса блоков.
+    fn compact_constraints(&mut self, p_new: &[i32], e_new: &[i32], m_new: &[i32], cap: usize, old_links: usize, old_tris: usize) -> KeptRuns {
+        let count = self.con_count;
         let runs = {
             let (ca, ce) = (&self.con_a, &self.con_edge);
             KeptRuns::of_pred(self.con_count, |c| p_new[ca[c] as usize] >= 0 && self.kept_edge(ce[c] as usize))
@@ -606,6 +776,25 @@ impl BodyState {
         runs.move_in(&mut self.con_rest);
         runs.move_in(&mut self.con_dead);
         runs.move_in(&mut self.link_torn);
+        // Множитель мышцы, мягкость и волокно связи — с ней (закон «всё локально», 30.11.2026; в каноническом пути —
+        // записи снимка — их потом пересчитывает rebuild_derived). Волокно — по числу связей прежнего описания, как
+        // ensureFiberSize Kotlin (у него описание здесь ещё прежнее; у Rust оно уже вынуто — длины переданы явно); длина
+        // волокна после уплотнения — прежняя (окно коротких массивов, deferred.rs).
+        if self.con_cell_scale.len() >= count {
+            runs.move_in(&mut self.con_cell_scale);
+        }
+        if self.con_softness.len() >= count {
+            runs.move_in(&mut self.con_softness);
+        }
+        if self.fibers_on {
+            if self.con_fiber_c2.len() < old_links {
+                self.con_fiber_c2.resize(old_links, 1.0);
+            }
+            if self.tri_fiber_by_id.len() < old_tris {
+                self.tri_fiber_by_id.resize(old_tris, false);
+            }
+            runs.move_in(&mut self.con_fiber_c2);
+        }
         runs.move_mapped(&mut self.con_a, p_new);
         runs.move_mapped(&mut self.con_b, p_new);
         runs.move_mapped_keep_negative(&mut self.con_muscle, m_new);
@@ -618,17 +807,28 @@ impl BodyState {
         settle_tail(&mut self.con_edge, m, cap);
         settle_tail(&mut self.con_dead, m, cap);
         settle_tail(&mut self.link_torn, m, cap);
-        // Граница и сухожилие — заново по оставшимся (rebuild_derived): нули на всю длину, как новые массивы.
-        self.con_boundary.clear();
-        self.con_boundary.resize(cap, false);
-        self.con_tendon.clear();
-        self.con_tendon.resize(cap, false);
+        settle_tail_with(&mut self.con_cell_scale, m, cap, 1.0);
+        settle_tail_with(&mut self.con_softness, m, cap, 1.0);
+        // Граница и сухожилие связи — с ней (закон «всё локально», 30.11.2026): границу ведёт по месту
+        // update_boundary_link_limit, сухожилие — свойство её концов. В каноническом пути их потом считает заново
+        // rebuild_derived; хвост — нули, как у новых массивов прежде.
+        if self.con_boundary.len() >= count {
+            runs.move_in(&mut self.con_boundary);
+        }
+        if self.con_tendon.len() >= count {
+            runs.move_in(&mut self.con_tendon);
+        }
+        settle_tail(&mut self.con_boundary, m, cap);
+        settle_tail(&mut self.con_tendon, m, cap);
         self.con_count = m;
+        runs
     }
 
     /// Треугольники рабочего списка оставшихся тел: площадь покоя, инверсия и мышца едут с ними кусками на месте
-    /// (compactTriangleList Kotlin); выдержка пластики — новый массив длины [cap], как прежде.
-    fn compact_triangle_list(&mut self, p_new: &[i32], t_new: &[i32], m_new: &[i32], cap: usize) {
+    /// (compactTriangleList Kotlin); выдержка пластики — новый массив длины [cap], как прежде. С закона «всё локально»
+    /// (30.11.2026) с ними едут множитель мышцы и мягкость. Куски — для переноса блоков.
+    fn compact_triangle_list(&mut self, p_new: &[i32], t_new: &[i32], m_new: &[i32], cap: usize) -> KeptRuns {
+        let count = self.tri_count;
         let runs = {
             let (ta, ids) = (&self.tri_a, &self.tri_id);
             KeptRuns::of_pred(self.tri_count, |t| p_new[ta[t] as usize] >= 0 && self.kept_triangle(ids[t] as usize))
@@ -640,6 +840,13 @@ impl BodyState {
         }
         runs.move_in(&mut self.tri_rest_area2);
         runs.move_in(&mut self.tri_inverted);
+        // Множитель мышцы и мягкость треугольника — с ним (как у связей в compact_constraints).
+        if self.tri_cell_scale.len() >= count {
+            runs.move_in(&mut self.tri_cell_scale);
+        }
+        if self.tri_softness.len() >= count {
+            runs.move_in(&mut self.tri_softness);
+        }
         runs.move_mapped(&mut self.tri_a, p_new);
         runs.move_mapped(&mut self.tri_b, p_new);
         runs.move_mapped(&mut self.tri_c, p_new);
@@ -653,6 +860,9 @@ impl BodyState {
         settle_tail(&mut self.tri_id, m, cap);
         settle_tail(&mut self.tri_muscle, m, cap);
         settle_tail(&mut self.tri_inverted, m, cap);
+        settle_tail_with(&mut self.tri_cell_scale, m, cap, 1.0);
+        settle_tail_with(&mut self.tri_softness, m, cap, 1.0);
         self.tri_count = m;
+        runs
     }
 }
