@@ -194,9 +194,14 @@ internal fun BodyState.solveBlockedIteration(h: Float, integrate: Boolean = fals
     if (w != null && parallelBlocksAllowed(w, layout)) {
         // Блоки одной чётности — по воркерам; швы и доработка событий — здесь. См. ParallelBlocks.
         tick0(); parallelPhysics(w).solveBlocks(h, integrate, layout); tick1(0)
-    } else for (parity in 0..1) {
-        // Спящий блок: все частицы заморожены сном, двигать нечего (см. BodySleep). У острова — только его блоки.
-        layout.forActiveBlocks(parity) { block -> solveBlockSerial(h, block, layout, integrate) }
+    } else {
+        // Разбор (dbgLinksNs[4]): воркеры есть, а обход в одном потоке — запечённая топология с грязными записями.
+        val t0 = if (dbgTimeOn && w != null && w.count > 1) System.nanoTime() else 0L
+        for (parity in 0..1) {
+            // Спящий блок: все частицы заморожены сном, двигать нечего (см. BodySleep). У острова — только его блоки.
+            layout.forActiveBlocks(parity) { block -> solveBlockSerial(h, block, layout, integrate) }
+        }
+        if (t0 != 0L) { dbgLinksNs[4] += System.nanoTime() - t0; dbgLinksCount[3]++ }
     }
     if (w != null && parallelBlocksAllowed(w, layout) && layout.buckets - layout.seam > 1) {
         tick0(); parallelPhysics(w).solveSeams(h, layout); tick1(0)
