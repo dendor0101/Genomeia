@@ -139,11 +139,13 @@ internal fun BodyState.appendConstraintBlocks(n0: Int, con0: Int, tri0: Int, bon
         }
         next++
     }
+    appendSubLap(19)
     val oldBlocks = layout.appendParticles(n0, n, label, next)
     val seamFrom = layout.appendedSeamFrom
     val firstNewRunBlock = oldBlocks
     layout.links.growItems(conA.size); layout.areas.growItems(triA.size)
     layout.growTriangleSlots(triA.size)
+    appendSubLap(20)
     for (c in con0 until conCount) {
         layout.links.add(c, layout.blockOf(conA[c], conB[c]))
         if (conBoundary[c] && !conDead[c]) layout.addLimit(c, conA[c], conB[c])
@@ -152,11 +154,13 @@ internal fun BodyState.appendConstraintBlocks(n0: Int, con0: Int, tri0: Int, bon
         layout.areas.add(t, layout.blockOf(triA[t], triB[t], triC[t]))
         layout.triangleSlot[triId[t]] = t
     }
+    appendSubLap(21)
     layout.links.appendSegments(con0, conCount, oldBlocks, layout.blockCount, seamFrom, layout.buckets)
     layout.areas.appendSegments(tri0, triCount, oldBlocks, layout.blockCount, seamFrom, layout.buckets)
     // Списки у порога новых наборов пусты, как после сборки (addLimit складывает туда новые края).
     for (b in oldBlocks until layout.blockCount) layout.clearNear(b)
     for (b in seamFrom until layout.buckets) layout.clearNear(b)
+    appendSubLap(22)
     for (b in bones0 until rigidBones.size) placeBoneInBlocks(b, layout)
     for (c in bend0 until bendCount) layout.bends.add(c, layout.blockOf(bendA[c], bendB[c]))
     for (c in flap0 until flapCount) layout.flaps.add(c, layout.blockOf(flapA[c], flapB[c], flapV[c]))
@@ -164,14 +168,19 @@ internal fun BodyState.appendConstraintBlocks(n0: Int, con0: Int, tri0: Int, bon
     localBoundary.bend.blockLayout = layout; localBoundary.bend.blockIndex = layout.bends
     localBoundary.flap.blockLayout = layout; localBoundary.flap.blockIndex = layout.flaps
     localBoundary.blockLayout = layout; localBoundary.blockIndex = layout.edges
+    appendSubLap(23)
     // Списки прежних наборов, куда по ходу дописывали не по порядку, — по возрастанию, как кладёт их полная сборка.
     layout.limits.sortUnsorted(); layout.bones.sortUnsorted(); layout.bends.sortUnsorted()
     layout.flaps.sortUnsorted(); layout.edges.sortUnsorted()
+    appendSubLap(24)
     for (i in n0 until n) if (!sleep.isAsleep(organismOf[i])) layout.awake[layout.particleBlock[i]]++
     computeSerialBlocksFrom(layout, firstNewRunBlock, n0)
+    appendSubLap(25)
     layout.buildDispatchOrder()
+    appendSubLap(26)
     // Порядок по цветам включили после сборки — место под раскраску заводится, как при сборке (красится лениво).
     if (colorOrderOn) { if (layout.colorMask.isEmpty() || !layout.links.colorsOn || !layout.areas.colorsOn) layout.enableColors(n) else layout.growColorMask(n) }
+    appendSubLap(27)
 }
 
 /** Внутренние ограничения блока подряд; швы исполняются один раз после обеих
@@ -194,9 +203,14 @@ internal fun BodyState.solveBlockedIteration(h: Float, integrate: Boolean = fals
     if (w != null && parallelBlocksAllowed(w, layout)) {
         // Блоки одной чётности — по воркерам; швы и доработка событий — здесь. См. ParallelBlocks.
         tick0(); parallelPhysics(w).solveBlocks(h, integrate, layout); tick1(0)
-    } else for (parity in 0..1) {
-        // Спящий блок: все частицы заморожены сном, двигать нечего (см. BodySleep). У острова — только его блоки.
-        layout.forActiveBlocks(parity) { block -> solveBlockSerial(h, block, layout, integrate) }
+    } else {
+        // Разбор (dbgLinksNs[4]): воркеры есть, а обход в одном потоке — запечённая топология с грязными записями.
+        val t0 = if (dbgTimeOn && w != null && w.count > 1) System.nanoTime() else 0L
+        for (parity in 0..1) {
+            // Спящий блок: все частицы заморожены сном, двигать нечего (см. BodySleep). У острова — только его блоки.
+            layout.forActiveBlocks(parity) { block -> solveBlockSerial(h, block, layout, integrate) }
+        }
+        if (t0 != 0L) { dbgLinksNs[4] += System.nanoTime() - t0; dbgLinksCount[3]++ }
     }
     if (w != null && parallelBlocksAllowed(w, layout) && layout.buckets - layout.seam > 1) {
         tick0(); parallelPhysics(w).solveSeams(h, layout); tick1(0)

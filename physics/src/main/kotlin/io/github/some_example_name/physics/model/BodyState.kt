@@ -1110,6 +1110,13 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var dbgAllocProbe: AllocProbe? = null
     val dbgAppendBytes = LongArray(DBG_APPEND_PARTS.size)
 
+    /**
+     * Мельче внутри частей дописывания (01.12.2026, A21s 30k: вызов 4.6 мс на тело ~400 клеток — куда уходит): наносекунды
+     * последнего вызова по [DBG_APPEND_SUBPARTS]; отсчёт — от прошлой метки внутри части (appendSubLap) или её начала.
+     */
+    val dbgAppendSubNs = LongArray(DBG_APPEND_SUBPARTS.size)
+    internal var dbgAppendSubT = 0L
+
     /** Свой интерфейс, а не java.util.function: на Android до API 24 его нет (игра — с API 21). */
     fun interface AllocProbe { fun bytes(): Long }
 
@@ -1249,6 +1256,16 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
         "команды мышц", "плавность мышц", "острова", "разбиение на острова")
 
     var dbgTimeT0 = 0L
+
+    /**
+     * Разбор стадии «связи» (при [dbgTimeOn], 01.12.2026): на S24 100k шаг после нового тела дорожал в обходе блоков на
+     * ~0.4 мс за подшаг. Время: 0 — блоки воркерами, 1 — доработка блоков в главном потоке (остановленные и блоки тел без
+     * параллельного обхода), 2 — швы воркерами, 3 — доработка швов, 4 — обход целиком в одном потоке (parallelBlocksAllowed
+     * ложно). Счёт: 0 — доработанных блоков, 1 — блоков тел без параллельного обхода, 2 — доработанных швов, 3 — подшагов в
+     * одном потоке.
+     */
+    val dbgLinksNs = LongArray(5)
+    val dbgLinksCount = LongArray(4)
 
     var dbgTimeSurface0 = 0L
 

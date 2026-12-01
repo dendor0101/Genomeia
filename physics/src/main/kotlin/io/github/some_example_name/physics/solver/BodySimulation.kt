@@ -27,6 +27,7 @@ internal fun BodyState.solveTick(observer: StepObserver?) {
     contacts?.workers = activeWorkers
     // Номер прохода поиска пар — до переполнения, здесь, до островов: см. BoundaryContacts.renewQueryMarks.
     contacts?.renewQueryMarks()
+    contacts?.dbgTimeOn = dbgTimeOn
     val h = DT / SUBSTEPS
     // Совместный опыт минимальной частоты: контакты 32, момент и среда 1 раз за тик.
     observer?.beginTick()
