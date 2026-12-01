@@ -30,12 +30,17 @@ internal class FractureOrientation(private val body: BodyDefinition, private val
     }
 
     fun solvePierced(ct: BoundaryContacts, conOfEdge: IntArray, conDead: BooleanArray,
+                     conCount: Int, x: FloatArray, y: FloatArray, w: FloatArray) =
+        solvePierced(ct.pierceA, ct.pierceB, ct.pierceN, conOfEdge, conDead, conCount, x, y, w)
+
+    /** То же по списку пробитых рёбер [pa], [pb] длины [count] (вариант Б карты: список — с карты, DeviceTick.applyDevicePierce). */
+    fun solvePierced(pa: IntArray, pb: IntArray, count: Int, conOfEdge: IntArray, conDead: BooleanArray,
                      conCount: Int, x: FloatArray, y: FloatArray, w: FloatArray) {
         var used = 0
         // Собираем весь пакет ДО первого удаления: два пробоя могут удалить
         // обе стороны одного треугольника, как у клетки 949 в записи 22.10.
-        for (k in 0 until ct.pierceN) {
-            val e = topology.edgeOf(ct.pierceA[k], ct.pierceB[k])
+        for (k in 0 until count) {
+            val e = topology.edgeOf(pa[k], pb[k])
             if (e < 0 || topology.edgeDead[e]) continue
             val c = conOfEdge[e]
             if (c < 0 || c >= conCount || conDead[c]) continue

@@ -111,9 +111,14 @@ fun main(args: Array<String>) {
         setOpenGLEmulation(Lwjgl3ApplicationConfiguration.GLEmulation.GL30, 3, 3)
     }
     // -PrecordGpu=1 / -PreplayGpu=1 (genomeia.gpuPhysics=1): физика мира на карте CUDA — мимо настроек игрока, как у
-    // разработчика при повторе .bug. Биты мира те же, поэтому запись и повтор сходятся при любом сочетании.
-    val gpu = System.getProperty("genomeia.gpuPhysics") == "1"
-    if (gpu) println("Физика мира на карте: " + if (io.github.some_example_name.lwjgl3.DesktopPhysics.installNow()) "да" else "карты нет — процессор")
+    // разработчика при повторе .bug; =0 — только процессор. Повтор без ключа считает тем же, чем запись (журнал
+    // PhysicsDeviceUsed, 30.11): с вариантом Б событий посреди тика биты мира на карте и на процессоре другие. Поэтому в фазе
+    // повтора карта ставится всегда, если она есть (как у игры на ПК), а ключ =0 — проверка «запись на карте → повтор на
+    // процессоре»: пометка в итоге и расхождение на первом тике с событием (с 30.11 и по-старому, -Dcuda.eventsB=0: широкая
+    // фаза карты после событий перестраивается целиком, у Kotlin — по месту).
+    val forced = System.getProperty("genomeia.gpuPhysics")
+    val gpu = forced == "1" || (phase == "replay" && forced == null)
+    if (gpu) println("Физика мира на карте: " + if (io.github.some_example_name.lwjgl3.DesktopPhysics.installNow()) "можно" else "карты нет — процессор")
     Lwjgl3Application(listener(MyGame(DesktopFileProvider())), config)
     if (gpu) println("Устройство тика ($phase): " + (io.github.some_example_name.old.core.PhysicsDevice.last?.report() ?: "не заводилось"))
     exitProcess(exitCode)

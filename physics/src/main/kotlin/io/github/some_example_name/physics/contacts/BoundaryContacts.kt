@@ -172,6 +172,11 @@ class BoundaryContacts(
     var bpCalls = 0L
     /** Разбор: сколько перекрывшихся пар не попало в список кандидатов. См. CT_BPCHECK. */
     var bpMissed = 0L
+    /** Разбор: обновлений кандидатов с задетыми событием вершинами (pending) и неподвижных среди них — их обратный поиск. */
+    var bpLocal = 0L
+    var bpLocalStatic = 0L
+    /** Разбор: полных пересборок широкой фазы (все вершины заново). */
+    var bpFull = 0L
     private var mark = IntArray(n)
     private var stamp = 0
 
@@ -698,6 +703,12 @@ class BoundaryContacts(
     private var onBound = BooleanArray(n)
     internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
+
+    /**
+     * Вершина ли контура частица [i] (устройство тика на карте, вариант Б: признак упоров посреди тика проверяется по задетым
+     * частицам, а не проходом по всем вершинам — у миллиона это ~1 мс на остановку).
+     */
+    fun isContourVertex(i: Int): Boolean = i in vertSlot.indices && vertSlot[i] >= 0
     internal var adjEnd = IntArray(n) { adjStart[it + 1] }
     internal var bndEnd = IntArray(n)
     private var maxRadius = 0.0f
@@ -843,7 +854,7 @@ class BoundaryContacts(
      * конце тика (см. killEdgeNow). Смерть теперь работает так же: радиус обнуляется
      * здесь, список пар перестраивается следующим prepare, структура — в конце тика.
      */
-    fun dropFromContacts(i: Int) { contactRadius[i] = 0.0f; radiusMinimum.update(i, 0.0f); staticValid = false }
+    fun dropFromContacts(i: Int) { contactRadius[i] = 0.0f; radiusMinimum.update(i, 0.0f); markPending(i) }
 
     /** Нынешняя мягкость контакта — для стендов. См. optionContactOmegaPair. */
     val omegaPair: Float get() = optionContactOmegaPair
@@ -1002,18 +1013,30 @@ class BoundaryContacts(
         restPairs: RestPairs?,
         /** Пары, связанные на ЦЕЛОМ теле. Нужны, только если restPairs не передан. */
         everLinked: LinkedPairs?,
+        /**
+         * Смежность и контур клеток сразу заменит поверхность (attachSurface после вызова), и её массивы живут дальше
+         * (уплотнение на месте, LocalSurface.compactInPlace, 30.11.2026): сюда ничего не пишется, иначе затёрлась бы
+         * поверхность, с которой касания делят массивы. Смежность по связям, которая нужна внутри вызова (одинокая
+         * клетка, пары покоя: «связаны ли» и prevDeg), строится, как прежде, но в свой черновик [cfgAdj]; строки контура
+         * здесь никто не читает — их не строим. Итог тот же (отпечаток стенда событий; без черновика «связаны ли» читало
+         * чужие строки, и биты расходились).
+         */
+        fromSurface: Boolean = false,
     ) {
         var tCfg = System.nanoTime()
         fun cfgLap(k: Int) { val now = System.nanoTime(); cfgNs[k] += now - tCfg; tCfg = now }
         adjStart = IntArray(n + 1)
         adjEnd = IntArray(n)
-        bndStart = IntArray(n + 1); bndEnd = IntArray(n)
+        if (!fromSurface) { bndStart = IntArray(n + 1); bndEnd = IntArray(n) }
         val deg = cfgDeg
         java.util.Arrays.fill(deg, 0)
         for (c in 0 until conCount) { deg[conA[c]]++; deg[conB[c]]++ }
         adjStart[0] = 0
         for (i in 0 until n) adjStart[i + 1] = adjStart[i] + deg[i]
-        if (adj.size < adjStart[n]) adj = IntArray(adjStart[n] * 2)
+        if (fromSurface) {
+            if (cfgAdj.size < adjStart[n]) cfgAdj = IntArray(grownCapacity(cfgAdj.size, adjStart[n]))
+            adj = cfgAdj
+        } else if (adj.size < adjStart[n]) adj = IntArray(adjStart[n] * 2)
         System.arraycopy(adjStart, 0, deg, 0, n)
         for (c in 0 until conCount) {
             adj[deg[conA[c]]++] = conB[c]
@@ -1045,11 +1068,11 @@ class BoundaryContacts(
         // Радиус контакта — половина самого длинного граничного ребра клетки,
         // с запасом. См. contactRadius: круги соседей по контуру обязаны
         // перекрываться, иначе в мембране остаётся щель.
-        // Граничные рёбра каждой клетки — для поиска пробоя, см. findPierce.
-        if (bndStart.size != n + 1) bndStart = IntArray(n + 1)
-        java.util.Arrays.fill(bndStart, 0)
-        for (e in 0 until boundCount) { bndStart[boundA[e]]++; bndStart[boundB[e]]++ }
-        run {
+        // Граничные рёбра каждой клетки — для поиска пробоя, см. findPierce. Из поверхности — её же (fromSurface).
+        if (!fromSurface) {
+            if (bndStart.size != n + 1) bndStart = IntArray(n + 1)
+            java.util.Arrays.fill(bndStart, 0)
+            for (e in 0 until boundCount) { bndStart[boundA[e]]++; bndStart[boundB[e]]++ }
             var acc = 0
             for (i in 0 until n) { val d = bndStart[i]; bndStart[i] = acc; acc += d }
             bndStart[n] = acc
@@ -1063,8 +1086,8 @@ class BoundaryContacts(
                 bndOpp[fill[boundB[e]]] = boundOpp[e]
                 bndOther[fill[boundB[e]]++] = boundA[e]
             }
+            for (i in 0 until n) bndEnd[i] = bndStart[i + 1]
         }
-        for (i in 0 until n) bndEnd[i] = bndStart[i + 1]
         cfgLap(1)
         java.util.Arrays.fill(contactRadius, 0.0f)
         for (e in 0 until boundCount) {
@@ -1118,6 +1141,7 @@ class BoundaryContacts(
         bpMargin = kotlin.math.abs(optionBpMargin) * maxR
         cellSize = maxOf(2.0f * maxR + bpMargin, 1e-6f)
         bpValid = false; staticValid = false; bpEpoch++
+        clearPending()
 
         // Как у нового объекта: списков этого подшага нет, счётчики разбора с нуля.
         cN = 0; pairN = 0; attractN = 0; pierceN = 0
@@ -1136,9 +1160,9 @@ class BoundaryContacts(
     /**
      * МИР ДОПИСАЛ ТЕЛО: частиц теперь [newN]. Массивы на частицу растут с копированием
      * прежнего; новые частицы пока вне контура — их подключит updateSurface по новой
-     * поверхности. Сетка широкой фазы пересобирается целиком в ближайшем подшаге
-     * (bpValid = false): новое тело меняет её состав. Помощники параллельных частей
-     * заводятся заново под новое число частиц.
+     * поверхности, она же пометит их для широкой фазы (markPending): прежние вершины
+     * остаются у своих привязок (до 29.11.2026 сетка пересобиралась целиком — S24 100k:
+     * +46 мс к шагу после нового тела). Помощники параллельных частей заводятся заново.
      */
     internal fun grow(newN: Int, radius: FloatArray) {
         val old = n
@@ -1166,6 +1190,9 @@ class BoundaryContacts(
         prevRadius = prevRadius.atLeast(cap); prevBound = prevBound.atLeast(cap); prevDeg = prevDeg.atLeast(cap)
         cfgDeg = cfgDeg.atLeast(cap + 1)
         movedMark = movedMark.atLeast(cap)
+        pendingMark = pendingMark.atLeast(cap); isMover = isMover.atLeast(cap)
+        if (inStatic.size != 0) inStatic = inStatic.atLeast(cap)
+        staticGrid.growFeet(newN)
         for (a in arrayOf(contactRadius, bpX, bpY, bpSweep, toi, islM, islX, islY, frcX, frcY, frcW, frcS, prevRadius))
             java.util.Arrays.fill(a, old, newN, 0.0f)
         for (a in arrayOf(mark, ccdParent, frcZ, prevDeg, movedMark)) java.util.Arrays.fill(a, old, newN, 0)
@@ -1177,7 +1204,7 @@ class BoundaryContacts(
         parallelCandidates?.growMarks(newN)
         parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
-        bpValid = false; staticValid = false; bpEpoch++
+        bpEpoch++
     }
 
     /**
@@ -1191,24 +1218,32 @@ class BoundaryContacts(
         this.radius = radius
         // Массивы — с прежней ёмкостью (Capacity.kt, 29.11.2026): иначе первое новое тело после уплотнения копировало бы
         // их все заново (grow). Содержимое — с нуля, как прежде; живая длина — n.
+        //
+        // ТЕ ЖЕ ОБЪЕКТЫ (30.11.2026, «без пересборок мира»): массив этой ёмкости заполняется на месте значением нового
+        // (нули, у меток −1), а не заводится заново; сетки — очисткой (её же делает каждая полная пересборка сетки), список
+        // повреждений — пустым. На телефоне выделение двух десятков массивов на весь мир стоило дороже заполнения.
         val cap = maxOf(newN, contactRadius.size)
-        contactRadius = FloatArray(cap)
-        bpX = FloatArray(cap); bpY = FloatArray(cap); bpSweep = FloatArray(cap)
-        mark = IntArray(cap)
-        toi = FloatArray(cap); ccdParent = IntArray(cap)
-        islM = FloatArray(cap); islX = FloatArray(cap); islY = FloatArray(cap)
-        frcX = FloatArray(cap); frcY = FloatArray(cap); frcW = FloatArray(cap)
-        frcS = FloatArray(cap); frcZ = IntArray(cap)
-        frcStamp = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        damage = ContactDamageCandidates(cap); startDeep = ContactDamageCandidates(cap)
-        onBound = BooleanArray(cap)
-        vertSlot = IntArray(cap).also { java.util.Arrays.fill(it, -1) }
-        verts = IntArray(cap)
-        prevRadius = FloatArray(cap); prevBound = BooleanArray(cap); prevDeg = IntArray(cap)
-        cfgDeg = IntArray(cap + 1)
-        movedMark = IntArray(cap)
+        contactRadius = contactRadius.refilled(cap)
+        bpX = bpX.refilled(cap); bpY = bpY.refilled(cap); bpSweep = bpSweep.refilled(cap)
+        mark = mark.refilled(cap)
+        toi = toi.refilled(cap); ccdParent = ccdParent.refilled(cap)
+        islM = islM.refilled(cap); islX = islX.refilled(cap); islY = islY.refilled(cap)
+        frcX = frcX.refilled(cap); frcY = frcY.refilled(cap); frcW = frcW.refilled(cap)
+        frcS = frcS.refilled(cap); frcZ = frcZ.refilled(cap)
+        frcStamp = frcStamp.refilled(cap, -1)
+        damage.grow(cap); startDeep.grow(cap)
+        onBound = onBound.refilled(cap)
+        vertSlot = vertSlot.refilled(cap, -1)
+        verts = verts.refilled(cap)
+        prevRadius = prevRadius.refilled(cap); prevBound = prevBound.refilled(cap); prevDeg = prevDeg.refilled(cap)
+        cfgDeg = cfgDeg.refilled(cap + 1)
+        movedMark = movedMark.refilled(cap)
+        // Номера прежние больше не годны: пометки широкой фазы и списки — с нуля, сетки — пустые (полная пересборка ниже).
+        pendingMark = pendingMark.refilled(cap); pendingN = 0; isMover = isMover.refilled(cap); moverCount = 0
+        inStatic = BooleanArray(0); inStaticAny = false; staticCount = 0
+        staticGrid = staticGrid.emptyFor(cap)
         radiusMinimum = ContactRadiusMinimum(newN)
-        shards = Array(shards.size) { AnchoredContactGrid(cap) }
+        shards = Array(shards.size) { shards[it].emptyFor(cap) }
         parallelCandidates = null; parallelPairs = null; parallelCcd = null
         parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
         // Тёплый старт (необязательный) — множители прошлых подшагов по парам: после
@@ -1278,18 +1313,17 @@ class BoundaryContacts(
             prevDeg[v] = adjEnd[v] - adjStart[v]
         }
         // Размер ячейки не уменьшаем при разрыве; увеличение требуется только при
-        // открытии более длинного ребра. Список кандидатов сразу недействителен.
+        // открытии более длинного ребра.
         bpMargin = kotlin.math.abs(optionBpMargin) * maxRadius
         val oldCell = cellSize
         cellSize = maxOf(2.0f * maxRadius + bpMargin, 1e-6f)
-        bpValid = false; bpEpoch++
-        // НЕПОДВИЖНАЯ СЕТКА — ТОЛЬКО ЕСЛИ ЗАДЕТА ОНА. Поверхность меняется на каждое рождение и разрыв,
-        // а меняются почти всегда бодрствующие клетки — они в подвижной сетке. Прежде любое обновление
-        // заново раскладывало и все неподвижные: в мире с террейном это поверхность всех пещер, и
-        // растущие организмы перестраивали её каждый подшаг (замер в игре 04.11: подготовка касаний —
-        // 27 мс тика из 45). Задета — если изменилась её вершина ([inStatic]), если новая вершина
-        // контура неподвижна или подвижность её неизвестна (ещё не было prepare), или сменился шаг.
-        if (cellSize != oldCell || touchesStatic(changed, count)) staticValid = false
+        bpEpoch++
+        // ТОЛЬКО ЗАДЕТЫЕ ВЕРШИНЫ (новый закон 29.11.2026, см. pending): прежде любое обновление контура сбрасывало список
+        // кандидатов мира целиком, а с 04.11 — ещё и неподвижную сетку, если задета она (террейн: 27 мс тика из 45).
+        // Теперь вершины изменённого контура перекладываются одни — и в подвижной сетке, и в неподвижной. Другой шаг
+        // ячейки — другие сетки: тогда полная пересборка.
+        if (cellSize != oldCell) { bpValid = false; staticValid = false; clearPending() }
+        else for (k in 0 until count) markPending(changed[k])
         val rp = rest
         for (k in 0 until count) {
             val v = changed[k]
@@ -1323,6 +1357,8 @@ class BoundaryContacts(
     val cfgNs = LongArray(4)
 
     private var cfgDeg = IntArray(n + 1)
+    /** Черновик смежности по связям для reconfigure(fromSurface): пишется до чтения, живёт между уплотнениями (30.11.2026). */
+    private var cfgAdj = IntArray(0)
 
     /** Разбор: пара последнего maxPenetration. */
     var worstI = -1
@@ -1419,10 +1455,10 @@ class BoundaryContacts(
         (if (i < j) i else j).toLong() * 1000003L + (if (i < j) j else i).toLong()
 
     /**
-     * Подвижные вершины контура на момент полной перестройки: invMass > 0. Неподвижная
-     * (спящая, мёртвая) от привязки уехать не может, проверять её незачем. Список
-     * строится заново при полной перестройке, а засыпание, пробуждение и гибель её и
-     * вызывают (invalidateBroadphase, invalidateStatic).
+     * Подвижные вершины контура: invMass > 0, по возрастанию номера. Неподвижная (спящая,
+     * мёртвая) от привязки уехать не может, проверять её незачем. Список строится заново
+     * при полной перестройке; засыпание, пробуждение, гибель и смена контура правят его
+     * поштучно (applyPending).
      */
     internal var movers = IntArray(0)
     internal var moverCount = 0
@@ -1525,44 +1561,93 @@ class BoundaryContacts(
     // через сортировку и слияние. Номера частиц меньше 2^30, сдвиг не переполняет Long.
 
     /**
-     * Список кандидатов устарел: кто-то уснул или проснулся. Пара двух неподвижных
-     * частиц в список не попадает (см. updateCandidates), поэтому после пробуждения пары
-     * проснувшегося со спящими соседями надо найти заново, иначе контакт пропустят.
+     * ЗАДЕТЫЕ СОБЫТИЕМ ВЕРШИНЫ (новый закон 29.11.2026, решение автора «всё локально»). Разрыв, гибель, рождение
+     * клетки, новое тело, сон и пробуждение, смена группы касаний меняют у немногих вершин контур, радиус, подвижность
+     * или то, связаны ли они (bonded). Прежде любое такое событие сбрасывало широкую фазу целиком (bpValid или
+     * staticValid = false): все подвижные вершины мира перепривязывались и искали пары заново — на шаге после события
+     * это была почти вся прибавка (S24 30k: +0.5…1.6 мс к шагу в 4.9, A21s: +6…9 мс, S24 100k: +2…4.6 мс, после нового
+     * тела +46). Теперь событие только помечает вершину, а ближайшее обновление кандидатов (applyPending) вынимает её
+     * из сеток, кладёт по нынешнему состоянию в подвижную, неподвижную или никуда, выбрасывает её пары и ищет их
+     * заново: подвижная ищет сама, неподвижная — обратным поиском по подвижной сетке (queryStatic). Остальные вершины
+     * остаются у своих привязок; полнота прежняя — у каждой подвижной привязка не дальше половины запаса. Состав
+     * списка у дальних пар от этого другой, чем после полной пересборки, поэтому биты другие (закон), но касания,
+     * откат CCD и пробой — те же пары: их ищут по расстоянию. Полная пересборка остаётся, где меняется сама сетка:
+     * шаг ячейки, область тика (острова), загрузка и уплотнение. У копии касаний острова пометок нет (markPending):
+     * остров, как и прежде, собирает широкую фазу с нуля, а запасы островов сбрасывает bpEpoch.
      */
-    fun invalidateBroadphase() { bpValid = false; staticValid = false; bpEpoch++ }
+    private var pending = IntArray(64)
+    private var pendingN = 0
+    private var pendingMark = BooleanArray(n)
+    /** Вершина в списке подвижных (movers) и в подвижной сетке. У копии острова не ведётся. */
+    private var isMover = BooleanArray(n)
+    // Разбор помеченных за обновление: подвижные после события (по возрастанию — к перекладке), новые в списке
+    // подвижных, неподвижные (обратный поиск пар) и все, чьи пары выбрасываются без поиска своими силами.
+    private var pendMovers = IntArray(64); private var pendMoversN = 0
+    private var pendAdded = IntArray(64); private var pendAddedN = 0
+    private var pendStatic = IntArray(64); private var pendStaticN = 0
+    private var pendOut = IntArray(64); private var pendOutN = 0
+    private var scratchIds = IntArray(64)
+
+    /** Вершина [v] задета событием: её место в широкой фазе — при ближайшем обновлении кандидатов. */
+    internal fun markPending(v: Int) {
+        // Копия касаний острова (IslandRun.kt) идёт на воркере, а массивы пометок общие с миром: у неё — с нуля, как прежде.
+        if (islandVerts != null) { staticValid = false; return }
+        if (!bpValid || !staticValid || pendingMark[v]) return   // полная пересборка возьмёт и её
+        pendingMark[v] = true
+        if (pendingN == pending.size) pending = pending.copyOf(pendingN * 2)
+        pending[pendingN++] = v
+    }
+
+    /** Событие задело вершины (их пометили markPending): запасы широкой фазы островов собираются заново. */
+    internal fun noteVerticesChanged() { bpEpoch++ }
+
+    private fun clearPending() {
+        for (k in 0 until pendingN) pendingMark[pending[k]] = false
+        pendingN = 0
+    }
+
+    /** Есть вершины, помеченные событием ([markPending]) и ещё не разложенные обновлением кандидатов. */
+    internal val hasPending: Boolean get() = pendingN > 0
 
     /**
-     * Частица стала неподвижной (гибель): ей место в неподвижной сетке, а её пары
-     * с другими неподвижными больше не нужны. Делается полной перестройкой в
-     * ближайшем подшаге — гибель редка.
+     * ЗАКОН ШИРОКОЙ ФАЗЫ КАРТЫ (CUDA, 30.11): пометок карта не разбирает — после событий её ближайшее обновление пар
+     * перестраивает обе сетки целиком (при пометках выгрузка велит ей это сама: full и staticRebuild, exportContactPairs).
+     * Полнота та же, а список пар — как у полной пересборки, не как у обновления по месту (шаг 1 нового закона Kotlin,
+     * markPending), и после событий посреди тика это меняет биты (сверка 30.11: поезд в стенку на 10 связей за тик расходится с
+     * эталоном на втором тике, у клетки касаний 28 против 32). Эталоны Kotlin в сверках карты (BodyState.deferredTears и
+     * тики карты в сверках устройства, BodyState.deviceLawBroadphase) берут этот закон отсюда: пометки есть — признаки
+     * сбрасываются, и обновление идёт целиком, как у карты. Игра не зовёт.
      */
-    fun invalidateStatic() { staticValid = false }
+    internal fun deviceLawWhole() {
+        if (pendingN == 0) return
+        clearPending()
+        bpValid = false; staticValid = false
+    }
 
     /**
      * Широкую фазу ведёт карта (CUDA, кусок 29): тик посчитан там, её состояние годно, а здесь данные прежние, пока их не
-     * перенесут ([importBroadphase]). Признаки годности ставятся, как поставило бы обновление пар этого тика здесь; события
-     * между тиками сбрасывают их как обычно. Прежде после каждого тика карты широкая фаза сбрасывалась целиком — и следующее
-     * обновление (у карты или у Kotlin) перестраивало её полностью: другие пары, чем у обновления по месту без карты.
+     * перенесут ([importBroadphase]). Признаки годности ставятся, как поставило бы обновление пар этого тика здесь. Пометки
+     * событий (markPending, шаг 1 нового закона Kotlin) карта не разбирает: при них выгрузка велит ей перестроить обе сетки
+     * целиком (exportContactPairs), и пометки, которые она так отработала, снимаются; [keepPending] — пометки, которых карта
+     * ещё не видела (вариант Б: событие последнего подшага после последнего обновления пар), остаются: следующая заливка
+     * велит ей перестроить целиком (закон широкой фазы карты, [deviceLawWhole]).
      *
-     * Между тиками из широкой фазы здесь читает только updateSurface — отметки неподвижной сетки и обратные массы
-     * ([touchesStatic]), и они должны быть как после тика здесь (кусок 30). [invMass] — массив, который получил бы prepare
-     * этого тика (null — тик ещё продолжит Kotlin, prepare поставит сам). Неподвижная сетка была недействительна — карта
-     * собрала её на первом обновлении тика из вершин контура с нулевой обратной массой (контур и массы за тик на карте не
-     * меняются), и отметки ставятся по тому же правилу. Прежде отметки оставались от прошлой сборки здесь или от переноса
-     * с карты, а массы — от прошлого тика Kotlin (или их не было — тогда задета любая поверхность), и решение «собирать ли
-     * неподвижную сетку заново» могло разойтись с решением Kotlin без карты.
+     * [invMass] — массив, который получил бы prepare этого тика (null — тик ещё продолжит Kotlin, prepare поставит сам).
+     * Неподвижная сетка была недействительна — карта собрала её на первом обновлении тика из вершин контура с нулевой
+     * обратной массой (контур и массы за тик на карте не меняются), и отметки ставятся по тому же правилу.
      */
-    internal fun broadphaseOnDevice(invMass: FloatArray?) {
+    internal fun broadphaseOnDevice(invMass: FloatArray?, keepPending: Boolean = false) {
         if (invMass != null) {
             if (!staticValid) markStatic(invMass)
             lastInvMass = invMass
         }
+        if (!keepPending) clearPending()
         bpValid = true; staticValid = true; heldByDevice = true
     }
 
     /** Отметки неподвижной сетки, как их ставит rebuildStaticGrid: все вершины контура в области (иначе на карту не берут). */
     private fun markStatic(invMass: FloatArray) {
-        if (inStatic.size != n) inStatic = BooleanArray(n) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        if (inStatic.size < n) inStatic = BooleanArray(maxOf(n, contactRadius.size)) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
         var count = 0
         for (a in 0 until vertCount) { val v = verts[a]; if (invMass[v] <= 0.0f) { inStatic[v] = true; count++ } }
         staticCount = count; inStaticAny = count > 0
@@ -1572,34 +1657,44 @@ class BoundaryContacts(
     internal var heldByDevice = false; private set
 
     /**
-     * Широкая фаза с карты (кусок 29): привязки ([n] частиц), подвижные вершины, записи подвижной и неподвижной сеток и
-     * список пар — как после обновления здесь. Карта ведёт ту же широкую фазу тем же законом (сцены сверки — побитово),
-     * поэтому дальше обновление по месту здесь даёт то же, что дало бы без карты. Порядок записей в ячейке на пары не влияет
-     * (список пар каноничен); слот записи покоя пары — «ещё не искали» (−2): ленивый поиск по той же таблице даёт тот же.
-     * [valid] — признаки годны (продолжение посреди тика: карта уже обновляла пары); иначе — как есть (их сбрасывают события).
+     * Широкая фаза с карты (кусок 29): привязки ([count] частиц — у карты; меньше нынешнего числа — новое тело после её тика,
+     * его вершины помечены и их разложит ближайшее обновление здесь), подвижные вершины, записи подвижной и неподвижной
+     * сеток и список пар — как после обновления на карте. Порядок записей в ячейке на пары не влияет (список пар каноничен); слот
+     * записи покоя пары — «ещё не искали» (−2): ленивый поиск по той же таблице даёт тот же. Отметки подвижных (isMover) и
+     * неподвижных (inStatic) — по перенесённому, чтобы разбор пометок (applyPending) вынул из сеток именно то, что в них.
+     * [valid] — признаки годны (продолжение посреди тика: карта уже обновляла пары, и пометки до её обновления она отработала
+     * перестройкой целиком — снимаются); иначе — как есть, и пометки доживают до ближайшего обновления здесь: оно разложит их
+     * по месту поверх перенесённого (состояние карты — до событий).
      */
-    internal fun importBroadphase(n: Int, ax: FloatArray, ay: FloatArray, sweep: FloatArray, moverList: IntArray,
+    internal fun importBroadphase(count: Int, ax: FloatArray, ay: FloatArray, sweep: FloatArray, moverList: IntArray,
                                   gridKey: LongArray, gridV: IntArray, staticKey: LongArray, staticV: IntArray,
                                   pa: IntArray, pb: IntArray, valid: Boolean) {
-        if (bpX.size < n) { bpX = FloatArray(n); bpY = FloatArray(n); bpSweep = FloatArray(n) }
-        System.arraycopy(ax, 0, bpX, 0, n); System.arraycopy(ay, 0, bpY, 0, n); System.arraycopy(sweep, 0, bpSweep, 0, n)
+        if (bpX.size < n) { bpX = bpX.atLeast(n); bpY = bpY.atLeast(n); bpSweep = bpSweep.atLeast(n) }
+        System.arraycopy(ax, 0, bpX, 0, count); System.arraycopy(ay, 0, bpY, 0, count); System.arraycopy(sweep, 0, bpSweep, 0, count)
+        if (isMover.size < n) isMover = isMover.atLeast(maxOf(n, contactRadius.size))
+        for (a in 0 until moverCount) { val v = movers[a]; if (v < isMover.size) isMover[v] = false }
         if (movers.size < moverList.size) movers = IntArray(moverList.size)
         System.arraycopy(moverList, 0, movers, 0, moverList.size); moverCount = moverList.size
-        for (g in shards) g.clear()
+        for (a in 0 until moverCount) isMover[movers[a]] = true
+        for (g in shards) { g.clear(); g.growFeet(n) }
         for (k in gridKey.indices) shards[shardOf(gridKey[k])].insert(gridV[k], gridKey[k])
-        // Неподвижная сетка: вершины — отметками, их число — до записей (под него таблица сетки).
-        if (inStatic.size != this.n) inStatic = BooleanArray(this.n) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        // Неподвижная сетка — с поштучным удалением (AnchoredContactGrid): записи заново, отметки и число — по её вершинам.
+        if (inStatic.size < n) inStatic = BooleanArray(maxOf(n, contactRadius.size)) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        staticGrid.clear()
+        if (staticV.isNotEmpty()) staticGrid.growFeet(n)
         var verts = 0
-        for (v in staticV) if (!inStatic[v]) { inStatic[v] = true; verts++ }
+        for (k in staticKey.indices) {
+            val v = staticV[k]
+            if (!inStatic[v]) { inStatic[v] = true; verts++ }
+            staticGrid.insert(v, staticKey[k])
+        }
         staticCount = verts; inStaticAny = verts > 0
-        staticGrid.begin(verts)
-        for (k in staticKey.indices) staticGrid.insert(staticKey[k], staticV[k])
         if (pairA.size < pa.size) { pairA = IntArray(pa.size); pairB = IntArray(pa.size) }
         System.arraycopy(pa, 0, pairA, 0, pa.size); System.arraycopy(pb, 0, pairB, 0, pb.size); pairN = pa.size
         if (nearRestSlot.size < pairN) nearRestSlot = nearRestSlot.copyOf(pairN * 2)
         java.util.Arrays.fill(nearRestSlot, 0, pairN, -2)
         ensureNearCapacity()
-        if (valid) { bpValid = true; staticValid = true }
+        if (valid) { bpValid = true; staticValid = true; clearPending() }
         heldByDevice = false
     }
 
@@ -1609,11 +1704,12 @@ class BoundaryContacts(
     /**
      * НЕПОДВИЖНАЯ СЕТКА: вершины контура с invMass = 0 (спящие тела, мёртвые клетки).
      * Сдвинуться они не могут, поэтому раскладываются по ячейкам один раз, а не при
-     * каждой перестройке кандидатов. Сбрасывается вместе с любым изменением массы или
-     * контура: сон, пробуждение, гибель клетки (refreshSurface → updateSurface), смена
-     * ячейки.
+     * каждой перестройке кандидатов. С 29.11.2026 — с поштучным удалением, как подвижная
+     * (AnchoredContactGrid): сон, пробуждение, гибель и смена контура перекладывают только
+     * задетые вершины (pending); целиком — при полной пересборке.
      */
-    internal var staticGrid = SweptContactGrid()
+    private var staticGrid = AnchoredContactGrid(n)
+    /** Годна ли неподвижная сетка. internal — её признак ставит и сбрасывает устройство тика на карте (DeviceTick.kt). */
     internal var staticValid = false
     /** Сколько вершин в неподвижной сетке. Ноль — её не спрашивают. */
     private var staticCount = 0
@@ -1636,8 +1732,13 @@ class BoundaryContacts(
         val full = !bpValid || !staticValid || bpMargin <= 0.0f || optionBpMargin < 0.0f
         if (moved.size < vertCount) moved = IntArray(vertCount)
         movedCount = 0
+        var local = false
         if (full) {
+            bpFull++
             if (!staticValid) rebuildStaticGrid(px, py, qx, qy, invMass)
+            // Список подвижных ведёт только мир: у копии острова пометок нет (см. pending).
+            val track = islandVerts == null
+            if (track) for (a in 0 until moverCount) isMover[movers[a]] = false
             if (movers.size < vertCount) movers = IntArray(vertCount)
             moverCount = 0
             for (a in 0 until vertCount) { val v = verts[a]; if (invMass[v] > 0.0f && inScope(v)) movers[moverCount++] = v }
@@ -1647,21 +1748,27 @@ class BoundaryContacts(
             // дописывает открывшиеся вершины в конец. До 23.10 здесь сортировки не было, и
             // после первого же разрыва порядок контактов переставал быть каноническим.
             java.util.Arrays.sort(movers, 0, moverCount)
+            if (track) { for (a in 0 until moverCount) isMover[movers[a]] = true; clearPending() }
             for (g in shards) g.clear()
             System.arraycopy(movers, 0, moved, 0, moverCount)
             movedCount = moverCount
             bpValid = true
         } else {
+            local = pendingN > 0
+            if (local) { applyPending(px, py, qx, qy, invMass); bpLocal++; bpLocalStatic += pendStaticN }
             val w = workers
             movedCount = if (w != null && w.count > 1 && moverCount >= PARALLEL_PAIRS_MIN) {
                 val pm = parallelMoved ?: ParallelMoved(this, w.count).also { parallelMoved = it }
                 pm.find(w, moverCount, px, py)
             } else writeMoved(0, moverCount, 0, px, py)
-            if (movedCount == 0) return
+            if (local) mergePendingMovers()
+            if (movedCount == 0 && !local) return
             bpMoved += movedCount
         }
         bpBuilds++
         movedStamp++
+        // Пары неподвижных и ушедших с контура задетых — выбрасываются вместе с парами перекладываемых (writeKept).
+        if (local) for (k in 0 until pendOutN) movedMark[pendOut[k]] = movedStamp
         val wr = workers
         if (wr != null && wr.count > 1 && movedCount >= PARALLEL_QUERY_MIN) {
             if (shards.size != wr.count) reshard(wr.count)
@@ -1699,6 +1806,11 @@ class BoundaryContacts(
                 stamp++
                 queryVertex(moved[a], px, py, qx, qy, mark, stamp, ddaX, ddaY, keys)
             }
+        }
+        // Задетые неподвижные — обратным поиском по подвижной сетке; их ключи в нижних, нижние — одной сортировкой.
+        if (local && pendStaticN > 0) {
+            for (k in 0 until pendStaticN) { stamp++; queryStatic(pendStatic[k], px, py, qx, qy) }
+            lowRuns = 0
         }
         newKeys = keys.newKeys; lowKeys = keys.lowKeys
         val total = kept + keys.newN + keys.lowN
@@ -1820,6 +1932,107 @@ class BoundaryContacts(
         }
     }
 
+    /**
+     * Помеченные событием вершины (pending): вынуть из сеток и разложить по нынешнему состоянию — подвижная (invMass > 0
+     * на контуре своей области) в [pendMovers] к перекладке, неподвижная — сразу в неподвижную сетку и в [pendStatic] к
+     * обратному поиску, ушедшая с контура — никуда. Пары всех неподвижных и ушедших выбрасываются ([pendOut]).
+     * Список подвижных — прежний без вынутых плюс новые, по возрастанию номера, как у полной пересборки.
+     */
+    private fun applyPending(px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray, invMass: FloatArray) {
+        val m = pendingN
+        if (pendMovers.size < m) { pendMovers = IntArray(m); pendAdded = IntArray(m); pendStatic = IntArray(m); pendOut = IntArray(m) }
+        pendMoversN = 0; pendAddedN = 0; pendStaticN = 0; pendOutN = 0
+        if (inStatic.size < n) inStatic = inStatic.atLeast(maxOf(n, contactRadius.size))
+        var removedMover = false
+        for (k in 0 until m) {
+            val v = pending[k]
+            pendingMark[v] = false
+            val wasMover = isMover[v]
+            if (wasMover) { for (g in shards) g.remove(v); isMover[v] = false }
+            if (inStatic[v]) { staticGrid.remove(v); inStatic[v] = false; staticCount-- }
+            val on = onBound[v] && inScope(v)
+            if (on && invMass[v] > 0.0f) {
+                isMover[v] = true
+                pendMovers[pendMoversN++] = v
+                if (!wasMover) pendAdded[pendAddedN++] = v
+                continue
+            }
+            if (wasMover) removedMover = true
+            pendOut[pendOutN++] = v
+            if (!on) continue
+            inStatic[v] = true; inStaticAny = true; staticCount++
+            val c = dda(qx[v], qy[v], px[v], py[v])
+            for (q in 0 until c) staticGrid.insert(v, key(ddaX[q], ddaY[q]))
+            pendStatic[pendStaticN++] = v
+        }
+        pendingN = 0
+        if (removedMover || pendAddedN > 0) {
+            java.util.Arrays.sort(pendAdded, 0, pendAddedN)
+            val total = moverCount + pendAddedN
+            if (scratchIds.size < total) scratchIds = IntArray(maxOf(total, vertCount))
+            val out = scratchIds
+            var i = 0; var j = 0; var o = 0
+            while (i < moverCount || j < pendAddedN) {
+                val a = if (i < moverCount) movers[i] else Int.MAX_VALUE
+                val b = if (j < pendAddedN) pendAdded[j] else Int.MAX_VALUE
+                if (a < b) { if (isMover[a]) out[o++] = a; i++ } else { out[o++] = b; j++ }
+            }
+            scratchIds = movers; movers = out; moverCount = o
+        }
+        java.util.Arrays.sort(pendMovers, 0, pendMoversN)
+    }
+
+    /** Подвижные задетые — в moved к уехавшим, по возрастанию номера, без повторов. */
+    private fun mergePendingMovers() {
+        val pm = pendMoversN
+        if (pm == 0) return
+        val mc = movedCount
+        if (scratchIds.size < mc + pm) scratchIds = IntArray(maxOf(mc + pm, vertCount))
+        val out = scratchIds
+        var i = 0; var j = 0; var o = 0
+        while (i < mc || j < pm) {
+            val a = if (i < mc) moved[i] else Int.MAX_VALUE
+            val b = if (j < pm) pendMovers[j] else Int.MAX_VALUE
+            when {
+                a < b -> { out[o++] = a; i++ }
+                b < a -> { out[o++] = b; j++ }
+                else -> { out[o++] = a; i++; j++ }
+            }
+        }
+        if (moved.size < o) moved = IntArray(maxOf(o, vertCount))
+        System.arraycopy(out, 0, moved, 0, o)
+        movedCount = o
+    }
+
+    /**
+     * ОБРАТНЫЙ ПОИСК ПАР ЗАДЕТОЙ НЕПОДВИЖНОЙ [s]: подвижные с привязкой в соседних ячейках её следа. Условие то же, что
+     * у прямого поиска подвижной (queryVertex, неподвижная сетка): reach по привязке подвижной и месту неподвижной;
+     * соседство ячеек симметрично, поэтому находится ровно то, что нашёл бы прямой поиск от каждой. Перекладываемые
+     * в этом обновлении пропускаются — их пары с [s] найдёт их прямой поиск.
+     */
+    private fun queryStatic(s: Int, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
+        mark[s] = stamp
+        val c = dda(qx[s], qy[s], px[s], py[s])
+        for (k in 0 until c) {
+            val cx = ddaX[k]; val cy = ddaY[k]
+            for (ox in -1..1) for (oy in -1..1) {
+                val cell = key(cx + ox, cy + oy)
+                val g = shards[shardOf(cell)]
+                var e = g.first(cell)
+                while (e >= 0) {
+                    val u = g.ids[e]
+                    e = g.next[e]
+                    if (mark[u] == stamp) continue
+                    mark[u] = stamp
+                    if (movedMark[u] == movedStamp) continue
+                    if (bonded(u, s)) continue
+                    if (!reach(u, s, px[s], py[s], 0.0f)) continue
+                    keys.addLow(if (u < s) packKey(u, s, true) else packKey(s, u, true))
+                }
+            }
+        }
+    }
+
     /** Новая привязка перекладываемой вершины: пометка, место, длина пути подшага. */
     internal fun anchorVertex(v: Int, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
         movedMark[v] = movedStamp
@@ -1836,21 +2049,11 @@ class BoundaryContacts(
         return dx * dx + dy * dy <= lim * lim
     }
 
-    /** Вершины, лежащие в неподвижной сетке (по последней её перестройке). См. updateSurface. */
+    /** Вершины, лежащие в неподвижной сетке. Ведётся поштучно (applyPending), целиком — rebuildStaticGrid. */
     private var inStatic = BooleanArray(0)
     private var inStaticAny = false
-    /** Обратные массы последнего prepare — подвижность новых вершин контура в updateSurface. */
+    /** Обратные массы последнего prepare. */
     private var lastInvMass: FloatArray? = null
-
-    private fun touchesStatic(changed: IntArray, count: Int): Boolean {
-        val m = lastInvMass ?: return true
-        for (k in 0 until count) {
-            val v = changed[k]
-            if (v < inStatic.size && inStatic[v]) return true
-            if (onBound[v] && (v >= m.size || m[v] <= 0.0f)) return true
-        }
-        return false
-    }
 
     /**
      * ОБЛАСТЬ ТИКА (острова, TickScope.kt): номер области каждой вершины (-1 мир, k ≥ 0 остров k; null — островов
@@ -1944,7 +2147,9 @@ class BoundaryContacts(
         f.shards = emptyArray()
         f.keys = p?.keys ?: PairKeyBuffer(); f.newKeys = f.keys.newKeys; f.lowKeys = f.keys.lowKeys
         f.keptKeys = p?.keptKeys ?: LongArray(256); f.keptSlot = p?.keptSlot ?: IntArray(256)
-        f.staticGrid = p?.staticGrid ?: SweptContactGrid(); f.staticValid = false; f.staticCount = 0
+        f.staticGrid = p?.staticGrid ?: AnchoredContactGrid(0, 64); f.staticValid = false; f.staticCount = 0
+        // Пометок задетых вершин у копии нет (markPending): массивы мира ей не отдаются.
+        f.pending = IntArray(0); f.pendingN = 0; f.pendingMark = BooleanArray(0); f.isMover = BooleanArray(0)
         f.inStatic = p?.inStatic ?: BooleanArray(0); f.inStaticAny = p?.inStaticAny ?: false
         f.ccdBoneT = p?.ccdBoneT ?: FloatArray(0); f.ccdBoneRep = p?.ccdBoneRep ?: IntArray(0)
         f.ccdBoneStamp = p?.ccdBoneStamp ?: IntArray(0); f.ccdBoneHit = p?.ccdBoneHit ?: IntArray(0)
@@ -2016,17 +2221,19 @@ class BoundaryContacts(
                                   invMass: FloatArray) {
         staticCount = 0
         for (a in 0 until vertCount) if (invMass[verts[a]] <= 0.0f && inScope(verts[a])) staticCount++
-        staticGrid.begin(staticCount)
+        staticGrid.clear()
+        if (staticCount > 0) staticGrid.growFeet(n)
         // Без неподвижных вершин прошлой сборки чистить нечего: у копии острова (IslandRun.kt) их не бывает, а проход
         // по всем частицам мира шёл бы на каждый остров.
-        if (inStatic.size != n) inStatic = BooleanArray(n) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        if (inStatic.size < n) inStatic = BooleanArray(maxOf(n, contactRadius.size))
+        else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
         inStaticAny = staticCount > 0
         for (a in 0 until vertCount) {
             val v = verts[a]
             if (invMass[v] > 0.0f || !inScope(v)) continue
             inStatic[v] = true
             val c = dda(qx[v], qy[v], px[v], py[v])
-            for (k in 0 until c) staticGrid.insert(key(ddaX[k], ddaY[k]), v)
+            for (k in 0 until c) staticGrid.insert(v, key(ddaX[k], ddaY[k]))
         }
         staticValid = true
     }
@@ -2084,7 +2291,12 @@ class BoundaryContacts(
     internal var dbgBeforePairs: (() -> Unit)? = null
 
     /** Записи неподвижной сетки (ключ ячейки, вершина) — для выгрузки на карту. */
-    internal fun staticEntries(): Pair<LongArray, IntArray> = staticGrid.entries()
+    internal fun staticEntries(): Pair<LongArray, IntArray> {
+        val m = staticGrid.live
+        val v = IntArray(m); val k = LongArray(m)
+        val c = staticGrid.liveEntries(v, k)
+        return (if (c == m) k else k.copyOf(c)) to (if (c == m) v else v.copyOf(c))
+    }
 
     /** Текущее направление обхода контактов. См. optionCtSweepFlip. */
     internal var ctBackwards = false
@@ -2435,7 +2647,8 @@ class BoundaryContacts(
         dbgBeforePairs?.invoke()
         // Список пар обновляется раз в два подшага: за подшаг вершины сдвигаются намного меньше запаса
         // широкой фазы. Проверки касания, CCD и пробой идут каждый подшаг по готовому списку.
-        if (!skipCandidatesNow || !bpValid || !staticValid) updateCandidates(px, py, qx, qy, invMass)
+        // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
+        if (!skipCandidatesNow || !bpValid || !staticValid || pendingN > 0) updateCandidates(px, py, qx, qy, invMass)
         // ПРОВЕРКА ПОЛНОТЫ СПИСКА: CT_BPCHECK=1. Полный перебор — ищем пары, которые
         // ПЕРЕКРЫЛИСЬ, но в списке кандидатов их нет. Таких быть не должно ни одной.
         if (optionBpCheck) {
@@ -4061,3 +4274,12 @@ class RestPairs(
 }
 
 
+
+/**
+ * Массив на [cap] мест с содержимым нового ([value]; у Float и Boolean — нули): тот же объект, если он этой длины, — заполнение
+ * на месте вместо выделения (BoundaryContacts.resize при уплотнении, 30.11.2026).
+ */
+internal fun FloatArray.refilled(cap: Int): FloatArray = if (size == cap) also { java.util.Arrays.fill(it, 0.0f) } else FloatArray(cap)
+internal fun BooleanArray.refilled(cap: Int): BooleanArray = if (size == cap) also { java.util.Arrays.fill(it, false) } else BooleanArray(cap)
+internal fun IntArray.refilled(cap: Int, value: Int = 0): IntArray =
+    if (size == cap) also { java.util.Arrays.fill(it, value) } else IntArray(cap).also { if (value != 0) java.util.Arrays.fill(it, value) }

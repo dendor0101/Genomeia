@@ -1,6 +1,8 @@
 package io.github.some_example_name.physics.cuda
 
 import io.github.some_example_name.physics.ContactPairsExport
+import io.github.some_example_name.physics.IndexRuns
+import io.github.some_example_name.physics.RefreshRanges
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import java.nio.ByteOrder
@@ -83,7 +85,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
      * перестройке подвижные, их сетка и старые пары пустые (числа — ноль: перестройка их не читает, а запись вершины, ушедшей
      * с контура, иначе осталась бы в сетке), неподвижная сетка — своя (keep только при годной, deviceKeepsBroadphase).
      */
-    fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0, resident: Boolean = false) {
+    fun upload(x: ContactPairsExport, minEntries: Int = 0, minStatic: Int = 0, minPairs: Int = 0, resident: Boolean = false,
+               patch: RefreshRanges? = null, grownFrom: java.util.IdentityHashMap<Any, Any>? = null) {
         val onCard = x.keep && resident
         val onCardCount = IntArray(COUNTS)
         if (onCard) {
@@ -94,6 +97,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
             if (x.full) { onCardCount[MOVERS] = 0; onCardCount[GRID] = 0; onCardCount[OLD] = 0 }
         }
         pool.begin()
+        pool.grownFrom = grownFrom
         ex = x
         n = x.contactRadius.size; verts = x.verts.size
         val gridN = if (onCard) onCardCount[GRID] else x.gridKey.size
@@ -115,10 +119,12 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         fun f(a: FloatArray) = keep(pool.floats(a))
         fun i(a: IntArray) = keep(pool.ints(a))
         fun b(a: ByteArray) = keep(pool.bytes(a))
-        // Только читают ядра (const в PairWorld) — сверкой с прошлой заливкой (кусок 26).
-        fun cf(a: FloatArray) = keep(pool.constFloats(a))
-        fun ci(a: IntArray) = keep(pool.constInts(a))
-        fun cb(a: ByteArray) = keep(pool.constBytes(a))
+        // Только читают ядра (const в PairWorld) — сверкой с прошлой заливкой (кусок 26); заливка по кускам ([patch], 30.11:
+        // выгрузка — exportContactPairsPatch, те же объекты) — только отрезки задетых частиц и их строк.
+        fun cf(a: FloatArray, r: IndexRuns? = null) = keep(if (r != null) pool.constFloatsRuns(a, r) else pool.constFloats(a))
+        fun ci(a: IntArray, r: IndexRuns? = null) = keep(if (r != null) pool.constIntsRuns(a, r) else pool.constInts(a))
+        fun cb(a: ByteArray, r: IndexRuns? = null) = keep(if (r != null) pool.constBytesRuns(a, r) else pool.constBytes(a))
+        val pP = patch?.particles; val pA = patch?.adjRecords; val pR = patch?.restRecords
         fun l(a: LongArray, room: Int) = keep(pool.longs(a, a.size, room))
         fun iz(count: Int) = keep(pool.zeros(4L * count))
         fun bz(count: Int) = keep(pool.zeros(count.toLong()))
@@ -129,7 +135,7 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         // Порядок — как поля PairWorld в pairs.cuh.
         if (onCard) { dBpX = held(n, n, 4); dBpY = held(n, n, 4); dBpSweep = held(n, n, 4) }
         else { dBpX = f(x.bpX); dBpY = f(x.bpY); dBpSweep = f(x.bpSweep) }
-        bz(n); cf(x.contactRadius)
+        bz(n); cf(x.contactRadius, pP)
         ci(x.verts); dVflag = iz(v1); dVstart = iz(v1)
         dMoverKey = if (onCard) held(v1, moversN, 8) else l(LongArray(x.movers.size) { x.movers[it].toLong() }, v1)
         dMoverAux = iz(v1)
@@ -152,7 +158,8 @@ class CudaBroadphase internal constructor(private val cu: CudaDriver, private va
         dQNew = iz(v1); dQLow = iz(v1); dQNewStart = iz(v1); dQLowStart = iz(v1)
         lz(roomPairs); dLowKey = lz(roomPairs); dLowKey2 = lz(roomPairs)
         dZero = iz(roomPairs); dZero2 = iz(roomPairs); dPairA = iz(roomPairs); dPairB = iz(roomPairs)
-        ci(x.adjStart); ci(x.adjEnd); ci(x.adj); ci(x.cellGroup ?: IntArray(0)); ci(x.restStart); ci(x.restOther); cb(x.restTouch)
+        ci(x.adjStart, pP); ci(x.adjEnd, pP); ci(x.adj, pA); ci(x.cellGroup ?: IntArray(0), if (x.cellGroup != null) pP else null)
+        ci(x.restStart, pP); ci(x.restOther, pR); cb(x.restTouch, pR)
         val count = IntArray(COUNTS)
         count[MOVERS] = moversN; count[GRID] = gridN; count[STATIC] = staticN; count[OLD] = oldN
         count[FULL] = x.full.i()

@@ -3,10 +3,28 @@
 //! Упаковка по месту (`rebuild_after_tear`) оставляет в списках мёртвые записи, которые полная упаковка выбросила бы на
 //! своём тике: рёбра `edge_settled` и треугольники `tri_settled`. Здесь они выбрасываются сдвигом, а всё остальное едет
 //! с записью значениями — без того, что полная упаковка меняет в поведении (`structure_version`, сброс `link_torn`,
-//! порядок списка пределов контура). После этого номера связей и треугольников те же, что в прежней раскладке. Нужна
-//! перед дописыванием тела; стоит O(мира), поэтому только тогда.
+//! порядок списка пределов контура). После этого номера связей и треугольников те же, что в прежней раскладке.
+//!
+//! Зовётся перед дописыванием тела, которое застанет погибших с прошлой упаковки: новое тело дописывается за живыми,
+//! мёртвые записи не копятся до полной упаковки по доле. Стоит O(списков от первой мёртвой записи), поэтому только
+//! тогда. (До нового закона 29.11.2026 она ещё выравнивала раскладку с прежней: там новое тело собирало блоки заново.)
 
 use crate::state::BodyState;
+
+/// `moveShortRun`: кусок [from, from + len) необязательного массива длины [size] — на место [to] (to ≤ from); места, чья
+/// запись была за длиной массива, получают значение по умолчанию [default] (новый закон 29.11.2026, Kotlin 91491437).
+/// Пустой массив не трогается.
+fn move_short_run<T: Copy>(a: &mut [T], size: usize, from: usize, to: usize, len: usize, default: T) {
+    let h = len.min(size.saturating_sub(from));
+    if h > 0 {
+        a.copy_within(from..from + h, to);
+    }
+    let f = to + h;
+    let e = (to + len).min(size);
+    if f < e {
+        a[f..e].fill(default);
+    }
+}
 
 /// `grownCapacity` (Capacity.kt): ёмкость с запасом в полтора раза, не меньше 64.
 fn grown_capacity(have: usize, need: usize) -> usize {
@@ -125,16 +143,6 @@ impl BodyState {
         self.tail_tri_n = 0;
     }
 
-    /// `auxListsShort`: массивы связей по номеру записи короче списка — так бывает после нового тела, пока не родится
-    /// клетка (`con_grow_target`, `con_grow_age` растут при рождении, `con_fiber_c2` — при задании волокна). Прежняя
-    /// упаковка переносит запись из-за их длины ниже её без копии, и запись берёт значение прежнего хозяина места;
-    /// повторить это может только она сама. Отложенных записей в этом окне нет: новое тело снимает их перенумерацией.
-    pub fn aux_lists_short(&self) -> bool {
-        let cc = self.con_count;
-        (!self.con_grow_target.is_empty() && self.con_grow_target.len() < cc)
-            || (!self.con_grow_age.is_empty() && self.con_grow_age.len() < cc)
-            || (!self.con_fiber_c2.is_empty() && self.con_fiber_c2.len() < cc)
-    }
 
     /// `queuedDeadCons`: связей погибших рёбер очереди разрывов [nd] (цепочки `con_of_edge` ещё целы).
     pub fn queued_dead_cons(&self, nd: usize) -> usize {
@@ -190,7 +198,14 @@ impl BodyState {
             let hold_n = self.tri_hold.len();
             let (mut m, mut k) = (0usize, 0usize);
             while k < count {
+                // Выбрасываемая запись выходит и из блоков (страховка; погибшие вынимаются при гибели, так что обычно это
+                // пустой вызов): иначе запись осталась бы за новой длиной списка, и её номер достался бы треугольнику
+                // нового тела (Kotlin 91491437; прежде это прятала полная сборка блоков после перенумерации).
                 while k < count && tri_settled(self.tri_id[k]) {
+                    let id = self.tri_id[k] as usize;
+                    if let Some(cb) = self.constraint_blocks.as_mut() {
+                        cb.remove_triangle(id);
+                    }
                     k += 1;
                 }
                 let from = k;
@@ -202,11 +217,8 @@ impl BodyState {
                     self.tri_a.copy_within(from..k, m);
                     self.tri_b.copy_within(from..k, m);
                     self.tri_c.copy_within(from..k, m);
-                    // Необязательный массив — в пределах своей длины, как поштучное «если запись в массиве».
-                    let h = len.min(hold_n.saturating_sub(from));
-                    if h > 0 {
-                        self.tri_hold.copy_within(from..from + h, m);
-                    }
+                    // Необязательный массив — в пределах своей длины; запись из-за длины — со значением по умолчанию.
+                    move_short_run(&mut self.tri_hold, hold_n, from, m, len, 0);
                     self.tri_rest_area2.copy_within(from..k, m);
                     self.tri_muscle.copy_within(from..k, m);
                     self.tri_id.copy_within(from..k, m);
@@ -248,7 +260,12 @@ impl BodyState {
                 (self.con_hold.len(), self.con_fiber_c2.len(), self.con_grow_target.len(), self.con_grow_age.len());
             let (mut m, mut c) = (0usize, 0usize);
             while c < count {
+                // Выбрасываемая связь — и из блоков (связи и пределы), как треугольник выше.
                 while c < count && edge_settled(self.con_edge[c]) {
+                    if let Some(cb) = self.constraint_blocks.as_mut() {
+                        cb.links.remove(c as i32);
+                        cb.limits.remove(c as i32);
+                    }
                     new_index[c] = -1;
                     c += 1;
                 }
@@ -279,23 +296,12 @@ impl BodyState {
                     self.con_boundary.copy_within(from..c, m);
                     self.con_tendon.copy_within(from..c, m);
                     self.con_next_for_edge.copy_within(from..c, m);
-                    // Необязательные и короткие массивы — в пределах своей длины.
-                    let h = len.min(hold_n.saturating_sub(from));
-                    if h > 0 {
-                        self.con_hold.copy_within(from..from + h, m);
-                    }
-                    let f = len.min(fiber_n.saturating_sub(from));
-                    if f > 0 {
-                        self.con_fiber_c2.copy_within(from..from + f, m);
-                    }
-                    let g = len.min(grow_n.saturating_sub(from));
-                    if g > 0 {
-                        self.con_grow_target.copy_within(from..from + g, m);
-                    }
-                    let a = len.min(age_n.saturating_sub(from));
-                    if a > 0 {
-                        self.con_grow_age.copy_within(from..from + a, m);
-                    }
+                    // Необязательные и короткие массивы — в пределах своей длины; запись из-за длины — со значением по
+                    // умолчанию (Kotlin 91491437).
+                    move_short_run(&mut self.con_hold, hold_n, from, m, len, 0);
+                    move_short_run(&mut self.con_fiber_c2, fiber_n, from, m, len, 1.0);
+                    move_short_run(&mut self.con_grow_target, grow_n, from, m, len, 0.0);
+                    move_short_run(&mut self.con_grow_age, age_n, from, m, len, 0);
                     // Цепочка ребра — те же связи в том же порядке, с новыми номерами: голова — старшая связь ребра,
                     // ссылка — на предыдущую. Ребро гибнет целиком, поэтому у живой связи вся цепочка живая, а
                     // предыдущая уже перенумерована (номер меньше). Прежде — полная сборка цепочек по всем связям.

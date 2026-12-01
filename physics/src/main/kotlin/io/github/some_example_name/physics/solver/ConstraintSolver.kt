@@ -391,6 +391,8 @@ fun BodyState.solveLinkLimitViolation(c: Int, len2: Float, crushed: Boolean, sca
     val len = sqrt(len2)
     // РАЗДАВЛЕННАЯ СВЯЗЬ РВЁТСЯ ТАК ЖЕ, КАК ПЕРЕРАСТЯНУТАЯ. См. LINK_CRUSH_RATIO.
     if (crushed) {
+        // Эталон варианта Б для сверки карты (DeferredTears.kt): связь гаснет сразу, учёт — в конце подшага.
+        if (deferTear(c, DEVICE_EV_CRUSH)) return
         markLinkTorn(c); conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c])
         crushedCell[i] = true; crushedCell[j] = true
         dbgTornCrush++; if (mus >= 0) dbgTornCrushMuscle++
@@ -405,6 +407,7 @@ fun BodyState.solveLinkLimitViolation(c: Int, len2: Float, crushed: Boolean, sca
     if (tearingOn && membranePassTear && conBoundary[c] &&
         len > (contacts?.contactRadiusOf(i) ?: 0.0f) +
             (contacts?.contactRadiusOf(j) ?: 0.0f) + 2.0f * dbgSealMinR) {
+        if (deferTear(c, DEVICE_EV_GAP)) return
         markLinkTorn(c); conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c])
         membranePassCount++; SealStats.torn++
         dbgTear(c, i, j, "щель", len / conRest[c])
@@ -416,16 +419,20 @@ fun BodyState.solveLinkLimitViolation(c: Int, len2: Float, crushed: Boolean, sca
     // Пик недобора за всё время: сколько связь хотела сверх предела.
     val tear = if (conTendon[c]) linkTearStrain * tendonTear else linkTearStrain
     if (len - LINK_MAX_STRETCH * restL > tear * restL) {
-        markLinkTorn(c)
-        if (tearingOn) { conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c]) }
-        dbgTornPull++; if (mus >= 0) dbgTornPullMuscle++
-        dbgTear(c, i, j, "растяжение", len / conRest[c])
+        if (!deferTear(c, if (tearingOn) DEVICE_EV_PULL else DEVICE_EV_MARK)) {
+            markLinkTorn(c)
+            if (tearingOn) { conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c]) }
+            dbgTornPull++; if (mus >= 0) dbgTornPullMuscle++
+            dbgTear(c, i, j, "растяжение", len / conRest[c])
+        }
     }
     // МЕМБРАНА ХРУПЧЕ ТКАНИ. См. MEMBRANE_TEAR_STRAIN.
     if (tearingOn && membraneTearStrain >= 0.0f && conBoundary[c] && !conDead[c] &&
         len - max > membraneTearStrain * restL) {
-        markLinkTorn(c); conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c])
-        membraneTearCount++
+        if (!deferTear(c, DEVICE_EV_MEMBRANE)) {
+            markLinkTorn(c); conDead[c] = true; tearsPending = true; killEdgeNow(conEdge[c])
+            membraneTearCount++
+        }
     }
     applyLinkLimitCorrection(i, j, len, max)
     linkCapHits++

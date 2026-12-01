@@ -97,6 +97,7 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
     private val cuMemcpyHtoD = fn("cuMemcpyHtoD_v2", T_U64, T_PTR, T_U64)
     private val cuMemcpyDtoH = fn("cuMemcpyDtoH_v2", T_PTR, T_U64, T_U64)
     private val cuMemcpyDtoD = fn("cuMemcpyDtoD_v2", T_U64, T_U64, T_U64)
+    private val cuMemcpyDtoHAsync = fn("cuMemcpyDtoHAsync_v2", T_PTR, T_U64, T_U64, T_PTR)
     private val cuLaunchKernel = fn("cuLaunchKernel", T_PTR, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_U32, T_PTR, T_PTR, T_PTR)
     private val cuEventCreate = fn("cuEventCreate", T_PTR, T_U32)
     private val cuEventRecord = fn("cuEventRecord", T_PTR, T_PTR)
@@ -223,7 +224,12 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
 
     // --- Память ---
 
-    fun alloc(bytes: Long): Long { live(); return outLong(cuMemAlloc, maxOf(bytes, 4L)) }
+    fun alloc(bytes: Long): Long {
+        live()
+        val p = outLong(cuMemAlloc, maxOf(bytes, 4L))
+        if (POISON) memsetD8(p, 0xFF, maxOf(bytes, 4L))
+        return p
+    }
 
     /**
      * Закреплённая память хоста (cuMemAllocHost): копия с неё на карту идёт прямым доступом без промежуточной копии драйвера
@@ -260,6 +266,17 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
             }
         }
         call(cuMemcpyDtoH, MemoryUtil.memAddress(dst), src, bytes)
+    }
+
+    /**
+     * Чтение [bytes] байт с карты [src] в закреплённую память хоста [dstHost] по потоку [s] — не дожидаясь работы, уже
+     * поставленной в другие потоки (у неблокирующего потока нет общей очереди с потоком по умолчанию), затем ожидание конца
+     * самого чтения. Для слова остановки тика (вариант Б): карта ещё считает следующий подшаг, а хост уже видит прошлый.
+     */
+    fun peek(dstHost: Long, src: Long, bytes: Long, s: Long) {
+        live()
+        call(cuMemcpyDtoHAsync, dstHost, src, bytes, s)
+        call(cuStreamSynchronize, s)
     }
 
     // Запас чтений (кусок 16): итог тика, собранный на карте в один буфер и принесённый одним копированием
@@ -455,6 +472,14 @@ class CudaDriver private constructor(private val lib: SharedLibrary) : AutoClose
 
         private const val CU_JIT_ERROR_LOG_BUFFER = 5
         private const val CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6
+
+        /**
+         * Сверки (-Dcuda.poison=1, у cudaSubstepCheck по умолчанию): свежая память карты — байты 0xFF (у float — NaN, у int —
+         * −1), а не то, что отдал драйвер. В процессе без OpenGL свежая память обычно нулевая, и ядро, которое читает незалитое
+         * место, у сверки сошлось бы с Kotlin случайно (ноль — частое верное начало), а в игре — нет. Отравленное расходится с
+         * эталоном сразу. В игре выключено (ни одной лишней заливки).
+         */
+        private val POISON = System.getProperty("cuda.poison") == "1"
 
         /** Драйвер CUDA этой машины: nvcuda.dll и cuInit. Нет драйвера или карты NVIDIA — исключение. */
         fun open(): CudaDriver {

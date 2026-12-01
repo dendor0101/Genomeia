@@ -58,7 +58,7 @@ internal fun BodyState.initialize(definition: BodyDefinition) {
     conCount = fillConstraints()
     // Списки новые: мёртвых записей и пометок упаковки по месту нет (rebuildAfterTear).
     deferredDeadCons = 0; deferredDeadTris = 0; tornMarkN = 0; triInvertedAny = false
-    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0); blocksHoldDead = false
+    edgeSettled = BooleanArray(0); triSettled = BooleanArray(0)
 
     triMuscle = IntArray(triCount) { t -> muscleOfTri(triA[t], triB[t], triC[t]) }
     triInverted = BooleanArray(triCount)

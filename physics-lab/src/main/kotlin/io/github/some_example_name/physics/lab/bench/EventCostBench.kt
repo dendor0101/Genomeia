@@ -3,6 +3,7 @@ package io.github.some_example_name.physics.lab.bench
 import io.github.some_example_name.physics.BodyDefinition
 import io.github.some_example_name.physics.DBG_APPEND_PARTS
 import io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS
+import io.github.some_example_name.physics.DBG_BLOCK_TRANSFER_PARTS
 import io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
 import io.github.some_example_name.physics.PhysicsConfig
 import io.github.some_example_name.physics.PhysicsWorkers
@@ -76,6 +77,10 @@ fun main(args: Array<String>) {
     // Части полной сборки блоков при уплотнении (dbgBlockBuildNs, 29.11) — тоже только у новых сборок.
     val blockOn = try { st.dbgBlockBuildNs.size; DBG_BLOCK_BUILD_PARTS.size; true } catch (_: LinkageError) { false }
     val blockParts = LongArray(if (blockOn) st.dbgBlockBuildNs.size else 0)
+    // Части переноса блоков при уплотнении (dbgBlockTransferNs, 30.11): у сборок с переносом полной сборки при уплотнении
+    // нет, и её части (выше) остаются от прошлой сборки — печатаются, только если перенос не шёл.
+    val transferOn = try { st.dbgBlockTransferNs.size; DBG_BLOCK_TRANSFER_PARTS.size; true } catch (_: LinkageError) { false }
+    val transferParts = LongArray(if (transferOn) st.dbgBlockTransferNs.size else 0)
     var deep = CrowdScene.HASH_SEED
     var round = 0
     // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
@@ -173,6 +178,7 @@ fun main(args: Array<String>) {
         if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
         if (r >= from && subOn) for (k in compactSub.indices) compactSub[k] += st.dbgCompactSubNs[k]
         if (r >= from && blockOn) for (k in blockParts.indices) blockParts[k] += st.dbgBlockBuildNs[k]
+        if (r >= from && transferOn) for (k in transferParts.indices) transferParts[k] += st.dbgBlockTransferNs[k]
         afterNs[6][r] = stepInto(afterStage[6])
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
@@ -204,7 +210,9 @@ fun main(args: Array<String>) {
     println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
     if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
     if (subOn) println("EVENT_SUBPARTS уплотнение " + DBG_COMPACT_SUBPARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_COMPACT_SUBPARTS[it], compactSub[it] / 1e6 / measured) })
-    if (blockOn) println("EVENT_BLOCKPARTS уплотнение " + DBG_BLOCK_BUILD_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_BUILD_PARTS[it], blockParts[it] / 1e6 / measured) })
+    val transferred = transferOn && transferParts.any { it > 0L }
+    if (blockOn && !transferred) println("EVENT_BLOCKPARTS уплотнение " + DBG_BLOCK_BUILD_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_BUILD_PARTS[it], blockParts[it] / 1e6 / measured) })
+    if (transferred) println("EVENT_TRANSFERPARTS уплотнение " + DBG_BLOCK_TRANSFER_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_TRANSFER_PARTS[it], transferParts[it] / 1e6 / measured) })
     // Память и сборщик мусора за весь прогон (29.11): запас ёмкости держит кучу полнее — сборщик чаще? На телефоне —
     // счётчики ART (android.os.Debug), на ПК их нет. Живой объём — после System.gc(), когда замеры уже сняты.
     val gcStats = try {

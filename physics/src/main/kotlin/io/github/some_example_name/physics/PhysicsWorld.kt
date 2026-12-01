@@ -223,8 +223,11 @@ class PhysicsWorld(
      */
     var tickDevice: TickDevice? = null
 
-    /** Изменение между тиками, которое устройство тика должно взять заливкой мира заново (BodyState.deviceVersion). */
-    private fun changed() { state.deviceVersion++ }
+    /**
+     * Изменение между тиками, которое устройство тика должно взять заливкой (BodyState.deviceVersion): задеты частицы
+     * [[from], [to]) — устройство заливает заново их тела (журнал BodyState.deviceJournal); без аргументов — всё.
+     */
+    private fun changed(from: Int = -1, to: Int = from + 1) { state.deviceVersion++; state.deviceJournal?.range(from, to) }
 
     // --- тела ---
     //
@@ -295,8 +298,8 @@ class PhysicsWorld(
         // Временные связи роста, которые рождённые клетки уже сняли бы, в мир не идут: взрослое тело — без них (TempLinks.kt).
         // Связи и треугольники — «волнами» (WaveOrder.kt).
         val definition = body.forBorn(born).inWaveOrder()
-        changed()
         if (state.n == 0) {
+            changed()
             if (born == null && boneOn == null) { loadOrdered(definition); reset(); return 0 }
             // Растущее тело дописывается в непустой мир (загрузка строит тело целиком). Клиент-
             // игра начинает с пустого мира и зиготы: первым телом встаёт пул свободных частиц
@@ -306,6 +309,10 @@ class PhysicsWorld(
         val first = state.n
         val muscles = state.muscleTarget.size
         state.appendBody(definition, born, boneOn)
+        // Устройство тика заливает заново только новое тело (DeviceJournal, 29.11): прежние тела дописывание не трогает
+        // (BodyAppend), перенумерацию отложенных мёртвых записей (relabelPackDeferred) пишет в журнал она сама, а полную
+        // сборку блоков устройство видит по раскладке.
+        changed(first, state.n)
         return record(first, definition.count, muscles, definition.muscleClusters.size)
     }
 
@@ -331,7 +338,7 @@ class PhysicsWorld(
      */
     fun removeBody(body: Int) = mirrored({ it.removeBody(body) }) {
         checkBody(body)
-        changed()
+        changed(bodyFirstOf[body], bodyFirstOf[body] + bodyCountOf[body])
         state.removeBody(bodyFirstOf[body], bodyCountOf[body])
         bodyStateOf[body] = 2
         removedKotlin += bodyCountOf[body]
@@ -344,12 +351,19 @@ class PhysicsWorld(
      * bodyMuscleFirst — меняются. Производные структуры собираются заново, как при
      * загрузке, — даже если удалять нечего. Зовётся между тиками.
      */
-    fun compact() = mirrored({ it.compact() }) {
+    fun compact() = mirrored({ it.compact() }) { compactKotlin(canonical = false) }
+
+    /**
+     * [canonical] — производное полной сборкой, как при чтении снимка (запись снимка, [writeKotlin]); иначе блоки решателя
+     * переезжают (закон «всё локально», 30.11.2026: уплотнение — перенумерация, BlockTransfer.kt).
+     */
+    private fun compactKotlin(canonical: Boolean) {
+        // Номера частиц сдвигаются: устройство тика заливает мир целиком (журнал — «всё»).
         changed()
         val removed = BooleanArray(state.n)
         for (id in 0 until bodyIds) if (bodyStateOf[id].toInt() == 2)
             java.util.Arrays.fill(removed, bodyFirstOf[id], bodyFirstOf[id] + bodyCountOf[id], true)
-        state.compactWorld(removed)
+        state.compactWorld(removed, canonical)
         var particlesBefore = 0; var musclesBefore = 0
         for (id in 0 until bodyIds) when (bodyStateOf[id].toInt()) {
             1 -> { bodyFirstOf[id] -= particlesBefore; bodyMuscleFirstOf[id] -= musclesBefore }
@@ -376,7 +390,7 @@ class PhysicsWorld(
      * скоростью ([vx], [vy]) вместе с рёбрами к рождённым соседям и треугольниками.
      */
     fun activate(cell: Int, x: Float, y: Float, vx: Float = 0.0f, vy: Float = 0.0f) =
-        mirrored({ it.activate(cell, x, y, vx, vy) }, cell) { changed(); state.activateCell(cell, x, y, vx, vy) }
+        mirrored({ it.activate(cell, x, y, vx, vy) }, cell) { changed(cell); state.activateCell(cell, x, y, vx, vy) }
 
     /**
      * Где родиться клетке [cell] в нынешней позе рождённых соседей (поворот и масштаб позы
@@ -388,7 +402,7 @@ class PhysicsWorld(
 
     /** Родить клетку там, где ей место сейчас (birthPlacement). */
     fun activate(cell: Int) = mirrored({ it.activate(cell) }, cell) {
-        changed()
+        changed(cell)
         val p = birthPlacement(cell)
         state.activateCell(cell, p[0], p[1], p[2], p[3])
     }
@@ -398,7 +412,7 @@ class PhysicsWorld(
      * выталкивают дорастающие связи (BodyState.divisionPlacement, DIVISION_START_FRACTION).
      */
     fun activateFromParent(cell: Int, parent: Int) = mirrored({ it.activateFromParent(cell, parent) }, cell) {
-        changed()
+        changed(cell)
         val p = FloatArray(4)
         state.divisionPlacement(cell, parent, p)
         state.activateCell(cell, p[0], p[1], p[2], p[3])
@@ -447,7 +461,7 @@ class PhysicsWorld(
      * становится — false, клиент повторяет вызов в следующих тиках. true — клетка теперь кость.
      */
     fun setBone(cell: Int): Boolean {
-        changed()
+        changed(cell)
         // Кость включает все свои клетки сразу: зеркало — целиком.
         engine?.let { e -> val k = e.setBone(cell); mirror!!.pullAll(); return k }
         var k = false
@@ -517,8 +531,8 @@ class PhysicsWorld(
      */
     fun addFree(x: Float, y: Float, radius: Float, vx: Float = 0.0f, vy: Float = 0.0f, mass: Float = Float.NaN,
                 drag: Float = 1.0f): Int {
-        changed()
         engine?.let { e ->
+            changed()
             val id = e.addFree(x, y, radius, vx, vy, mass, drag)
             // Пул вырос (новое тело) — зеркало целиком, иначе ожила одна частица.
             if (e.particleCount != state.n) mirror!!.pullAll() else mirror!!.pullCell(e.freeParticle(id))
@@ -526,8 +540,10 @@ class PhysicsWorld(
         }
         var id = -1
         mirrored({ check(it.addFree(x, y, radius, vx, vy, mass, drag) == id) { "тень Rust: другой номер частицы" } }) {
+            // Рост пула — новое тело (addBody: заливка целиком); иначе устройству — одна ожившая частица.
             if (freeStackN == 0) growFreePool()
             id = freeStack[--freeStackN]
+            changed(freeParticle(id))
             state.activateFree(freeParticle(id), x, y, vx, vy, radius, mass, drag)
             freeLive[id] = true; freeCount++
         }
@@ -548,7 +564,7 @@ class PhysicsWorld(
     /** Убрать свободную частицу [id] (живую или убитую физикой): её слот снова ждёт рождения. */
     fun removeFree(id: Int) = mirrored({ it.removeFree(id) }, engine?.freeParticle(id) ?: PULL_NONE) {
         require(isFreeInUse(id)) { "свободной частицы $id нет" }
-        changed()
+        changed(freeParticle(id))
         // Слот займёт следующая частица — связи этой с ней уйти не должны.
         state.dropJointsOf(freeParticle(id))
         state.deactivateFree(freeParticle(id))
@@ -645,7 +661,7 @@ class PhysicsWorld(
 
     private fun writeKotlin(out: java.io.DataOutput) {
         require(state.n > 0) { "пустой мир не пишется" }
-        compact()     // и журналы событий: номера частиц в них — до уплотнения
+        compactKotlin(canonical = true)     // и журналы событий: номера частиц в них — до уплотнения
         out.writeInt(SNAPSHOT_MAGIC); out.writeInt(SNAPSHOT_VERSION)
         out.writeUTF(materialKey())
         val scale = state.worldScale!!
@@ -856,7 +872,7 @@ class PhysicsWorld(
         require(softness > 0f) { "мягкость клетки должна быть больше нуля" }
         val st = state
         if (st.cellSoftness[cell] == softness) return@mirrored
-        changed()
+        changed(cell)
         st.cellSoftness[cell] = softness
         if (!st.softnessOn) { st.softnessOn = true; st.cellScalesDirty = true }
         else st.refreshCellScaleRing(cell)
@@ -878,7 +894,7 @@ class PhysicsWorld(
     fun setCellFiber(cell: Int, x: Float, y: Float) = mirrored({ it.setCellFiber(cell, x, y) }, PULL_NONE) {
         val st = state
         if (st.cellFiberX[cell] == x && st.cellFiberY[cell] == y) return@mirrored
-        changed()
+        changed(cell)
         require((x == 0f && y == 0f) || kotlin.math.abs(x * x + y * y - 1f) < 1e-3f) { "волокно — единичный вектор или ноль" }
         st.cellFiberX[cell] = x
         st.cellFiberY[cell] = y
@@ -902,7 +918,7 @@ class PhysicsWorld(
     private fun setContactlessOp(cell: Int, on: Boolean) = mirrored({ it.setContactless(cell, on) }, cell) {
         val st = state
         if (st.cellNoContact[cell] == on) return@mirrored
-        changed()
+        changed(cell)
         st.cellNoContact[cell] = on
         st.baked.touch(cell)
         st.refreshSurface()
@@ -924,7 +940,7 @@ class PhysicsWorld(
         val g = grip.coerceIn(0f, 1f)
         val st = state
         if (st.cellGrip[cell] == g) return@mirrored
-        changed()
+        changed(cell)
         st.cellGrip[cell] = g
         st.gripsDirty = true
     }
@@ -939,7 +955,7 @@ class PhysicsWorld(
     fun setHome(cell: Int, x: Float, y: Float, compliance: Float) = mirrored({ it.setHome(cell, x, y, compliance) }, PULL_NONE) {
         require(compliance >= 0.0f) { "податливость не меньше нуля" }
         val st = state
-        changed()
+        changed(cell)
         st.cellHomeX[cell] = x; st.cellHomeY[cell] = y
         if (st.cellHomeCompliance[cell] != compliance) { st.cellHomeCompliance[cell] = compliance; st.gripsDirty = true }
     }
@@ -947,14 +963,14 @@ class PhysicsWorld(
     /**
      * Группа касаний частицы [cell] ([group], 0 — без группы): частицы одной ненулевой группы не
      * сталкиваются (BodyState.cellGroup; террейн — плитки одной группы, их держат швы). Цена смены —
-     * пересборка широкой фазы при ближайшем подшаге.
+     * пары одной этой частицы при ближайшем подшаге (BoundaryContacts.markPending; до 29.11.2026 — вся широкая фаза).
      */
     fun setContactGroup(cell: Int, group: Int) = mirrored({ it.setContactGroup(cell, group) }, PULL_NONE) {
         val st = state
         if (st.cellGroup[cell] == group) return@mirrored
-        changed()
+        changed(cell)
         st.cellGroup[cell] = group
-        st.contacts?.invalidateBroadphase()
+        st.contacts?.run { markPending(cell); noteVerticesChanged() }
     }
 
     // --- временные связи между телами (липучка, Joints.kt) ---
@@ -1059,7 +1075,7 @@ class PhysicsWorld(
     fun setMass(cell: Int, mass: Float) = mirrored({ it.setMass(cell, mass) }, PULL_NONE) {
         require(mass > 0.0f) { "масса должна быть больше нуля" }
         val st = state
-        changed()
+        changed(cell)
         val alive = !st.cellDead[cell]
         if (alive) st.localComponents.removeCell(cell)
         st.restInvMass[cell] = 1.0f / mass
@@ -1069,7 +1085,7 @@ class PhysicsWorld(
     /** Множитель изотропного сопротивления среды частицы [cell]: 1 — как среда мира. */
     fun setDrag(cell: Int, scale: Float) = mirrored({ it.setDrag(cell, scale) }, PULL_NONE) {
         require(scale >= 0.0f) { "множитель сопротивления не может быть меньше нуля" }
-        if (state.dragScale[cell] != scale) changed()
+        if (state.dragScale[cell] != scale) changed(cell)
         state.dragScale[cell] = scale
     }
 
@@ -1167,13 +1183,13 @@ class PhysicsWorld(
      * Убить клетку [cell] по причине клиента (голод, поедание): связи гаснут, организм
      * делится, клетка замерзает и выходит из контактов. Зовётся между тиками.
      */
-    fun kill(cell: Int) = mirrored({ it.kill(cell) }, cell) { changed(); state.killCell(cell) }
+    fun kill(cell: Int) = mirrored({ it.kill(cell) }, cell) { changed(cell); state.killCell(cell) }
 
     /**
      * Разорвать ребро [e] снаружи — так же, как разрыв в шаге (`killEdgeNow`): стенд цены событий и тесты; мир игры рвёт
      * рёбра сам, в шаге. Зеркальных массивов разрыв не трогает: ни гибели, ни рождения, ни позы.
      */
-    fun killEdge(e: Int) = mirrored({ it.killEdgeNow(e) }, PULL_NONE) { changed(); state.killEdgeNow(e) }
+    fun killEdge(e: Int) = mirrored({ it.killEdgeNow(e) }, PULL_NONE) { changed(state.baked.edgeU(e)); state.killEdgeNow(e) }
 
     /** Число рёбер топологии и «ребро мертво» — выбрать живое ребро для [killEdge], не читая топологию целиком. */
     val edgeCount: Int get() = engine?.edgeCount ?: state.baked.edgeCount
@@ -1182,12 +1198,24 @@ class PhysicsWorld(
     /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS): стенд цены событий, оба движка. */
     fun appendPartNs(k: Int): Long = engine?.appendPartNs(k) ?: state.dbgAppendNs[k]
 
+    /** Наносекунды части [k] последнего уплотнения (8 частей BodyState.dbgCompactNs): стенд цены событий, оба движка. */
+    fun compactPartNs(k: Int): Long = engine?.compactPartNs(k) ?: state.dbgCompactNs[k]
+
+    /** То же по подчастям уплотнения (DBG_COMPACT_SUBPARTS). */
+    fun compactSubPartNs(k: Int): Long = engine?.compactSubPartNs(k) ?: state.dbgCompactSubNs[k]
+
+    /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS). */
+    fun blockBuildPartNs(k: Int): Long = engine?.blockBuildPartNs(k) ?: state.dbgBlockBuildNs[k]
+
+    /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS): у переноса полной сборки нет. */
+    fun blockTransferPartNs(k: Int): Long = engine?.blockTransferPartNs(k) ?: state.dbgBlockTransferNs[k]
+
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 
     /** Схватить клетку: она тянется к точке [dragTo], её вес в позе кости — DRAG_MATCH_WEIGHT. */
     fun grab(cell: Int) = mirrored({ it.grab(cell) }, PULL_NONE) {
-        changed()
+        changed(cell)
         state.dragId = cell
         state.matchWeight[cell] = DRAG_MATCH_WEIGHT
     }
@@ -1199,7 +1227,7 @@ class PhysicsWorld(
     fun release() = mirrored({ it.release() }, PULL_NONE) {
         val i = state.dragId
         if (i < 0) return@mirrored
-        changed()
+        changed(i)
         state.matchWeight[i] = state.restMatchWeight(i)
         state.dragId = -1
     }
@@ -1212,7 +1240,7 @@ class PhysicsWorld(
 
     /** Разовая тяга за точку тела. Кость получает общий импульс и момент в точке приложения. */
     fun pullToward(i: Int, x: Float, y: Float) = mirrored({ it.pullToward(i, x, y) }, i) {
-        changed()
+        changed(i)
         wake(i)
         state.pullToward(i, x, y, DT)
     }
@@ -1230,7 +1258,7 @@ class PhysicsWorld(
      * Усыпить организм частицы [i] сейчас (BodyState.sleepNow): клиент знает, что он в покое по
      * построению (террейн при сборке мира). Между тиками; при выключенном сне — ничего.
      */
-    fun sleepNow(i: Int) = mirrored({ it.sleepNow(i) }, PULL_NONE) { changed(); state.sleepNow(i) }
+    fun sleepNow(i: Int) = mirrored({ it.sleepNow(i) }, PULL_NONE) { changed(i); state.sleepNow(i) }
 
     /** Сон тел: спящие организмы заморожены и пропускаются решателем. */
     var sleepOn: Boolean

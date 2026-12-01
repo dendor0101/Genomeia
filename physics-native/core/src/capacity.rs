@@ -17,16 +17,74 @@ pub fn grown(len: usize) -> usize {
     (len + (len >> 1)).max(64)
 }
 
-/// `vec![v; len]` с запасом ёмкости [grown].
-pub fn cap_vec<T: Clone>(v: T, len: usize) -> Vec<T> {
-    let mut r = Vec::with_capacity(grown(len));
-    r.resize(len, v);
-    r
+/// `vec![v; len]` с запасом ёмкости [grown]. Нулевое [v] — через `vec![v; grown]` и `truncate`: такой вектор берёт
+/// память у calloc, как прежний `vec![0; len]`, и свежие страницы не трогаются до первой записи; `with_capacity` и
+/// `resize` пишут нули в каждую ячейку заранее. Замер 29.11 на S24 (`RustEventCostBench`, 30k частиц, 5 воркеров,
+/// процессы вперемешку): с `resize` для всех значений уплотнение стало на 3% дороже, чем до запаса (26.8 → 27.6 мс, по
+/// 6 процессов); с calloc для нулей — 33.6 → 32.6 мс против `resize` в одной серии, новое тело 4.1 → 3.8 мс; биты те же.
+pub fn cap_vec<T: Elem>(v: T, len: usize) -> Vec<T> {
+    let cap = grown(len);
+    if v.zero_bits() {
+        let mut r = vec![v; cap];
+        r.truncate(len);
+        r
+    } else {
+        let mut r = Vec::with_capacity(cap);
+        r.resize(len, v);
+        r
+    }
 }
 
-/// `it.collect()` ([len] элементов) с запасом ёмкости [grown].
-pub fn cap_collect<T>(it: impl Iterator<Item = T>, len: usize) -> Vec<T> {
-    let mut r = Vec::with_capacity(grown(len));
-    r.extend(it);
-    r
+/// ЗАПАС ЁМКОСТИ МАССИВОВ ЧАСТИЦ И ОРГАНИЗМОВ ПРИ НОВОМ ТЕЛЕ (решение автора 30.11.2026: «запас ёмкости нужен … хотя бы
+/// на 25%», множитель — по замерам на всех устройствах, один с Kotlin), в процентах от нового числа частиц. Прежде — рост
+/// `Vec` по умолчанию (вдвое: до +100% памяти). Замер 30.11 (сборки вперемешку): тик Rust от запаса не зависит —
+/// A21s 143–151 мс у всех из 0 / 25 / 50 / 100%, S24 15.6–15.9 мс; без запаса каждое новое тело растущего мира копирует
+/// все массивы частиц (5.1 мс на A21s при 30k). 25% — у обоих движков (у Kotlin на ART запас стоит ×1.03 к тику A21s).
+pub const PARTICLE_GROWTH_PCT: usize = 25;
+
+/// Ёмкость массива частиц под [n] частиц с запасом [PARTICLE_GROWTH_PCT].
+#[inline]
+pub fn particle_cap(n: usize) -> usize {
+    n + n * PARTICLE_GROWTH_PCT / 100
+}
+
+/// `v.resize(n, x)` с запасом частиц: если ёмкости не хватает — одно новое выделение под [particle_cap](n), а не вдвое,
+/// как у `Vec::resize`. Длина и значения те же — биты не меняются.
+pub fn grow_particles<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
+    if v.capacity() < n {
+        let cap = particle_cap(n);
+        v.reserve_exact(cap - v.len());
+    }
+    v.resize(n, x);
+}
+
+/// Элемент массива мира: число или признак; [zero_bits] — все биты нулевые (тогда `vec!` берёт память у calloc).
+pub trait Elem: Copy {
+    fn zero_bits(&self) -> bool;
+}
+
+macro_rules! elem_int {
+    ($($t:ty),*) => { $(impl Elem for $t { #[inline] fn zero_bits(&self) -> bool { *self == 0 } })* };
+}
+elem_int!(i8, i16, i32, i64, u8, u16, u32, u64, usize, isize);
+
+impl Elem for f32 {
+    #[inline]
+    fn zero_bits(&self) -> bool {
+        self.to_bits() == 0
+    }
+}
+
+impl Elem for f64 {
+    #[inline]
+    fn zero_bits(&self) -> bool {
+        self.to_bits() == 0
+    }
+}
+
+impl Elem for bool {
+    #[inline]
+    fn zero_bits(&self) -> bool {
+        !*self
+    }
 }

@@ -81,11 +81,13 @@ __device__ __forceinline__ void linkStep(const V& v, const int* items, int from,
     }
 }
 
-// All steps of the links of bucket b: forward, or backward from the last step (sweepBackwards).
+// All steps of the links of bucket b: forward, or backward from the last step (sweepBackwards). The steps of bucket b are
+// group[b] until groupEnd[b]; the items of step g are groupStart[g] until groupStart[g + 1] (the step after the last one of a
+// bucket holds its end): with contiguous buckets groupEnd is group + 1, with buckets in places on the card - its own array.
 template <class V>
-__device__ __forceinline__ void linkSteps(const V& v, const int* group, const int* groupStart, const int* items, int b,
+__device__ __forceinline__ void linkSteps(const V& v, const int* group, const int* groupEnd, const int* groupStart, const int* items, int b,
                                           bool backwards, const LinkData& L, int* err) {
-    const int g0 = group[b], groups = group[b + 1] - g0;
+    const int g0 = group[b], groups = groupEnd[b] - g0;
     for (int s = 0; s < groups; s++) {
         const int g = backwards ? g0 + groups - 1 - s : g0 + s;
         linkStep(v, items, groupStart[g], groupStart[g + 1], L, err);
@@ -402,6 +404,14 @@ struct LimitData {
     int cellScalesOn; int fibersOn; int fiberSize; int growSize; int tearingOn; int membranePassTear; int bonesRigid;
     float fiberK; float crushRatio; float nearHi2; float nearLo2; float tear; float tendonTear; float membraneTear;
     float sealMinR2; float linkStep; LawConst law;
+    // Variant B of the events in the middle of a tick (the author's decision of 29.11, CUDA_PORT.md): a tear or a crush in a
+    // limit pass is done on the card at once - all links of the edge and its triangles die (conDead, triangles by id, the
+    // "gone" of the plasticity), the pass goes on, and the event goes to the list [events]; the rest of the event (the
+    // contour, the limits of the neighbour links, the split of the organism, the rings of the muscles) Kotlin does at the end
+    // of the substep. eventsOn = 0 - the old way: the bucket stops at the event (ERR_EVENT), the tick goes to Kotlin.
+    int eventsOn; int eventCap; int* events; int* eventCount;
+    const int* conEdge; const int* conOfEdge; const int* conNext; const int* edgeTriStart; const int* edgeTris;
+    unsigned char* conDeadW; unsigned char* triAliveW; unsigned char* plasticGone;
 };
 
 
@@ -473,26 +483,59 @@ __device__ __forceinline__ int limitCheck(const V& v, int vi, int vj, float hi2,
 
 #define VIOL_NOTHING 0
 #define VIOL_CORRECTED 1
-#define VIOL_EVENT 2
+// The kinds of an event of a limit item (variant B: limitJudge returns VIOL_EVENT_BASE + kind; the host gets the kind with
+// the link, DeviceTick.applyDeviceTears). As in solveLinkLimitViolation: which branch, whether the edge dies, whether the
+// limit correction still applies.
+#define VIOL_EVENT_BASE 16
+#define EV_PULL 1       // over-stretched past the tear strain, tearing on: markLinkTorn, killEdgeNow; then the correction
+#define EV_MARK 2       // the same with tearing off: markLinkTorn only; then the correction
+#define EV_CRUSH 3      // crushed: killEdgeNow, crushedCell of both ends; no correction
+#define EV_GAP 4        // the gap of a membrane link became passable: killEdgeNow; no correction
+#define EV_MEMBRANE 5   // a membrane link past its tear strain: killEdgeNow; then the correction
+// Events of the contacts (variant B, tick.cuh ct_events): the card does nothing at once, Kotlin does them at the end of the
+// substep (DeviceTick.applyDeviceKills, applyDevicePierce).
+#define EV_KILL 6       // a cell to die from a contact (the code holds the cell, not a link)
+#define EV_PIERCE 7     // the pierce list of the card got new edges this substep (code 7: the host reads the list)
+#define ERR_EVENT_ROOM 4096 // more events in a substep than the room of the list: the tick goes to Kotlin
 
-// ConstraintSolver.solveLinkLimitViolation with applyLinkLimitCorrection, without its events: a tear, a crush or a "torn"
-// mark is reported (VIOL_EVENT) and not done; the CPU has to finish the block (stage 3 of CUDA_PORT.md). Same conditions
-// and order as limitViolationIsEvent. The debug statistics (dbgMaxOverStrain, tear counters) are not kept.
+// ConstraintSolver.solveLinkLimitViolation without doing anything: what the item does - nothing (growing, too short), the
+// correction (VIOL_CORRECTED) or an event (VIOL_EVENT_BASE + EV_*). Same conditions and order as solveLinkLimitViolation
+// and limitViolationIsEvent. The debug statistics (dbgMaxOverStrain, tear counters) are not kept.
 template <class V>
-__device__ __forceinline__ int limitApply(const V& v, int vi, int vj, float len2, bool crushed, float max, float restL,
+__device__ __forceinline__ int limitJudge(const V& v, int vi, int vj, float len2, bool crushed, float max, float restL,
                                           unsigned char bits, const LimitData& D) {
     if (bits & LB_GROWING) return VIOL_NOTHING;
     const float len = __fsqrt_rn(len2);
-    if (crushed) return VIOL_EVENT;
+    if (crushed) return VIOL_EVENT_BASE + EV_CRUSH;
     if (D.tearingOn && D.membranePassTear && (bits & LB_BOUNDARY) &&
-        len > __fadd_rn(__fadd_rn(D.contactRadius[v.g(vi)], D.contactRadius[v.g(vj)]), D.sealMinR2)) return VIOL_EVENT;
+        len > __fadd_rn(__fadd_rn(D.contactRadius[v.g(vi)], D.contactRadius[v.g(vj)]), D.sealMinR2)) return VIOL_EVENT_BASE + EV_GAP;
     if (len < 1e-12f) return VIOL_NOTHING;
     const float tear = (bits & LB_TENDON) ? D.tendonTear : D.tear;
-    if (__fsub_rn(len, __fmul_rn(D.law.linkMaxStretch, restL)) > __fmul_rn(tear, restL)) return VIOL_EVENT;
-    // "!conDead[c]" of the Kotlin condition holds here: dead items are never checked, and a tear has stopped the pass.
+    if (__fsub_rn(len, __fmul_rn(D.law.linkMaxStretch, restL)) > __fmul_rn(tear, restL))
+        return VIOL_EVENT_BASE + (D.tearingOn ? EV_PULL : EV_MARK);
+    // "!conDead[c]" of the Kotlin condition holds here: a dead item is never judged (a pull tear has returned above).
     if (D.tearingOn && D.membraneTear >= 0.0f && (bits & LB_BOUNDARY) &&
-        __fsub_rn(len, max) > __fmul_rn(D.membraneTear, restL)) return VIOL_EVENT;
-    // applyLinkLimitCorrection.
+        __fsub_rn(len, max) > __fmul_rn(D.membraneTear, restL)) return VIOL_EVENT_BASE + EV_MEMBRANE;
+    return VIOL_CORRECTED;
+}
+
+// Variant B: the event of link [c] done at once (the part of killEdgeNow the rest of the substep sees): all links of its
+// edge dead and "gone" for the plasticity, the triangles of the edge dead (BakedTopology.kill); the event into the list. A
+// "torn" mark (EV_MARK) kills nothing. The list is unordered (atomics): the host sorts it by link before Kotlin does the rest.
+__device__ __forceinline__ void edgeEvent(int c, int kind, const LimitData& D, int* err) {
+    const int slot = atomicAdd(D.eventCount, 1);
+    if (slot < D.eventCap) D.events[slot] = (c << 3) | kind; else atomicOr(err, ERR_EVENT_ROOM);
+    if (kind == EV_MARK) return;
+    const int e = D.conEdge[c];
+    for (int l = D.conOfEdge[e]; l >= 0; l = D.conNext[l]) { D.conDeadW[l] = 1; if (D.plasticGone) D.plasticGone[l] = 1; }
+    for (int k = D.edgeTriStart[e]; k < D.edgeTriStart[e + 1]; k++) D.triAliveW[D.edgeTris[k]] = 0;
+}
+
+// ConstraintSolver.applyLinkLimitCorrection for a limit item.
+template <class V>
+__device__ __forceinline__ void limitCorrect(const V& v, int vi, int vj, float len2, float max, unsigned char bits,
+                                             const LimitData& D) {
+    const float len = __fsqrt_rn(len2);
     float wi = v.w[vi], wj = v.w[vj];
     if (D.bonesRigid) {
         const bool boneI = (bits & LB_BONE_I) != 0, boneJ = (bits & LB_BONE_J) != 0;
@@ -505,7 +548,6 @@ __device__ __forceinline__ int limitApply(const V& v, int vi, int vj, float len2
     if (dL < -capL) dL = -capL;
     v.x[vi] = __fadd_rn(v.x[vi], __fmul_rn(__fmul_rn(dx, dL), wi)); v.y[vi] = __fadd_rn(v.y[vi], __fmul_rn(__fmul_rn(dy, dL), wi));
     v.x[vj] = __fsub_rn(v.x[vj], __fmul_rn(__fmul_rn(dx, dL), wj)); v.y[vj] = __fsub_rn(v.y[vj], __fmul_rn(__fmul_rn(dy, dL), wj));
-    return VIOL_CORRECTED;
 }
 
 // Shared scratch of a limit pass (declared by the kernel): one entry per thread of the block (blockDim.x <= MAX_THREADS).
@@ -530,7 +572,9 @@ struct LimitScratch {
 // average, but in the worst block 808 thousand (0.32 ms): a stretched contour, where each correction pulls the next link
 // over the limit, so B checks a long chain of items one by one, and the launch waits for that block.
 // [dirty] is indexed like the view (v.at), all zero on entry and on exit. Returns false if a topology event stopped the
-// pass at an item (its index goes to *eventAt): the bucket must stop there.
+// pass at an item (its index goes to *eventAt): the bucket must stop there. Variant B (D.eventsOn): an event is done at
+// once (edgeEvent) and the pass goes on - a link of the same edge later in the chunk is dead and skipped, a later chunk
+// does not take it (conDead in A); the pass never stops.
 template <class V>
 __device__ bool limitPass(const V& v, const int* items, int count, bool collectNear, int* nearOut, int* nearCountOut,
                           unsigned char* dirty, const LimitData& D, int* capHits, int* eventAt, const LimitScratch& S,
@@ -564,13 +608,23 @@ __device__ bool limitPass(const V& v, const int* items, int count, bool collectN
                 if (vi < 0) continue;
                 const int vj = S.vj[t];
                 if (!(S.flags[t] & LIM_VIOL) && !dirty[vi] && !dirty[vj]) continue;
+                if (D.eventsOn && D.conDeadW[items[c0 + t]]) continue; // its edge died earlier in this chunk (variant B)
                 float len2;
                 const int f = limitCheck(v, vi, vj, S.hi2[t], S.lo2[t], D, collectNear, &len2);
                 S.flags[t] = (unsigned char)f;
                 if (!(f & LIM_VIOL)) continue;
-                const int r = limitApply(v, vi, vj, len2, (f & LIM_CRUSHED) != 0, S.max[t], S.restL[t], S.bits[t], D);
-                if (r == VIOL_EVENT) { *S.stop = 1; *eventAt = c0 + t; atomicOr(err, ERR_EVENT); last = t; break; }
-                if (r == VIOL_CORRECTED) { dirty[vi] = 1; dirty[vj] = 1; hits++; }
+                const int r = limitJudge(v, vi, vj, len2, (f & LIM_CRUSHED) != 0, S.max[t], S.restL[t], S.bits[t], D);
+                if (r >= VIOL_EVENT_BASE) {
+                    if (!D.eventsOn) { *S.stop = 1; *eventAt = c0 + t; atomicOr(err, ERR_EVENT); last = t; break; }
+                    const int kind = r - VIOL_EVENT_BASE;
+                    edgeEvent(items[c0 + t], kind, D, err);
+                    // A crush and a passable gap return before the correction (solveLinkLimitViolation), the rest come to it.
+                    if (kind == EV_CRUSH || kind == EV_GAP) continue;
+                }
+                if (r != VIOL_NOTHING) {
+                    limitCorrect(v, vi, vj, len2, S.max[t], S.bits[t], D);
+                    dirty[vi] = 1; dirty[vj] = 1; hits++;
+                }
             }
             for (int t = from; t <= last; t++) if (S.vi[t] >= 0) { dirty[S.vi[t]] = 0; dirty[S.vj[t]] = 0; }
             if (hits > 0) atomicAdd(capHits, hits);

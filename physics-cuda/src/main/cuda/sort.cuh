@@ -43,6 +43,7 @@ __device__ __forceinline__ int keyRank(const unsigned long long* k, int len, uns
 // The tiles of SORT_TILE records sorted in shared memory, a tile per block in turn; n = *count, the records past it are not
 // touched.
 extern "C" __global__ void sort_tiles(unsigned long long* key, int* aux, const int* count) {
+    HALT_GUARD
     __shared__ unsigned long long sk[SORT_TILE];
     __shared__ int sa[SORT_TILE];
     const int n = *count;
@@ -80,6 +81,7 @@ extern "C" __global__ void sort_tiles(unsigned long long* key, int* aux, const i
 // partner is copied as it is.
 extern "C" __global__ void sort_merge(const unsigned long long* key, const int* aux, unsigned long long* key2, int* aux2,
                                       const int* count, int width) {
+    HALT_GUARD
     const int n = *count;
     GRID_EACH(i, n) {
         const int run = i / width;
@@ -98,6 +100,7 @@ extern "C" __global__ void sort_merge(const unsigned long long* key, const int* 
 // Copy of n = *count records (the result of an odd number of merge levels back into the first buffer).
 extern "C" __global__ void sort_copy(const unsigned long long* key, const int* aux, unsigned long long* key2, int* aux2,
                                      const int* count) {
+    HALT_GUARD
     GRID_EACH(i, *count) { key2[i] = key[i]; aux2[i] = aux[i]; }
 }
 
@@ -106,6 +109,7 @@ extern "C" __global__ void sort_copy(const unsigned long long* key, const int* a
 extern "C" __global__ void merge2(const unsigned long long* ka, const int* aa, const int* countA,
                                   const unsigned long long* kb, const int* ab, const int* countB,
                                   unsigned long long* kd, int* ad, int* countD) {
+    HALT_GUARD
     const int na = *countA, nb = *countB;
     if (blockIdx.x == 0 && threadIdx.x == 0) *countD = na + nb;
     GRID_EACH(i, na + nb) {
@@ -140,6 +144,7 @@ __device__ __forceinline__ int gscanBlockSum(int* part, int v) {
 
 // The tiles go a tile per block in turn (the grid is capped, the room of the array may be millions - piece 21).
 extern "C" __global__ void gscan_tiles(const int* in, const int* count, int nConst, int* tilePart) {
+    HALT_GUARD
     __shared__ int part[1024];
     const int n = count != nullptr ? *count : nConst;
     for (int tile = blockIdx.x; tile * GSCAN_TILE < n; tile += gridDim.x) {
@@ -152,6 +157,7 @@ extern "C" __global__ void gscan_tiles(const int* in, const int* count, int nCon
 }
 
 extern "C" __global__ void gscan_partials(int* tilePart, const int* count, int nConst, int* total) {
+    HALT_GUARD
     __shared__ int part[1024];
     const int n = count != nullptr ? *count : nConst, tiles = (n + GSCAN_TILE - 1) / GSCAN_TILE, t = threadIdx.x, T = blockDim.x;
     const int per = (tiles + T - 1) / T;
@@ -172,6 +178,7 @@ extern "C" __global__ void gscan_partials(int* tilePart, const int* count, int n
 }
 
 extern "C" __global__ void gscan_apply(const int* in, int* out, const int* count, int nConst, const int* tilePart) {
+    HALT_GUARD
     __shared__ int part[1024];
     const int n = count != nullptr ? *count : nConst, t = threadIdx.x;
     for (int tile = blockIdx.x; tile * GSCAN_TILE < n; tile += gridDim.x) {

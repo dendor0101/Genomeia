@@ -170,8 +170,14 @@ impl PhysicsWorld {
         }
     }
 
-    /// `compact`: выбросить удалённые тела, остальные сдвинуть вниз; производное — заново, как при загрузке.
+    /// `compact`: выбросить удалённые тела, остальные сдвинуть вниз; производное переезжает (закон «всё локально»,
+    /// 30.11.2026: уплотнение — перенумерация, solver/block_transfer.rs).
     pub fn compact(&mut self) {
+        self.compact_as(false);
+    }
+
+    /// `compactKotlin`: [canonical] — производное полной сборкой, как при чтении снимка (запись снимка); иначе переносом.
+    pub fn compact_as(&mut self, canonical: bool) {
         let mut removed = vec![false; self.state.n];
         for id in 0..self.body_ids as usize {
             if self.body_state_of[id] == 2 {
@@ -179,7 +185,7 @@ impl PhysicsWorld {
                 removed[first..first + self.body_count_of[id] as usize].fill(true);
             }
         }
-        self.state.compact_world(&removed);
+        self.state.compact_world(&removed, canonical);
         let mut particles_before = 0i32;
         let mut muscles_before = 0i32;
         for id in 0..self.body_ids as usize {
@@ -457,8 +463,9 @@ impl PhysicsWorld {
             return;
         }
         st.cell_group[cell] = group;
+        // Пары одной этой частицы — при ближайшем подшаге (касания: pending; до 29.11.2026 — вся широкая фаза).
         if let Some(ct) = st.contacts.as_mut() {
-            ct.invalidate_broadphase();
+            ct.mark_pending(cell);
         }
     }
 

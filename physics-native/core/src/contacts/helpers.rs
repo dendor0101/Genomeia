@@ -1,5 +1,5 @@
-//! Вспомогательные структуры касаний: `contacts/AnchoredContactGrid.kt`, `SweptContactGrid.kt`,
-//! `ContactLambdaCache.kt`, `ContactPassCache.kt`, `ContactRadiusMinimum.kt`, `ContactDamageCandidates.kt`,
+//! Вспомогательные структуры касаний: `contacts/AnchoredContactGrid.kt` (подвижная сетка и, с 29.11.2026, неподвижная —
+//! `SweptContactGrid` удалена вместе с Kotlin), `ContactLambdaCache.kt`, `ContactPassCache.kt`, `ContactRadiusMinimum.kt`, `ContactDamageCandidates.kt`,
 //! `RigidContactBatch.kt`, а также буферы из `ParallelContacts.kt` (PairKeyBuffer, PierceBuffer) и
 //! `ParallelContactSolve.kt` (ContactSolveSink). Хэши — те же умножения с переполнением, что в Kotlin (Long * Long).
 
@@ -29,7 +29,12 @@ pub struct AnchoredContactGrid {
 
 impl AnchoredContactGrid {
     pub fn new(n: usize) -> AnchoredContactGrid {
-        let capacity = 1024usize;
+        Self::with_capacity(n, 1024)
+    }
+
+    /// `AnchoredContactGrid(n, capacity)`: [capacity] ячеек и записей сначала (степень двойки) — у неподвижной сетки
+    /// копии касаний острова 64: неподвижных вершин у острова обычно нет.
+    pub fn with_capacity(n: usize, capacity: usize) -> AnchoredContactGrid {
         AnchoredContactGrid {
             keys: vec![0; capacity],
             used: vec![false; capacity],
@@ -243,130 +248,6 @@ impl AnchoredContactGrid {
                     e = self.ent_next[e as usize];
                 }
             }
-        }
-    }
-}
-
-/// Неподвижная сетка с метками (`SweptContactGrid`): новая запись — в хвост цепочки ячейки.
-#[derive(Clone, Debug)]
-pub struct SweptContactGrid {
-    keys: Vec<i64>,
-    stamps: Vec<i32>,
-    heads: Vec<i32>,
-    tails: Vec<i32>,
-    mask: i32,
-    stamp: i32,
-    occupied: usize,
-    entries: usize,
-    pub ids: Vec<i32>,
-    pub next: Vec<i32>,
-}
-
-impl Default for SweptContactGrid {
-    fn default() -> Self {
-        SweptContactGrid {
-            keys: vec![0; 64],
-            stamps: vec![0; 64],
-            heads: vec![0; 64],
-            tails: vec![0; 64],
-            mask: 63,
-            stamp: 0,
-            occupied: 0,
-            entries: 0,
-            ids: vec![0; 4096],
-            next: vec![0; 4096],
-        }
-    }
-}
-
-impl SweptContactGrid {
-    pub fn begin(&mut self, vertices: usize) {
-        let need = (vertices * 2).max(self.entries) * 4;
-        let mut size = self.keys.len();
-        while size < need {
-            size <<= 1;
-        }
-        if size != self.keys.len() {
-            self.keys = vec![0; size];
-            self.stamps = vec![0; size];
-            self.heads = vec![0; size];
-            self.tails = vec![0; size];
-            self.mask = size as i32 - 1;
-            self.stamp = 0;
-        }
-        if self.stamp == i32::MAX {
-            self.stamps.fill(0);
-            self.stamp = 0;
-        }
-        self.stamp += 1;
-        self.occupied = 0;
-        self.entries = 0;
-    }
-
-    #[inline]
-    fn slot(&self, key: i64) -> usize {
-        let mut s = ((key.wrapping_mul(GOLDEN) as u64 >> 40) as i32) & self.mask;
-        while self.stamps[s as usize] == self.stamp && self.keys[s as usize] != key {
-            s = (s + 1) & self.mask;
-        }
-        s as usize
-    }
-
-    fn grow(&mut self) {
-        let old_keys = std::mem::take(&mut self.keys);
-        let old_stamps = std::mem::take(&mut self.stamps);
-        let old_heads = std::mem::take(&mut self.heads);
-        let old_tails = std::mem::take(&mut self.tails);
-        let size = old_keys.len() << 1;
-        self.keys = vec![0; size];
-        self.stamps = vec![0; size];
-        self.heads = vec![0; size];
-        self.tails = vec![0; size];
-        self.mask = size as i32 - 1;
-        for i in 0..old_keys.len() {
-            if old_stamps[i] == self.stamp {
-                let s = self.slot(old_keys[i]);
-                self.keys[s] = old_keys[i];
-                self.stamps[s] = self.stamp;
-                self.heads[s] = old_heads[i];
-                self.tails[s] = old_tails[i];
-            }
-        }
-    }
-
-    pub fn insert(&mut self, key: i64, id: i32) {
-        let mut s = self.slot(key);
-        if self.stamps[s] != self.stamp {
-            if self.occupied >= self.keys.len() / 2 {
-                self.grow();
-                s = self.slot(key);
-            }
-            self.occupied += 1;
-            self.stamps[s] = self.stamp;
-            self.keys[s] = key;
-            self.heads[s] = self.entries as i32;
-        } else {
-            let t = self.tails[s] as usize;
-            self.next[t] = self.entries as i32;
-        }
-        if self.entries == self.next.len() {
-            let cap = self.entries * 2;
-            self.next.resize(cap, 0);
-            self.ids.resize(cap, 0);
-        }
-        self.ids[self.entries] = id;
-        self.next[self.entries] = -1;
-        self.tails[s] = self.entries as i32;
-        self.entries += 1;
-    }
-
-    #[inline]
-    pub fn first(&self, key: i64) -> i32 {
-        let s = self.slot(key);
-        if self.stamps[s] == self.stamp {
-            self.heads[s]
-        } else {
-            -1
         }
     }
 }

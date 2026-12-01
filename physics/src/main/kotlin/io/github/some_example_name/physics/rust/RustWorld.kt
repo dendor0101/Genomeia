@@ -228,6 +228,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
      */
     fun blocksMatchFullBuild(): Boolean = call(151) == 0.0
 
+    /** Контур — сейчас (`BodyState.refreshSurface`; только тесты): как у сцены BlockAppendOracleTest перед новым телом. */
+    fun refreshSurface() { call(160) }
+
     /**
      * Оракулы упаковки (только тесты; починка 29.11.2026): каждая упаковка — полная, как до 28.11 (`forceFullPacking`);
      * выдержка пластики связи [c] и треугольника [t] по номеру записи; цель дорастания связи [c] — массив сперва ровно
@@ -240,6 +243,18 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
 
     /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS; PhysicsWorld.appendPartNs). */
     fun appendPartNs(k: Int): Long = call(156, k).toLong()
+
+    /** Наносекунды части [k] последнего уплотнения (те же 8 мест, что BodyState.dbgCompactNs; PhysicsWorld.compactPartNs). */
+    fun compactPartNs(k: Int): Long = call(157, k).toLong()
+
+    /** Подчасти уплотнения (DBG_COMPACT_SUBPARTS; PhysicsWorld.compactSubPartNs). */
+    fun compactSubPartNs(k: Int): Long = call(158, k).toLong()
+
+    /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS; PhysicsWorld.blockBuildPartNs). */
+    fun blockBuildPartNs(k: Int): Long = call(159, k).toLong()
+
+    /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS; PhysicsWorld.blockTransferPartNs). */
+    fun blockTransferPartNs(k: Int): Long = call(161, k).toLong()
 
     companion object {
         /**

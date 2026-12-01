@@ -6,6 +6,7 @@
 
 use crate::capacity::cap_vec;
 use crate::definition::BodyDefinition;
+use crate::topology::kept_runs::{settle_tail, KeptRuns};
 use crate::jmath::{coerce_inf, sqrtf, strict_acos};
 
 #[derive(Clone, Debug, Default)]
@@ -77,20 +78,6 @@ impl BakedTopology {
         };
         t.build_all(body);
         t
-    }
-
-    /// Пустая оболочка под уплотнение (`BakedTopology(body, build = false)`).
-    pub fn empty_for(body: &BodyDefinition) -> BakedTopology {
-        BakedTopology {
-            edge_tri_start: vec![0; 1],
-            vert_start: vec![0; 1],
-            vertex_tri_start: vec![0; 1],
-            inverted_ticks: vec![0; body.tri_count()],
-            live_triangle_count: body.tri_count() as i32,
-            dirty_vertices: vec![0; body.count()],
-            dirty: vec![false; body.count()],
-            ..Default::default()
-        }
     }
 
     #[inline]
@@ -522,7 +509,13 @@ impl BakedTopology {
             return false;
         }
         self.tri_alive[t] = false;
-        self.note_gone(t);
+        // Нерождённый (mark_unborn гасит ребро нового тела у неродившейся клетки) из рабочего списка не выбывает: клетка
+        // родится, и он оживёт (compact_triangles его держит). В выбывшие его записывать нельзя: упаковка по месту
+        // отметила бы его выброшенным, и перенумерация перед новым телом выбросила бы живой потом треугольник (Kotlin
+        // 91491437, найдено повтором записи, когда упаковка после нового тела перестала быть полной).
+        if !self.is_tri_unborn(t) {
+            self.note_gone(t);
+        }
         self.triangle_revision += 1;
         self.inverted_ticks[t] = 0;
         self.live_triangle_count -= 1;
@@ -571,127 +564,142 @@ impl BakedTopology {
         -1
     }
 
-    /// Уплотнение мира (`compactFrom`): перенумерация рёбер и треугольников по картам.
-    pub fn compact_from(
+    /// УПЛОТНЕНИЕ МИРА НА МЕСТЕ (`compactFrom` Kotlin — кусками, 29.11.2026): рёбра, треугольники и строки вершин
+    /// оставшихся тел сдвигаются кусками вниз (KeptRuns) в тех же массивах, номера частиц, рёбер и треугольников
+    /// переводятся картами [p_new], [e_new], [t_new] (прежде частиц [old_n], треугольников [old_tri_count]), начала строк
+    /// — по длинам прежних строк; рёбра связей описания — по [link_kept]. Итог тот же, что у прежнего поштучного
+    /// заполнения новой топологии по описанию [body]: те же длины и
+    /// значения, счётчики пересчитаны, учёт перемен с прошлой перестройки (`triangle_revision`, выбывшие треугольники,
+    /// грязные вершины) — с нуля, как у новой. Прежний проход — с картой по каждому массиву в новые массивы — стоил на
+    /// A21s (30k частиц) 25 мс, часть «топология» (замер 29.11 вечером). Места только уменьшаются (оставшиеся идут по
+    /// порядку), поэтому сдвиг на месте ничего не затирает до чтения. Возвращает прежние начала строк вершин — их ждёт
+    /// перенос поверхности (LocalSurface::compact_from).
+    pub fn compact_in_place(
         &mut self,
-        old: &BakedTopology,
-        old_body: &BodyDefinition,
+        old_n: usize,
+        old_tri_count: usize,
         body: &BodyDefinition,
         p_new: &[i32],
         e_new: &[i32],
         t_new: &[i32],
         link_kept: &[bool],
-    ) {
+    ) -> Vec<i32> {
         let n = body.count();
         let tc = body.tri_count();
-        let mut m = 0usize;
-        for e in 0..old.edge_count {
-            if e_new[e] >= 0 {
-                m += 1;
+
+        // --- рёбра: ключ по новым номерам частиц, строка треугольников ребра — по прежним началам, значения кусками ---
+        let er = KeptRuns::of_map(e_new, self.edge_count);
+        let m = er.kept;
+        let unborn_on = self.edge_unborn.len() >= self.edge_count;
+        {
+            let (keys, start, tris) = (&mut self.edge_keys, &mut self.edge_tri_start, &mut self.edge_tris);
+            // Прежние начала [e] и [e + 1] читаются до записи места k + 1 ≤ e + 1 (при k = e значение то же).
+            let mut dst = 0usize;
+            for (f, t, l) in er.iter() {
+                for j in 0..l {
+                    let (e, k) = (f + j, t + j);
+                    let old_key = keys[e];
+                    let (u, v) = ((old_key as u64 >> 32) as i32, old_key as i32);
+                    keys[k] = key(p_new[u as usize], p_new[v as usize]);
+                    let (s0, s1) = (start[e] as usize, start[e + 1] as usize);
+                    for s in s0..s1 {
+                        tris[dst + (s - s0)] = t_new[tris[s] as usize];
+                    }
+                    dst += s1 - s0;
+                    start[k + 1] = dst as i32;
+                }
             }
+            keys.truncate(m);
+            start.truncate(m + 1);
+            tris.truncate(dst);
+        }
+        er.move_in(&mut self.use_init);
+        er.move_in(&mut self.tri_use);
+        er.move_in(&mut self.edge_dead);
+        self.use_init.truncate(m);
+        self.tri_use.truncate(m);
+        self.edge_dead.truncate(m);
+        if unborn_on {
+            er.move_in(&mut self.edge_unborn);
+            self.edge_unborn.truncate(m);
+        } else {
+            self.edge_unborn.clear();
         }
         self.edge_count = m;
-        // С запасом ёмкости (crate::capacity): следующее новое тело дописывает рёбра и треугольники без копии всех.
-        self.edge_keys = cap_vec(0, m);
-        self.use_init = cap_vec(0, m);
-        self.tri_use = cap_vec(0, m);
-        self.edge_dead = cap_vec(false, m);
-        self.edge_unborn = cap_vec(false, if old.edge_unborn.len() >= old.edge_count { m } else { 0 });
-        self.edge_tri_start = cap_vec(0, m + 1);
-        for e in 0..old.edge_count {
-            let k = e_new[e];
-            if k < 0 {
-                continue;
-            }
-            let k = k as usize;
-            self.edge_keys[k] = key(p_new[old.edge_u(e) as usize], p_new[old.edge_v(e) as usize]);
-            self.use_init[k] = old.use_init[e];
-            self.tri_use[k] = old.tri_use[e];
-            self.edge_dead[k] = old.edge_dead[e];
-            if !self.edge_unborn.is_empty() {
-                self.edge_unborn[k] = old.edge_unborn[e];
-            }
-            self.edge_tri_start[k + 1] = self.edge_tri_start[k] + (old.edge_tri_start[e + 1] - old.edge_tri_start[e]);
-        }
-        self.edge_tris = cap_vec(0, self.edge_tri_start[m] as usize);
-        for e in 0..old.edge_count {
-            let k = e_new[e];
-            if k < 0 {
-                continue;
-            }
-            let mut w = self.edge_tri_start[k as usize] as usize;
-            for s in old.edge_tri_start[e]..old.edge_tri_start[e + 1] {
-                self.edge_tris[w] = t_new[old.edge_tris[s as usize] as usize];
-                w += 1;
-            }
-        }
-        self.link_edge = cap_vec(0, body.link_count());
+
+        // --- рёбра связей описания: по новым номерам рёбер ---
         {
+            let le = &mut self.link_edge;
             let mut l = 0usize;
             for o in 0..link_kept.len() {
                 if link_kept[o] {
-                    self.link_edge[l] = e_new[old.link_edge[o] as usize];
+                    le[l] = e_new[le[o] as usize];
                     l += 1;
                 }
             }
+            settle_tail(le, l, body.link_count());
         }
-        self.tri_edge = cap_vec(0, tc * 3);
-        self.rest_angles = cap_vec(0.0, tc * 3);
-        self.tri_alive = cap_vec(false, tc);
-        self.inverted_ticks = cap_vec(0, tc);
-        self.tri_unborn = cap_vec(false, if old.tri_unborn.len() >= old_body.tri_count() { tc } else { 0 });
-        for t in 0..old_body.tri_count() {
-            let k = t_new[t];
-            if k < 0 {
-                continue;
+
+        // --- треугольники: три места на треугольник — углы покоя кусками, рёбра по новым номерам ---
+        let tr = KeptRuns::of_map(t_new, old_tri_count);
+        let tri_unborn_on = self.tri_unborn.len() >= old_tri_count;
+        for (f, t, l) in tr.iter() {
+            if f != t {
+                self.rest_angles.copy_within(3 * f..3 * (f + l), 3 * t);
             }
-            let k = k as usize;
-            for j in 0..3 {
-                let e = old.tri_edge[3 * t + j];
-                self.tri_edge[3 * k + j] = if e < 0 { -1 } else { e_new[e as usize] };
-                self.rest_angles[3 * k + j] = old.rest_angles[3 * t + j];
-            }
-            self.tri_alive[k] = old.tri_alive[t];
-            self.inverted_ticks[k] = old.inverted_ticks[t];
-            if !self.tri_unborn.is_empty() {
-                self.tri_unborn[k] = old.tri_unborn[t];
+            for j in 0..3 * l {
+                let e = self.tri_edge[3 * f + j];
+                self.tri_edge[3 * t + j] = if e < 0 { -1 } else { e_new[e as usize] };
             }
         }
-        self.vert_start = cap_vec(0, n + 1);
-        self.vertex_tri_start = cap_vec(0, n + 1);
-        for i in 0..old_body.count() {
-            let j = p_new[i];
-            if j < 0 {
-                continue;
-            }
-            let j = j as usize;
-            self.vert_start[j + 1] = self.vert_start[j] + (old.vert_start[i + 1] - old.vert_start[i]);
-            self.vertex_tri_start[j + 1] =
-                self.vertex_tri_start[j] + (old.vertex_tri_start[i + 1] - old.vertex_tri_start[i]);
+        tr.move_in(&mut self.tri_alive);
+        tr.move_in(&mut self.inverted_ticks);
+        self.tri_edge.truncate(3 * tc);
+        self.rest_angles.truncate(3 * tc);
+        self.tri_alive.truncate(tc);
+        self.inverted_ticks.truncate(tc);
+        if tri_unborn_on {
+            tr.move_in(&mut self.tri_unborn);
+            self.tri_unborn.truncate(tc);
+        } else {
+            self.tri_unborn.clear();
         }
-        self.vert_other = cap_vec(0, self.vert_start[n] as usize);
-        self.vert_edge = cap_vec(0, self.vert_start[n] as usize);
-        self.vertex_triangles = cap_vec(0, self.vertex_tri_start[n] as usize);
-        for i in 0..old_body.count() {
-            let j = p_new[i];
-            if j < 0 {
-                continue;
+
+        // --- вершины: строки соседей и углов треугольников — по прежним началам, кусками вниз ---
+        let vr = KeptRuns::of_map(p_new, old_n);
+        let old_vs = std::mem::take(&mut self.vert_start);
+        let mut vs = cap_vec(0i32, n + 1);
+        {
+            let (other, vedge) = (&mut self.vert_other, &mut self.vert_edge);
+            let (vts, corners) = (&mut self.vertex_tri_start, &mut self.vertex_triangles);
+            let (mut dst, mut cdst) = (0usize, 0usize);
+            for (f, t, l) in vr.iter() {
+                for j in 0..l {
+                    let (i, k) = (f + j, t + j);
+                    let (s0, s1) = (old_vs[i] as usize, old_vs[i + 1] as usize);
+                    for s in s0..s1 {
+                        other[dst + (s - s0)] = p_new[other[s] as usize];
+                        vedge[dst + (s - s0)] = e_new[vedge[s] as usize];
+                    }
+                    dst += s1 - s0;
+                    vs[k + 1] = dst as i32;
+                    // Прежние начала углов [i] и [i + 1] — до записи места k + 1 ≤ i + 1, как у рёбер.
+                    let (c0, c1) = (vts[i] as usize, vts[i + 1] as usize);
+                    for s in c0..c1 {
+                        let corner = corners[s];
+                        corners[cdst + (s - c0)] = 3 * t_new[(corner / 3) as usize] + corner % 3;
+                    }
+                    cdst += c1 - c0;
+                    vts[k + 1] = cdst as i32;
+                }
             }
-            let j = j as usize;
-            let mut w = self.vert_start[j] as usize;
-            for s in old.vert_start[i]..old.vert_start[i + 1] {
-                let s = s as usize;
-                self.vert_other[w] = p_new[old.vert_other[s] as usize];
-                self.vert_edge[w] = e_new[old.vert_edge[s] as usize];
-                w += 1;
-            }
-            w = self.vertex_tri_start[j] as usize;
-            for s in old.vertex_tri_start[i]..old.vertex_tri_start[i + 1] {
-                let corner = old.vertex_triangles[s as usize];
-                self.vertex_triangles[w] = 3 * t_new[(corner / 3) as usize] + corner % 3;
-                w += 1;
-            }
+            other.truncate(dst);
+            vedge.truncate(dst);
+            corners.truncate(cdst);
+            vts.truncate(n + 1);
         }
+        self.vert_start = vs;
+
         self.live_triangle_count = 0;
         for k in 0..tc {
             if self.tri_alive[k] {
@@ -707,6 +715,10 @@ impl BakedTopology {
         self.dirty_vertices = cap_vec(0, n);
         self.dirty = cap_vec(false, n);
         self.dirty_count = 0;
+        self.triangle_revision = 0;
+        self.triangles_gone = 0;
+        self.gone_triangles = Vec::new();
+        old_vs
     }
 
     /// Состояние для снимка (`writeState`) в формате DataOutput.

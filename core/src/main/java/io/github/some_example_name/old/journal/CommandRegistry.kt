@@ -239,6 +239,7 @@ object CommandRegistry {
         t<CellLabAdvanced>(905),
         t<CellLabChecked>(906),
         t<WorldStopped>(907),
+        t<PhysicsDeviceUsed>(908),
 
         // --- Экран «Геномы» ---
         t<GenomesIntent.SelectTab>(1000),

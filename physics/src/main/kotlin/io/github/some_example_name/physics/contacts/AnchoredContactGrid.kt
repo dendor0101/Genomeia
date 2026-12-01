@@ -96,6 +96,13 @@ internal class AnchoredContactGrid(n: Int, capacity: Int = 1024) {
         footHead = footHead.copyOf(grownCapacity(old, n)).also { java.util.Arrays.fill(it, old, it.size, -1) }
     }
 
+    /**
+     * Пустая сетка следов на [n] вершин: эта же, очищенная, если следы ровно на [n] (уплотнение мира, BoundaryContacts.resize,
+     * 30.11.2026), иначе новая. Очистку делает и каждая полная пересборка сетки; размер таблицы ячеек на пары не влияет — ячейка
+     * ищется по ключу.
+     */
+    fun emptyFor(n: Int): AnchoredContactGrid = if (footHead.size == n && slots == null) also { clear() } else AnchoredContactGrid(n)
+
     fun clear() {
         used.fill(false); occupied = 0
         // Следы — только у вершин, что лежат в сетке: проход по всем частицам мира (footHead.fill) на каждой полной

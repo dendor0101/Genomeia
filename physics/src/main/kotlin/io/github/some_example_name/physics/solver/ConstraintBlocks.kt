@@ -5,12 +5,14 @@ package io.github.some_example_name.physics
  * около 3,1 МиБ на 269k связей; сами списки блока из 512 клеток — единицы КиБ.
  * Порядок внутри блока соответствует исходному списку до локальных изменений.
  */
-class BlockIndex(capacity: Int, blocks: Int) {
+class BlockIndex(capacity: Int, blocks: Int, donor: BlockIndex? = null) {
     var head = IntArray(blocks) { -1 }; private set
     var tail = IntArray(blocks) { -1 }; private set
-    var next = IntArray(capacity) { -1 }; private set
-    var prev = IntArray(capacity) { -1 }; private set
-    var owner = IntArray(capacity) { -1 }; private set
+    // ДОНОР — как у DenseBlockIndex (перенос блоков при уплотнении, 30.11.2026): массивы по номерам прежнего индекса,
+    // заполненные как у нового; прежний после этого не читается (списки, которые перенос читает, он собирает до того).
+    var next: IntArray = donor?.next?.takeIf { it.size >= capacity }?.also { java.util.Arrays.fill(it, -1) } ?: IntArray(capacity) { -1 }; private set
+    var prev: IntArray = donor?.prev?.takeIf { it.size >= capacity }?.also { java.util.Arrays.fill(it, -1) } ?: IntArray(capacity) { -1 }; private set
+    var owner: IntArray = donor?.owner?.takeIf { it.size >= capacity }?.also { java.util.Arrays.fill(it, -1) } ?: IntArray(capacity) { -1 }; private set
 
     /**
      * Плотная копия списка блока для счётного обхода (пределы длины, четыре прохода за подшаг):
@@ -225,8 +227,15 @@ class BlockIndex(capacity: Int, blocks: Int) {
  * но меньше обычного L2. Контактные барьеры остаются общими.
  */
 class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
-                       linkCapacity: Int, triangleCapacity: Int, boneCount: Int) : Cloneable {
-    var particleBlock = IntArray(n); private set
+                       linkCapacity: Int, triangleCapacity: Int, boneCount: Int,
+                       /**
+                        * Раскладка прежнего мира, чьи массивы по номерам переходят сюда (перенос блоков при уплотнении,
+                        * BlockTransfer.kt, 30.11.2026): разбиение частиц пишется поверх прежнего, места треугольников и списки
+                        * изгибов, створок, мест контура и пределов заполняются заново, индексы связей и площадей — см.
+                        * DenseBlockIndex. После этого прежняя раскладка не читается. null — всё заново (полная сборка).
+                        */
+                       donor: ConstraintBlocks? = null) : Cloneable {
+    var particleBlock: IntArray = donor?.particleBlock?.takeIf { it.size >= n } ?: IntArray(n); private set
     /** Частицы блока b — [firstParticle[b], firstParticle[b + 1]). Шов своих частиц не имеет. */
     var firstParticle: IntArray; private set
     var blockCount: Int; private set
@@ -250,7 +259,8 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
     val flaps: BlockIndex
     /** Рёбра контура (LocalBoundaryConstraints) по блокам: ориентации со спящими. */
     val edges: BlockIndex
-    var triangleSlot = IntArray(triangleCapacity) { -1 }; private set
+    var triangleSlot: IntArray = donor?.triangleSlot?.takeIf { it.size >= triangleCapacity }?.also { java.util.Arrays.fill(it, -1) }
+        ?: IntArray(triangleCapacity) { -1 }; private set
 
     // --- ПРОДОЛЖЕНИЕ РАЗБИЕНИЯ (дописывание тела, задача «без пересборок мира», 28.11.2026) ---
     // Состояние разбиения на последней частице: appendParticles продолжает тот же цикл на дописанных частицах, и
@@ -264,7 +274,7 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
     var bodyLabels = 0; private set
     /** Наборов швов, выданных телам из нескольких блоков (первый совпадает с общим seam). */
     private var seamSets = 0
-    private var limitQueue = IntArray(linkCapacity)
+    private var limitQueue: IntArray = donor?.limitQueue?.takeIf { it.size >= linkCapacity } ?: IntArray(linkCapacity)
     private var activeLimitBlock = -1
     private var queueSize = 0
 
@@ -273,12 +283,13 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
      * биту на цвет; между раскрасками — нули. Наборы, которые раскрашиваются одновременно (блоки одной чётности, швы
      * разных тел, острова), частиц не делят, поэтому массив общий. При COLOR_ORDER=0 пустой.
      */
-    var colorMask = LongArray(0)
+    var colorMask: LongArray = donor?.colorMask ?: LongArray(0)
         private set
 
     /** Включить порядок по цветам на мире из [n] частиц. Только при сборке раскладки, в одном потоке. */
     fun enableColors(n: Int) {
-        if (colorMask.size != n) colorMask = LongArray(n)
+        // Маска между раскрасками — нули: от донора годится любая не короче (перенос блоков, 30.11.2026).
+        if (colorMask.size < n) colorMask = LongArray(n)
         links.enableColors(); areas.enableColors()
     }
 
@@ -329,6 +340,9 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
         serialBlock = serialBlock.copyOf(newBlocks)
         val newBuckets = newSeam + maxOf(1, seamSets)
         blockCount = newBlocks; seam = newSeam; buckets = newBuckets
+        val v = layoutVersion - 1
+        if (shiftLog.size < 4 * v + 4) shiftLog = shiftLog.copyOf(maxOf(4 * v + 4, 2 * shiftLog.size))
+        shiftLog[4 * v] = oldSeam; shiftLog[4 * v + 1] = oldBuckets; shiftLog[4 * v + 2] = delta; shiftLog[4 * v + 3] = newBuckets
         links.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
         areas.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
         for (index in arrayOf(limits, bones, bends, flaps, edges)) index.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
@@ -361,6 +375,19 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
      * заводит новый объект. Для выгрузки на карту (CUDA); на счёт не влияет.
      */
     var layoutVersion = 0; private set
+
+    /**
+     * Сдвиги наборов по дописываниям тел (appendParticles) — для кэшей выгрузки на карту по номеру набора (StepsCache, планы
+     * наборов на карте; задание автора 29.11 «новое тело на карте — по кускам»): запись версии v — (oldSeam, oldBuckets,
+     * delta, newBuckets) того дописывания, после которого версия стала v + 1. Наборы швов [oldSeam, oldBuckets) уехали на
+     * delta номеров дальше, и при delta > 0 их версия (bucketVersion) выросла ровно на 1 (shiftBuckets); новые наборы — с
+     * новыми версиями. Кэш переносит план набора вместе с ним, а не считает заново. 16 байт на дописанное тело; на счёт не
+     * влияет.
+     */
+    private var shiftLog = IntArray(32)
+
+    /** Сдвиги наборов от версии раскладки [from] до нынешней — по четыре числа на дописывание; null — такой версии не было. */
+    fun shiftsSince(from: Int): IntArray? = if (from in 0..layoutVersion) shiftLog.copyOfRange(4 * from, 4 * layoutVersion) else null
 
     /** Порядок по цветам: маска частиц на мир из [n] частиц (дописывание; раскраска прежних наборов остаётся). */
     fun growColorMask(n: Int) {
@@ -434,13 +461,13 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
         seamSets = seams
         serialBlock = BooleanArray(blockCount)
         buckets = seam + maxOf(1, seams)
-        links = DenseBlockIndex(linkCapacity, buckets)
-        limits = BlockIndex(linkCapacity, buckets)
-        areas = DenseBlockIndex(triangleCapacity, buckets)
+        links = DenseBlockIndex(linkCapacity, buckets, donor?.links)
+        limits = BlockIndex(linkCapacity, buckets, donor?.limits)
+        areas = DenseBlockIndex(triangleCapacity, buckets, donor?.areas)
         bones = BlockIndex(boneCount, buckets)
-        bends = BlockIndex(maxOf(n, 16), buckets)
-        flaps = BlockIndex(maxOf(n, 16), buckets)
-        edges = BlockIndex(maxOf(n, 16), buckets)
+        bends = BlockIndex(maxOf(n, 16), buckets, donor?.bends)
+        flaps = BlockIndex(maxOf(n, 16), buckets, donor?.flaps)
+        edges = BlockIndex(maxOf(n, 16), buckets, donor?.edges)
     }
 
     /**

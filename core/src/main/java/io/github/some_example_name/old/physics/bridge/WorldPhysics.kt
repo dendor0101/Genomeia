@@ -205,12 +205,29 @@ class WorldPhysics(
     private var deviceFailed = false
 
     /**
-     * Физика мира на карте — по выключателю игрока (PhysicsDevice.wanted), раз в тик до шага. Биты мира от этого не
-     * зависят (PhysicsWorld.tickDevice): устройство берёт тик ровно как Kotlin или отдаёт его Kotlin.
+     * Выбор устройства на этот тик, сделанный в начале тика ([chooseDevice], SimulationSystem.latchPhysicsDevice — он пишет
+     * его в журнал). null — выбора не было (редактор генома, гайд): по выключателю игрока, как прежде.
+     */
+    private var chosen: Boolean? = null
+
+    /**
+     * Физика мира на этот тик — на карте ([want]) или на процессоре; возвращает, на чём на деле (карта могла не завестись).
+     * Зовёт поток симуляции в однопоточном начале тика: с вариантом Б событий посреди тика биты мира на карте и на процессоре
+     * расходятся (CUDA_PORT.md), и выбор — часть журнала мира (PhysicsDeviceUsed).
+     */
+    fun chooseDevice(want: Boolean): Boolean {
+        chosen = want
+        syncDevice()
+        return bridge.world.tickDevice != null
+    }
+
+    /**
+     * Физика мира на карте — по выбору тика ([chooseDevice]) или по выключателю игрока (PhysicsDevice.wanted), раз в тик до
+     * шага (и после пересоздания мира физики: новому миру устройство ставится здесь же).
      */
     private fun syncDevice() {
         val w = bridge.world
-        if (PhysicsDevice.wanted && !deviceFailed) {
+        if ((chosen ?: PhysicsDevice.wanted) && PhysicsDevice.factory != null && !deviceFailed) {
             if (w.tickDevice != null) return
             val d = device ?: try {
                 PhysicsDevice.factory!!.invoke().also { device = it; PhysicsDevice.last = it }

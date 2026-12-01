@@ -13,6 +13,8 @@ package io.github.some_example_name.physics
 class PlasticExport(
     val on: Boolean, val k: Float, val yieldStrain: Float, val holdMax: Int,
     val conGone: ByteArray, val triOff: ByteArray, val conHold: ByteArray, val triHold: ByteArray,
+    /** Обход со спящими — по бодрствующим наборам (иначе — всех связей): сменился — заливка по кускам берёт её целиком. */
+    val byBlocks: Boolean = false,
 )
 
 fun BodyState.exportPlastic(): PlasticExport {
@@ -36,7 +38,7 @@ fun BodyState.exportPlastic(): PlasticExport {
         conGone = ByteArray(m) { if (baked.edgeDead[conEdge[it]] || !linkOn[it]) 1 else 0 },
         triOff = ByteArray(triCount) { if (triOn[it]) 0 else 1 },
         // Выдержки растут вместе с массивами связей (applyPlasticity): новые — нули.
-        conHold = conHold.copyOf(m), triHold = triHold.copyOf(triCount),
+        conHold = conHold.copyOf(m), triHold = triHold.copyOf(triCount), byBlocks = byBlocks,
     )
 }
 

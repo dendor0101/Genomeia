@@ -8,9 +8,9 @@ package io.github.some_example_name.physics
  * записью значениями — без того, что полная упаковка меняет в поведении (structureVersion, сброс linkTorn, порядок
  * списка пределов контура). После этого номера связей и треугольников те же, что в прежней раскладке.
  *
- * Нужна перед дописыванием тела, которое застанет погибших с прошлой упаковки: полная пересборка блоков кладёт их
- * записи снова (см. BodyState.blocksHoldDead), и снимать их потом будет сдвиг полной упаковки — по номерам. Стоит
- * O(мира), поэтому только тогда.
+ * Зовётся перед дописыванием тела, которое застанет погибших с прошлой упаковки: новое тело дописывается за живыми,
+ * мёртвые записи не копятся до полной упаковки по доле. Стоит O(списков от первой мёртвой записи), поэтому только тогда.
+ * (До нового закона 29.11.2026 она ещё выравнивала раскладку с прежней: там новое тело собирало блоки заново.)
  */
 /**
  * ХВОСТ СВЯЗЕЙ ПРЕЖНЕЙ РАСКЛАДКИ — на тике, где полная упаковка выбросила бы [gone] записей (28.11.2026).
@@ -22,8 +22,8 @@ package io.github.some_example_name.physics
  * на место при сдвиге. Зовётся ДО того, как погибшие этого тика отмечены. Стоит O(gone) плюс пропуск отмеченных среди
  * них; хвост из одних отмеченных пропускается один раз (tailConEnd).
  *
- * Пока массивы conHold, conGrowAge и conFiberC2 покрывают весь список (иначе упаковка полная, см. auxListsShort),
- * значение записи в прежней раскладке едет с ней, поэтому его можно взять у той же записи здесь.
+ * Значение записи едет с ней, поэтому его можно взять у той же записи здесь; запись за длиной conGrowAge и conFiberC2
+ * (они короче списка после нового тела, пока не родится клетка или не задано волокно) берёт значение по умолчанию.
  */
 internal fun BodyState.recordTailCons(gone: Int) {
     if (gone == 0) return
@@ -88,10 +88,28 @@ internal fun BodyState.restoreTailTris() {
 }
 
 /**
+ * Кусок [from, from + len) необязательного массива длины [size] — на место [to] (to ≤ from); места, чья запись была за
+ * длиной массива, получают значение по умолчанию [default]. Пустой массив не трогается.
+ */
+private fun moveShortRun(a: ByteArray, size: Int, from: Int, to: Int, len: Int, default: Byte) {
+    val h = minOf(len, size - from)
+    if (h > 0) System.arraycopy(a, from, a, to, h)
+    val f = to + maxOf(h, 0); val e = minOf(to + len, size)
+    if (f < e) java.util.Arrays.fill(a, f, e, default)
+}
+
+private fun moveShortRun(a: FloatArray, size: Int, from: Int, to: Int, len: Int, default: Float) {
+    val h = minOf(len, size - from)
+    if (h > 0) System.arraycopy(a, from, a, to, h)
+    val f = to + maxOf(h, 0); val e = minOf(to + len, size)
+    if (f < e) java.util.Arrays.fill(a, f, e, default)
+}
+
+/**
  * Массивы связей по номеру записи короче списка — так бывает после нового тела, пока не родится клетка (conGrowTarget,
- * conGrowAge растут при рождении, conFiberC2 — при задании волокна). Прежняя упаковка переносит запись из-за их длины
- * ниже её без копии, и запись берёт значение прежнего хозяина места; повторить это может только она сама. Отложенных
- * записей в этом окне нет: новое тело снимает их перенумерацией.
+ * conGrowAge растут при рождении, conFiberC2 — при задании волокна). Запись из-за их длины при сдвиге получает значение
+ * по умолчанию — и в полной упаковке, и в перенумерации (новый закон 29.11.2026); до него полная брала значение
+ * прежнего хозяина места, и в этом окне упаковка шла только полной. Теперь — признак окна для оракулов упаковки.
  */
 internal fun BodyState.auxListsShort(): Boolean =
     (conGrowTarget.isNotEmpty() && conGrowTarget.size < conCount) ||
@@ -114,6 +132,9 @@ internal fun BodyState.queuedDeadCons(nd: Int): Int {
  */
 internal fun BodyState.relabelPackDeferred() {
     if (deferredDeadCons == 0 && deferredDeadTris == 0) return
+    // Номера связей и треугольников за первой мёртвой записью сдвигаются — устройство тика заливает мир целиком
+    // (DeviceJournal): перенумерация и так O(мира), заливка ей соразмерна.
+    deviceJournal?.everything()
     val es = edgeSettled
     val esN = es.size
     val cb = constraintBlocks
@@ -145,15 +166,18 @@ internal fun BodyState.relabelPackDeferred() {
         lengthsBeforeLoop(ids.size or ts.size)
         var m = 0; var k = 0
         while (k < count) {
-            while (k < count) { val id = ids[k]; if (id < tsN && ts[id]) k++ else break }
+            // Выбрасываемая запись выходит и из блоков (страховка; погибшие вынимаются при гибели, так что обычно это
+            // пустой вызов): иначе запись осталась бы за новой длиной списка, и её номер достался бы треугольнику нового
+            // тела. 29.11.2026 так и было с нерождёнными треугольниками дописанного растущего тела, которые ошибочно
+            // считались выбывшими (BakedTopology.killTriangle); прятала это полная сборка блоков после перенумерации.
+            while (k < count) { val id = ids[k]; if (id < tsN && ts[id]) { cb?.removeTriangle(id); k++ } else break }
             val from = k
             while (k < count) { val id = ids[k]; if (id < tsN && ts[id]) break else k++ }
             val len = k - from
             if (len > 0 && m != from) {
                 System.arraycopy(triA, from, triA, m, len); System.arraycopy(triB, from, triB, m, len)
                 System.arraycopy(triC, from, triC, m, len)
-                val h = minOf(len, holdN - from)
-                if (h > 0) System.arraycopy(triHold, from, triHold, m, h)
+                moveShortRun(triHold, holdN, from, m, len, 0)
                 System.arraycopy(triRestArea2, from, triRestArea2, m, len); System.arraycopy(triMuscle, from, triMuscle, m, len)
                 System.arraycopy(ids, from, ids, m, len)
                 System.arraycopy(triCellScale, from, triCellScale, m, len); System.arraycopy(triSoftness, from, triSoftness, m, len)
@@ -178,7 +202,11 @@ internal fun BodyState.relabelPackDeferred() {
         lengthsBeforeLoop(cE.size or next.size or ofEdge.size or newIndex.size or es.size)
         var m = 0; var c = 0
         while (c < count) {
-            while (c < count) { val e = cE[c]; if (e < esN && es[e]) { newIndex[c] = -1; c++ } else break }
+            // Выбрасываемая связь — и из блоков (связи и пределы), как треугольник выше.
+            while (c < count) {
+                val e = cE[c]
+                if (e < esN && es[e]) { cb?.links?.remove(c); cb?.limits?.remove(c); newIndex[c] = -1; c++ } else break
+            }
             val from = c
             while (c < count) { val e = cE[c]; if (e < esN && es[e]) break else c++ }
             val len = c - from
@@ -190,11 +218,11 @@ internal fun BodyState.relabelPackDeferred() {
                 System.arraycopy(conCellScale, from, conCellScale, m, len); System.arraycopy(conSoftness, from, conSoftness, m, len)
                 System.arraycopy(linkTorn, from, linkTorn, m, len); System.arraycopy(conBoundary, from, conBoundary, m, len)
                 System.arraycopy(conTendon, from, conTendon, m, len); System.arraycopy(next, from, next, m, len)
-                // Необязательные и короткие массивы — в пределах своей длины, как поштучное «если запись в массиве».
-                val h = minOf(len, holdN - from); if (h > 0) System.arraycopy(conHold, from, conHold, m, h)
-                val f = minOf(len, fiberN - from); if (f > 0) System.arraycopy(conFiberC2, from, conFiberC2, m, f)
-                val g = minOf(len, growN - from); if (g > 0) System.arraycopy(conGrowTarget, from, conGrowTarget, m, g)
-                val a = minOf(len, ageN - from); if (a > 0) System.arraycopy(conGrowAge, from, conGrowAge, m, a)
+                // Необязательные и короткие массивы — в пределах своей длины; запись из-за длины — со значением по умолчанию.
+                moveShortRun(conHold, holdN, from, m, len, 0)
+                moveShortRun(conFiberC2, fiberN, from, m, len, 1f)
+                moveShortRun(conGrowTarget, growN, from, m, len, 0.0f)
+                moveShortRun(conGrowAge, ageN, from, m, len, 0)
                 // Цепочка ребра — те же связи в том же порядке, с новыми номерами (29.11.2026): голова — старшая связь
                 // ребра, ссылка — на предыдущую. Ребро гибнет целиком, поэтому у живой связи вся цепочка живая, а
                 // предыдущая уже перенумерована (номер меньше). Прежде — полная сборка цепочек по всем связям мира.

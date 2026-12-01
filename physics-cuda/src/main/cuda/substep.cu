@@ -33,6 +33,10 @@
 
 // Field order is the layout the host writes (CudaSubstep.writeWorld): all pointers first (8 bytes each), then ints,
 // then floats (4 bytes each). Keep both in the same order; world_probe checks the ends of each group.
+//
+// A span of a bucket (the steps of a stage, the limit list, the bones) or of an organism (its pairs) is X[b] until
+// XEnd[b]. With the contiguous layout of a whole upload XEnd is X shifted by one; the plans of the buckets can also lie on
+// the card in places of their own, then XEnd is an array of its own (the world is patched bucket by bucket, 29.11).
 struct DeviceWorld {
     // particles
     float* px; float* py; float* prevX; float* prevY; float* vx; float* vy;
@@ -44,24 +48,24 @@ struct DeviceWorld {
     const int* conA; const int* conB; float* conRest; const int* conMuscle; const unsigned char* conDead;
     const unsigned char* conBoundary; float* conCellScale; float* conSoftness; float* conFiberC2;
     float* muscleScaleOf; float* conGrowTarget; const unsigned char* conTendon;
-    const int* linkGroup; const int* linkGroupStart; const int* linkItems;
+    const int* linkGroup; const int* linkGroupEnd; const int* linkGroupStart; const int* linkItems;
     // triangle areas (rest area, cell scale, softness and fiber - the same)
     const int* triA; const int* triB; const int* triC; float* triRest2; const int* triMuscle;
     float* triCellScale; float* triSoftness; const unsigned char* triAliveById; const int* triId;
     unsigned char* triFiberById;
-    const int* areaGroup; const int* areaGroupStart; const int* areaItems;
+    const int* areaGroup; const int* areaGroupEnd; const int* areaGroupStart; const int* areaItems;
     // bends
     const int* bendA; const int* bendB; const float* bendRest;
-    const int* bendGroup; const int* bendGroupStart; const int* bendItems;
+    const int* bendGroup; const int* bendGroupEnd; const int* bendGroupStart; const int* bendItems;
     // flaps
     const int* flapA; const int* flapB; const int* flapV; const float* flapRest; const float* contactRamp;
     const float* bodyX; const float* bodyY;
-    const int* flapGroup; const int* flapGroupStart; const int* flapItems;
+    const int* flapGroup; const int* flapGroupEnd; const int* flapGroupStart; const int* flapItems;
     // bones
-    const int* boneStart; const int* boneList; const int* memberStart; const int* members;
+    const int* boneStart; const int* boneEnd; const int* boneList; const int* memberStart; const int* members;
     const float* boneQx; const float* boneQy; const float* matchWeight; float* boneDx; float* boneDy;
     // length limits: the list of each bucket (BlockIndex.dense order) at limStart[b]; its near list at the same offset
-    const int* limStart; const int* limItems; int* nearItems; int* nearCount;
+    const int* limStart; const int* limEnd; const int* limItems; int* nearItems; int* nearCount;
     // results
     int* err; int* eventAt; int* capHits;
     // velocities and medium (piece 2): awake particles, drag scale, grip, the momentum accounting of the tick, statistics
@@ -69,14 +73,14 @@ struct DeviceWorld {
     const float* cellGrip; const float* cellHomeCompliance; const float* cellHomeX; const float* cellHomeY;
     float* beforeX; float* beforeY; double* targetX; double* targetY; double* targetL;
     int* speedCapHits; int* peakSpeed2;
-    const int* viscGroup; const int* viscGroupStart; const int* viscItems;
+    const int* viscGroup; const int* viscGroupEnd; const int* viscGroupStart; const int* viscItems;
     // medium drag once a tick (piece 2b): per particle, per organism, pairs "chunk x organism", contour edges by buckets
     const int* organismOf; float* jitterX; float* jitterY; float* anchorX; float* anchorY;
     const float* organismMass; float* flowVX; float* flowVY; float* comAccX; float* comAccY; const unsigned char* calmZero;
     float* orgDrift2;
-    const int* pairOrg; const int* pairFrom; const int* pairTo; const int* orgPairStart;
+    const int* pairOrg; const int* pairFrom; const int* pairTo; const int* orgPairStart; const int* orgPairEnd;
     double* pairSumX; double* pairSumY; unsigned char* pairHas; float* pairDrift;
-    const int* edgeGroup; const int* edgeGroupStart; const int* edgeItems; const int* boundA; const int* boundB;
+    const int* edgeGroup; const int* edgeGroupEnd; const int* edgeGroupStart; const int* edgeItems; const int* boundA; const int* boundB;
     // momentum accounting of the tick (piece 3; groups merged by contacts - piece 5e): groups (root per particle, first
     // particle per organism), the group sums by root particle as in TickMomentum; the chunks of the sums (PassChunks) with
     // the runs "chunk x group" (root, 6 momentum sums - then the inertia in the first, blocking), the last particle of
@@ -87,7 +91,7 @@ struct DeviceWorld {
     const int* chunkFrom; const int* chunkTo; int* chunkRuns; int* runRoot; double* runSum; unsigned char* runBlocked;
     int* groupLast;
     // orientation of the contour (piece 5a): edges with their inner vertex by buckets, in steps; turned triangles counted
-    const int* orientGroup; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
+    const int* orientGroup; const int* orientGroupEnd; const int* orientGroupStart; const int* orientItems; const int* boundOpp;
     const signed char* orientation; int* orientHits;
     // particles of the contacts of this substep and their whole bones (markVelocityTouched, piece 5d): the fast velocity
     // pass finishes them after the restitution
@@ -112,6 +116,40 @@ struct DeviceWorld {
 };
 
 __constant__ DeviceWorld W;
+
+// Variant B of the events in the middle of a tick (block.cuh, LimitData; CUDA_PORT.md): the list of the events of a
+// substep and what the card needs to do an event at once - the edge of a link, the links of an edge (a chain by link), the
+// triangles of an edge (by id), the "gone" marks of the plasticity. Written by CudaSubstep.writeEvents with every upload;
+// on = 0 - the old way (an event stops the bucket).
+// The wakes (variant B, piece 3): contacts of this substep that wake a sleeper - pairs (contact index, sleeper) in the list
+// [wakes] (unordered, the host sorts them by contact as noteSleepContacts walks them); the substep stops after the build of
+// the contacts (halt_wake), Kotlin wakes the sleepers and the card prepares the contacts of the substep again.
+struct EventWorld {
+    int* events; int* eventCount;
+    const int* conEdge; const int* conOfEdge; const int* conNext; const int* edgeTriStart; const int* edgeTris;
+    unsigned char* plasticGone;
+    int* wakes; int* wakeCount;
+    int on; int cap; int wakeCap;
+};
+
+__constant__ EventWorld EV;
+
+// The stop of the tick after a substep (variant B; CudaTick.tickB): err_at sets haltAt = step + 1 at the end of a substep
+// with events of variant B or with flags, and every kernel of the tick returns at once while it is set (HALT_GUARD, its
+// first statement). The rest of a graph of the tick is then idle nodes (about a microsecond each); the host reads haltAt,
+// clears it, lets Kotlin do the bookkeeping of the events, patches the topology and runs the tick on from the next substep.
+// A tick without events pays one load of a cached int per thread. Not guarded: the probes, the uploads (scatter_segments,
+// tick_input), the gather of the results, the snapshot of the broad phase - they run between the ticks.
+__device__ int haltAt;
+#define HALT_GUARD if (haltAt != 0) return;
+
+// The layout of EventWorld as the card sees it: the offsets of its first int and of the end (the host checks them).
+extern "C" __global__ void events_probe(int* out) {
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        out[0] = (int)((const char*)&EV.on - (const char*)&EV);
+        out[1] = (int)sizeof(EventWorld);
+    }
+}
 
 // The tick input (piece 4, SubstepExport.TickInputExport): what the muscle step and the growth of the tick - on the CPU,
 // once a tick, before the solver - leave to the substeps. Written by CudaSubstep.tickInput with every tick input, the same
@@ -261,6 +299,11 @@ __device__ __forceinline__ LimitData limitData() {
     D.fiberK = W.fiberK; D.crushRatio = W.crushRatio; D.nearHi2 = W.nearHi2; D.nearLo2 = W.nearLo2; D.tear = W.tear;
     D.tendonTear = W.tendonTear; D.membraneTear = W.membraneTear; D.sealMinR2 = W.sealMinR2; D.linkStep = W.linkStep;
     D.law = law();
+    D.eventsOn = EV.on; D.eventCap = EV.cap; D.events = EV.events; D.eventCount = EV.eventCount;
+    D.conEdge = EV.conEdge; D.conOfEdge = EV.conOfEdge; D.conNext = EV.conNext;
+    D.edgeTriStart = EV.edgeTriStart; D.edgeTris = EV.edgeTris;
+    // The kill writes the same arrays the stages read as const (they live on the card between uploads).
+    D.conDeadW = (unsigned char*)W.conDead; D.triAliveW = (unsigned char*)W.triAliveById; D.plasticGone = EV.plasticGone;
     return D;
 }
 
@@ -288,7 +331,7 @@ __device__ __forceinline__ IntegrateData integrateData() {
 template <class V>
 __device__ __forceinline__ void stepsAreas(const V& v, int b) {
     const AreaData A = areaData();
-    for (int g = W.areaGroup[b]; g < W.areaGroup[b + 1]; g++) {
+    for (int g = W.areaGroup[b]; g < W.areaGroupEnd[b]; g++) {
         areaStep(v, W.areaItems, W.areaGroupStart[g], W.areaGroupStart[g + 1], A, W.err);
         __syncthreads();
     }
@@ -297,7 +340,7 @@ __device__ __forceinline__ void stepsAreas(const V& v, int b) {
 template <class V>
 __device__ __forceinline__ void stepsBends(const V& v, int b) {
     const BendData B = bendData();
-    for (int g = W.bendGroup[b]; g < W.bendGroup[b + 1]; g++) {
+    for (int g = W.bendGroup[b]; g < W.bendGroupEnd[b]; g++) {
         bendStep(v, W.bendItems, W.bendGroupStart[g], W.bendGroupStart[g + 1], B);
         __syncthreads();
     }
@@ -306,7 +349,7 @@ __device__ __forceinline__ void stepsBends(const V& v, int b) {
 template <class V>
 __device__ __forceinline__ void stepsFlaps(const V& v, int b) {
     const FlapData F = flapData();
-    for (int g = W.flapGroup[b]; g < W.flapGroup[b + 1]; g++) {
+    for (int g = W.flapGroup[b]; g < W.flapGroupEnd[b]; g++) {
         flapStep(v, W.flapItems, W.flapGroupStart[g], W.flapGroupStart[g + 1], F);
         __syncthreads();
     }
@@ -319,7 +362,7 @@ __device__ __forceinline__ bool limits(const V& v, int b, int stage, unsigned ch
     const LimitData D = limitData();
     const int at = W.limStart[b];
     const int* items = W.limItems + at;
-    int count = W.limStart[b + 1] - at;
+    int count = W.limEnd[b] - at;
     bool collect = false;
     if (stage == STAGE_LIMITS_EARLY) collect = true;
     else if (stage == STAGE_LIMITS_LATE) {
@@ -365,7 +408,7 @@ __device__ __forceinline__ bool stage(const V& v, int b, int which, bool backwar
     switch (which) {
         case STAGE_LINKS: {
             const LinkData L = linkData();
-            linkSteps(v, W.linkGroup, W.linkGroupStart, W.linkItems, b, backwards, L, W.err);
+            linkSteps(v, W.linkGroup, W.linkGroupEnd, W.linkGroupStart, W.linkItems, b, backwards, L, W.err);
             return true;
         }
         case STAGE_FLAPS: stepsFlaps(v, b); return true;
@@ -374,7 +417,7 @@ __device__ __forceinline__ bool stage(const V& v, int b, int which, bool backwar
         case STAGE_BONES: {
             const BoneData B = boneData();
             __syncthreads(); // the scratch of the bones is the scratch of the limits: the last limit pass is read out
-            bonesCoop(v, W.boneList, W.boneStart[b], W.boneStart[b + 1], B, S.bone);
+            bonesCoop(v, W.boneList, W.boneStart[b], W.boneEnd[b], B, S.bone);
             return true;
         }
         case STAGE_LIMITS_EARLY: case STAGE_LIMITS_LATE: case STAGE_LIMITS_GLOBAL:
@@ -426,6 +469,7 @@ __device__ __forceinline__ void storeBlock(const float* sx, const float* sy, int
 
 // One stage over all awake solver blocks (grid = blockCount) or over all seam buckets (grid = bucketCount - seam).
 extern "C" __global__ void bucket_stage(int which, int backwards, int seams) {
+    HALT_GUARD
     __shared__ float sx[MAX_BLOCK];
     __shared__ float sy[MAX_BLOCK];
     __shared__ float sw[MAX_BLOCK];
@@ -450,6 +494,7 @@ extern "C" __global__ void bucket_stage(int which, int backwards, int seams) {
 // The block part of the iteration: every awake solver block, integration ([integrate]) and all its stages in one launch;
 // the particles stay in shared memory throughout. [slow] - the areas and bends substep (slowConstraintsNow).
 extern "C" __global__ void block_pass(int backwards, int slow, int integrate) {
+    HALT_GUARD
     __shared__ float sx[MAX_BLOCK];
     __shared__ float sy[MAX_BLOCK];
     __shared__ float sw[MAX_BLOCK];
@@ -466,6 +511,7 @@ extern "C" __global__ void block_pass(int backwards, int slow, int integrate) {
 
 // The seam part: every seam bucket, all its stages in one launch, on global memory.
 extern "C" __global__ void seam_pass(int backwards, int slow) {
+    HALT_GUARD
     STAGE_SCRATCH
     const int b = W.seam + blockIdx.x;
     if (!W.active[b]) return;
@@ -493,6 +539,7 @@ __device__ __forceinline__ VelData velData() {
 // touch only the particle's own values, so in one thread they keep their order; fast = 1 - velocityPassFast without
 // contacts (no particle of this substep's contacts to finish later).
 extern "C" __global__ void velocity_begin(int fast) {
+    HALT_GUARD
     const VelData V = velData();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     int peak = -1, hits = 0;
@@ -526,6 +573,7 @@ extern "C" __global__ void velocity_begin(int fast) {
 // the external impulse for the momentum accounting, the speed cap - in this order. [onlyTouched] - finishVelocityTouched
 // after the fast pass: the same for the particles of the contacts only (never on the last substep - no medium).
 extern "C" __global__ void velocity_end(int last, int onlyTouched) {
+    HALT_GUARD
     const VelData V = velData();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     int peak = -1, hits = 0;
@@ -549,12 +597,13 @@ extern "C" __global__ void velocity_end(int last, int onlyTouched) {
 // applyViscosity: the links of each awake bucket in the list order (not the colors: so goes viscousLinksOf), in steps of
 // that order; blocks ([seams] = 0), then seams. Velocities stay in global memory: once a tick.
 extern "C" __global__ void viscosity_pass(int seams) {
+    HALT_GUARD
     const int b = seams ? W.seam + blockIdx.x : blockIdx.x;
     if (!W.active[b]) return;
     ViscData D;
     D.conA = W.conA; D.conB = W.conB; D.conDead = W.conDead; D.invMass = W.invMass; D.px = W.px; D.py = W.py;
     D.vx = W.vx; D.vy = W.vy; D.k = W.viscK;
-    for (int g = W.viscGroup[b]; g < W.viscGroup[b + 1]; g++) {
+    for (int g = W.viscGroup[b]; g < W.viscGroupEnd[b]; g++) {
         viscStep(W.viscItems, W.viscGroupStart[g], W.viscGroupStart[g + 1], D);
         __syncthreads();
     }
@@ -571,6 +620,7 @@ __device__ __forceinline__ bool dragSums() { return W.dragOn && W.flowOn; }
 // One thread per awake particle: DRAG_TICK_BEGIN - beginTickMotion (the position at the start of the tick, for the mean
 // velocity of the tick); DRAG_RESTORE - restoreJitterRange (the jitter back into the velocity).
 extern "C" __global__ void drag_particle(int which) {
+    HALT_GUARD
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= W.n || !W.awake[i]) return;
     if (which == DRAG_TICK_BEGIN) { W.jitterX[i] = W.px[i]; W.jitterY[i] = W.py[i]; }
@@ -584,6 +634,7 @@ extern "C" __global__ void drag_particle(int which) {
 // global memory one by one it cost 0.56 ms a tick (every load waited for the previous store), with float terms in shared
 // memory and both chains in one thread 0.11 ms.
 extern "C" __global__ void drag_pairs() {
+    HALT_GUARD
     __shared__ double qx[PAIR_MAX];
     __shared__ double qy[PAIR_MAX];
     __shared__ float warpMax[MAX_THREADS / 32];
@@ -624,10 +675,11 @@ extern "C" __global__ void drag_pairs() {
 // One thread per organism: its sleep drift (the largest of its pairs; zero without awake particles - the fill of
 // removeTickJitter), its momentum (the partial sums of its pairs to float, added in chunk order - comSumsSerial), flowStep.
 extern "C" __global__ void drag_flow() {
+    HALT_GUARD
     const int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= W.organismCount) return;
     float drift = 0.0f, ax = 0.0f, ay = 0.0f;
-    for (int p = W.orgPairStart[o]; p < W.orgPairStart[o + 1]; p++) {
+    for (int p = W.orgPairStart[o]; p < W.orgPairEnd[o]; p++) {
         if (W.pairDrift[p] > drift) drift = W.pairDrift[p];
         if (W.pairHas[p]) {
             ax = __fadd_rn(ax, __double2float_rn(W.pairSumX[p]));
@@ -661,6 +713,7 @@ __device__ __forceinline__ EdgeData edgeData() {
 // order of the block (edgesByBlocksSerial), in steps of that order. On global memory the edges of blocks cost 0.056 ms,
 // and the payment one more launch.
 extern "C" __global__ void drag_edges_blocks() {
+    HALT_GUARD
     __shared__ float sx[MAX_BLOCK];
     __shared__ float sy[MAX_BLOCK];
     __shared__ float svx[MAX_BLOCK];
@@ -684,7 +737,7 @@ extern "C" __global__ void drag_edges_blocks() {
     __syncthreads();
     const EdgeShared v = {sx, sy, svx, svy, first};
     const EdgeData D = edgeData();
-    for (int s = W.edgeGroup[b]; s < W.edgeGroup[b + 1]; s++) {
+    for (int s = W.edgeGroup[b]; s < W.edgeGroupEnd[b]; s++) {
         dragEdgeStep(v, W.edgeItems, W.edgeGroupStart[s], W.edgeGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -693,11 +746,12 @@ extern "C" __global__ void drag_edges_blocks() {
 
 // The contour edges of every seam bucket (after all blocks: their particles are paid), on global memory.
 extern "C" __global__ void drag_edges_seams() {
+    HALT_GUARD
     const int b = W.seam + blockIdx.x;
     if (!W.dragOn || !W.active[b]) return;
     const EdgeGlobal v = {W.px, W.py, W.vx, W.vy};
     const EdgeData D = edgeData();
-    for (int s = W.edgeGroup[b]; s < W.edgeGroup[b + 1]; s++) {
+    for (int s = W.edgeGroup[b]; s < W.edgeGroupEnd[b]; s++) {
         dragEdgeStep(v, W.edgeItems, W.edgeGroupStart[s], W.edgeGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -713,10 +767,11 @@ extern "C" __global__ void drag_edges_seams() {
 // One thread per organism: first[o] - its smallest live awake particle (-1 - none), as beginGroups finds it going over the
 // awake spans in order; the pairs of the organism lie in chunk order, so the first one met is the smallest.
 extern "C" __global__ void momentum_first() {
+    HALT_GUARD
     const int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= W.organismCount) return;
     int first = -1;
-    for (int p = W.orgPairStart[o]; p < W.orgPairStart[o + 1] && first < 0; p++) {
+    for (int p = W.orgPairStart[o]; p < W.orgPairEnd[o] && first < 0; p++) {
         for (int i = W.pairFrom[p]; i < W.pairTo[p]; i++) {
             if (W.organismOf[i] == o && !W.outside[i]) { first = i; break; }
         }
@@ -727,6 +782,7 @@ extern "C" __global__ void momentum_first() {
 // One thread per awake particle: its group (beginGroups: a live particle of an organism hangs under its first, others are
 // roots of their own) and its targets (beginTargets).
 extern "C" __global__ void momentum_begin() {
+    HALT_GUARD
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= W.n || !W.awake[i]) return;
     const int o = W.organismOf[i];
@@ -798,6 +854,7 @@ struct JointWorld {
 __constant__ JointWorld J;
 
 extern "C" __global__ void joint_solve() {
+    HALT_GUARD
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     const float inv = __fdiv_rn(1.0f, __fmul_rn(W.h, W.h));
     for (int q = 0; q < J.n; q++) {
@@ -820,6 +877,7 @@ extern "C" __global__ void joint_solve() {
 }
 
 extern "C" __global__ void joint_note() {
+    HALT_GUARD
     const int q = blockIdx.x * blockDim.x + threadIdx.x;
     if (q >= J.n || !J.live[q]) return;
     momNotePair(J.a[q], J.b[q]);
@@ -872,6 +930,7 @@ __device__ __forceinline__ int flattenOne(int i) {
 // only). Without the check "keys in order" the sort ran always: 0.061-0.064 a phase; the roots in a launch of their own
 // cost 0.010 more. The blocking flag read in the chain loop, without unrolling, made no difference.
 extern "C" __global__ void momentum_chunks(int phase) {
+    HALT_GUARD
     __shared__ unsigned long long key[MOM_CHUNK];
     __shared__ int runStart[MOM_CHUNK + 1];
     __shared__ short runOf[MOM_CHUNK];
@@ -984,6 +1043,7 @@ __device__ __forceinline__ int chunkAt(int i) {
 // mergeInertia, spinRange. The runs of a group lie in the chunks from the one of its root (its smallest particle) to the
 // one of its last particle (groupLast); in each a binary search over the roots of the runs finds it or not.
 extern "C" __global__ void momentum_merge(int phase) {
+    HALT_GUARD
     const int g = blockIdx.x * blockDim.x + threadIdx.x;
     if (g >= W.n || !W.awake[g] || W.parent[g] != g) return;
     const int kLast = chunkAt(W.groupLast[g]);
@@ -1017,6 +1077,7 @@ extern "C" __global__ void momentum_merge(int phase) {
 // One thread per awake particle: applyRange (a particle of a group that is not blocked, with mass), then clampSpeed; the
 // last particle of its group (if it is a root) back to -1 for the next tick.
 extern "C" __global__ void momentum_apply() {
+    HALT_GUARD
     const VelData V = velData();
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     int peak = -1, hits = 0;
@@ -1060,6 +1121,7 @@ __device__ __forceinline__ float lerpTo(float from, float to, float f, bool last
 // (TickInput, on the card): the tick graph launches it once for every tick, and one thread per link of the world - ~2
 // million on a world of a million particles, almost all idle - cost 60 us a substep (piece 20, 28.11).
 extern "C" __global__ void substep_lerps(int step, int count) {
+    HALT_GUARD
     const bool last = step == count - 1;
     const float f = __fdiv_rn((float)(step + 1), (float)count);
     const int n = max(max(T.muscleN, T.scaleLinkN), max(max(T.scaleTriN, T.growLinkN), T.growTriN));
@@ -1091,7 +1153,7 @@ __device__ __forceinline__ OrientData orientData() {
 // steps cost a barrier each: orient_blocks 3.8 ms a tick, 28.11).
 __device__ __forceinline__ bool orientAny(int b, const OrientData& D) {
     int any = 0;
-    const int from = W.orientGroupStart[W.orientGroup[b]], to = W.orientGroupStart[W.orientGroup[b + 1]];
+    const int from = W.orientGroupStart[W.orientGroup[b]], to = W.orientGroupStart[W.orientGroupEnd[b]];
     for (int x = from + threadIdx.x; x < to && !any; x += blockDim.x) {
         const int k = W.orientItems[x];
         const int gc = D.opp[k];
@@ -1107,6 +1169,7 @@ __device__ __forceinline__ bool orientAny(int b, const OrientData& D) {
 // solveBoundaryOrientationStage over every awake solver block: the block's particles in shared memory, its contour edges in
 // the dense order (edgesByBlocksSerial), in steps of that order.
 extern "C" __global__ void orient_blocks() {
+    HALT_GUARD
     __shared__ float sx[MAX_BLOCK];
     __shared__ float sy[MAX_BLOCK];
     __shared__ float sw[MAX_BLOCK];
@@ -1118,7 +1181,7 @@ extern "C" __global__ void orient_blocks() {
     if (!loadBlock(b, false, sx, sy, sw, sdirty, &first, &count)) return;
     const SharedView v = {sx, sy, sw, first};
     const OrientData D = orientData();
-    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+    for (int s = W.orientGroup[b]; s < W.orientGroupEnd[b]; s++) {
         orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -1127,12 +1190,13 @@ extern "C" __global__ void orient_blocks() {
 
 // The same over every seam bucket (after the blocks), on global memory.
 extern "C" __global__ void orient_seams() {
+    HALT_GUARD
     const int b = W.seam + blockIdx.x;
     if (!W.active[b]) return;
     const OrientData D = orientData();
     if (!orientAny(b, D)) return;
     const GlobalView v = {W.px, W.py, W.invMass};
-    for (int s = W.orientGroup[b]; s < W.orientGroup[b + 1]; s++) {
+    for (int s = W.orientGroup[b]; s < W.orientGroupEnd[b]; s++) {
         orientStep(v, W.orientItems, W.orientGroupStart[s], W.orientGroupStart[s + 1], D);
         __syncthreads();
     }
@@ -1213,6 +1277,7 @@ __device__ __forceinline__ void ctKill(int i, int j) {
 
 // Per particle: the lists of this pass are empty, nobody is killed yet, nobody touched by the contacts of the velocities.
 extern "C" __global__ void ct_clear() {
+    HALT_GUARD
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= W.n) return;
     C.cnt[i] = 0; C.fill[i] = 0; C.kill[i] = 0; W.touched[i] = 0;
@@ -1224,6 +1289,7 @@ extern "C" __global__ void ct_clear() {
 // the same order as one thread walking the members. That thread waited on memory at every member: 210 us a launch on 256
 // creatures packed in one world (28.11), the time of the largest bone.
 extern "C" __global__ void ct_bones() {
+    HALT_GUARD
     const int lane = threadIdx.x;
     // updateBones does nothing without contacts and cells deep from the start (ccdState[4]): the centres stay as they were.
     if (ctM() == 0 && C.ccdState[4] == 0) return;
@@ -1281,6 +1347,7 @@ extern "C" __global__ void ct_bones() {
 // Before: every slot every substep - on a world of a million the table has millions of slots for a few thousand keys
 // (ct_bt_clear 1.4 ms a tick, piece 20, 28.11). The keys and counts after a clear are the same as after clearing everything.
 extern "C" __global__ void ct_bt_clear() {
+    HALT_GUARD
     const int n = *C.btUsedN;
     for (int k = threadIdx.x; k < n; k += blockDim.x) { const int s = C.btUsed[k]; C.btKeys[s] = BT_EMPTY; C.btVals[s] = 0; }
     __syncthreads();
@@ -1301,6 +1368,7 @@ __device__ __forceinline__ void ct_bt_count_one(int c) {
 
 // The cells deep in another one already at the start of the substep (startDeep): a bone cell survives.
 extern "C" __global__ void ct_start_deep() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k >= C.startDeepN) return;
     const int v = C.startDeep[k];
@@ -1366,6 +1434,7 @@ __device__ __forceinline__ void ct_count_one(int c) {
 
 // Exclusive prefix sum of cnt into start[0..n], one block (1024 threads): integer sums, any order.
 extern "C" __global__ void ct_scan(int fixedPass) {
+    HALT_GUARD
     if (fxIdle(fixedPass)) return;
     __shared__ int part[1024];
     const int n = W.n, t = threadIdx.x, T = blockDim.x;
@@ -1491,6 +1560,7 @@ __device__ __forceinline__ void rigidAdd(int i, float cx, float cy, float& x, fl
 // occupancy: ~1.8 ms a substep on a world of a million (28.11). More touched cells than the list holds: lane 0 walks the
 // members for each next rank, as before.
 extern "C" __global__ void ct_rigid(int fixedPass) {
+    HALT_GUARD
     __shared__ int tIdx[RIGID_TOUCHED], tRank[RIGID_TOUCHED];
     __shared__ int tn, sMove;
     __shared__ float sTx, sTy, sSn, sCm1;
@@ -1588,6 +1658,7 @@ extern "C" __global__ void fdlibm_probe(const double* in, double* out, int n) {
 
 // The stops of the substep: the contacts of kind KIND_FIXED after the general pass, in contact order (one block).
 extern "C" __global__ void fx_list() {
+    HALT_GUARD
     __shared__ int part[1024];
     const int m = ctM(), t = threadIdx.x, T = blockDim.x;
     const int per = (m + T - 1) / T;
@@ -1609,6 +1680,7 @@ extern "C" __global__ void fx_list() {
 
 // Before a sweep: no particle lists, no contact moved (the others keep their forces of the general pass, not seen here).
 extern "C" __global__ void fx_sweep_clear() {
+    HALT_GUARD
     if (fxIdle(1)) return;
     GRID_EACH(k, W.n) { C.cnt[k] = 0; C.fill[k] = 0; }
     GRID_EACH(k, ctM()) C.moved[k] = 0;
@@ -1674,6 +1746,7 @@ __device__ __forceinline__ void fx_solve_one(int k, int sweep) {
 // list order (end i, then end j of each), a bone - all its impulses in list order as one rigid velocity. Kotlin stops when a
 // sweep changes nothing; a sweep after that changes nothing either, so the card runs all of them.
 extern "C" __global__ void fx_restitution() {
+    HALT_GUARD
     __shared__ int part[1024];
     __shared__ int m2;
     const int m = C.fxCount[0], t = threadIdx.x, T = blockDim.x;
@@ -1825,6 +1898,7 @@ extern "C" __global__ void contact_probe(long long* out) {
 // A new CCD pass, one thread per contour cell and per bone: no impact, an island of its own, no mark, the bone not hit (no
 // first hit cell, its time 1 - above every time of impact); thread 0 zeroes the state.
 extern "C" __global__ void ccd_reset() {
+    HALT_GUARD
     const int k = blockIdx.x * blockDim.x + threadIdx.x;
     if (k == 0) { C.ccdState[0] = 0; C.ccdState[1] = 0; C.ccdState[2] = 0; C.ccdState[3] = 0; C.ccdState[4] = 0; }
     if (k < C.vertCount) {
@@ -1883,11 +1957,13 @@ __device__ __forceinline__ void ccd_pairs_one(int p) {
 // (ccd_flags; none without an impact), their scan (gscan_*, the total into ccdState[2]), the writes at their places
 // (ccd_write). Before: one block of 1024 threads over the whole contour - 0.5 ms a substep on a world of a million.
 extern "C" __global__ void ccd_flags(int* flag) {
+    HALT_GUARD
     const bool any = C.ccdState[0] != 0;
     GRID_EACH(k, C.vertCount) flag[k] = any && C.toi[C.verts[k]] < 1.0f ? 1 : 0;
 }
 
 extern "C" __global__ void ccd_write(const int* flag, const int* start) {
+    HALT_GUARD
     GRID_EACH(k, C.vertCount) if (flag[k]) C.hitList[start[k]] = C.verts[k];
 }
 
@@ -1913,6 +1989,7 @@ __device__ __forceinline__ int ccdRoot(int v) {
 //    cells into ccdState[1], the hit bones into ccdState[3].
 
 extern "C" __global__ void ccd_bones_first() {
+    HALT_GUARD
     if (C.ccdState[0] == 0 || !C.bonesOn || C.nb <= 0) return;
     GRID_EACH(k, C.ccdState[2]) {
         const int v = C.hitList[k];
@@ -1924,6 +2001,7 @@ extern "C" __global__ void ccd_bones_first() {
 }
 
 extern "C" __global__ void ccd_bones_unite() {
+    HALT_GUARD
     if (C.ccdState[0] == 0 || !C.bonesOn || C.nb <= 0) return;
     GRID_EACH(k, C.ccdState[2]) {
         const int v = C.hitList[k];
@@ -1936,6 +2014,7 @@ extern "C" __global__ void ccd_bones_unite() {
 }
 
 extern "C" __global__ void ccd_roots() {
+    HALT_GUARD
     if (C.ccdState[0] == 0) return;
     GRID_EACH(k, C.ccdState[2]) {
         const int r = ccdRoot(C.hitList[k]);
@@ -1975,6 +2054,7 @@ __device__ __forceinline__ int ccdBoneAt(int q, int from, int last, int r) {
 }
 
 extern "C" __global__ void ccd_islands() {
+    HALT_GUARD
     if (C.ccdState[0] == 0) return;
     const int lane = threadIdx.x & 31;
     const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, warps = (gridDim.x * blockDim.x) >> 5;
@@ -2071,6 +2151,7 @@ extern "C" __global__ void ccd_islands() {
 __device__ __forceinline__ void pcBoundsOf(int v);
 
 extern "C" __global__ void pc_bounds() {
+    HALT_GUARD
     const int a = blockIdx.x * blockDim.x + threadIdx.x;
     if (a >= C.moverN) return;
     pcBoundsOf(C.movers[a]);
@@ -2174,6 +2255,7 @@ __device__ __forceinline__ void pc_count_one(int p) {
 
 // Exclusive prefix sum of the counts into pcStart, the edges found into pierceState[0]: one block of 1024 threads.
 extern "C" __global__ void pc_scan() {
+    HALT_GUARD
     __shared__ int part[1024];
     const int n = ctNear(), t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
@@ -2203,6 +2285,7 @@ __device__ __forceinline__ void pc_write_one(int p) {
 // addPierces / pierce, one thread: the edges found in pair order into the list after the ones already there (pierceN0),
 // an edge met before (either way round) skipped; the length of the list into pierceState[1].
 extern "C" __global__ void pc_list() {
+    HALT_GUARD
     if (blockIdx.x != 0 || threadIdx.x != 0) return;
     int n = C.pierceN0;
     const int found = min(C.pierceState[0], C.pcCap);
@@ -2277,6 +2360,7 @@ __device__ __forceinline__ void cb_flags_one(int p) {
 // Exclusive prefix sum of the flags into cbStart (the place of the contact of each touching pair), the number of contacts
 // into cbCount: one block of 1024 threads, as ct_scan.
 extern "C" __global__ void cb_scan() {
+    HALT_GUARD
     __shared__ int part[1024];
     const int n = ctNear(), t = threadIdx.x, T = blockDim.x;
     const int per = (n + T - 1) / T;
@@ -2328,6 +2412,7 @@ __device__ __forceinline__ void rs_touched_one(int c) {
 }
 
 extern "C" __global__ void rs_touched_bones() {
+    HALT_GUARD
     const int b = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= C.nb || !C.boneTouched[b]) return;
     for (int q = W.memberStart[b]; q < W.memberStart[b + 1]; q++) W.touched[W.members[q]] = 1;
@@ -2383,6 +2468,7 @@ __device__ __forceinline__ void rsEntry(int e, int code, int b) {
 // (the smallest number per soft end), and the solved ones of a round touch different soft particles - the order of the
 // list (atomicAdd) changes nothing.
 extern "C" __global__ void rs_solve() {
+    HALT_GUARD
     __shared__ int left;
     __shared__ int part[1024];
     const int m = ctM(), t = threadIdx.x, T = blockDim.x;
@@ -2455,6 +2541,7 @@ extern "C" __global__ void rs_solve() {
 // answers once with all its cells (lanes over the members, each cell on its own). The sums of a bone read positions only,
 // the answers write velocities of its own cells: bones do not meet.
 extern "C" __global__ void rs_bones() {
+    HALT_GUARD
     const int lane = threadIdx.x & 31;
     const int warp = (blockIdx.x * blockDim.x + threadIdx.x) >> 5, warps = (gridDim.x * blockDim.x) >> 5;
     const int entries = *C.rsN;

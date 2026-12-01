@@ -99,8 +99,29 @@ tasks.register('cudaSubstepCheck', JavaExec) {
   if (project.hasProperty('packedProfile')) systemProperty 'cuda.packedProfile', project.property('packedProfile')
   if (project.hasProperty('packedShards')) systemProperty 'cuda.packedShards', project.property('packedShards')
   if (project.hasProperty('packedOnly')) systemProperty 'cuda.packedOnly', project.property('packedOnly')
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
+  // -PeventsB=0 — события посреди тика по-старому (тик с событием — Kotlin с подшага события).
+  if (project.hasProperty('eventsB')) systemProperty 'cuda.eventsB', project.property('eventsB')
+  // Свежая память карты — байты 0xFF (CudaDriver.POISON): чтение незалитого места расходится с Kotlin. -Ppoison=0 — без.
+  systemProperty 'cuda.poison', project.findProperty('poison') ?: '1'
   args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
           project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
+}
+
+// Цена событий мира на карте (задание автора 29.11: события инкрементально и локально): вызов и шаг после каждого события
+// против шага без событий, сборка мира. Миллион — мимо Gradle под сторожем памяти (-Xmx30g).
+// gradlew --no-daemon :physics-cuda:cudaEventBench -Pcells=20000 -Prounds=8
+tasks.register('cudaEventBench', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: цена событий мира (гибель, разрыв, рождение, свободная частица, новое тело, удаление, уплотнение) — вызов и шаг после'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaEventBenchKt'
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
+  if (project.hasProperty('eventsB')) systemProperty 'cuda.eventsB', project.property('eventsB')
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('rounds') ?: '8', project.findProperty('workers') ?: '8']
 }
 
 // Путь классов модуля в build/cuda/classpath.txt — для запуска java мимо Gradle (большие миры под сторожем памяти).
