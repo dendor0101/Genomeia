@@ -408,7 +408,7 @@ impl BodyState {
         self.trap_kill_ticks = input.int();
         self.bend_level = input.int();
         self.read_joints(input);
-        self.rebuild_derived(None);
+        self.rebuild_derived(None, None);
     }
 
     /// `writeJoints`.
@@ -448,7 +448,8 @@ impl PhysicsWorld {
     /// [material] — отпечаток материала Kotlin (`PhysicsConfig.snapshot`).
     pub fn write(&mut self, material: &str) -> Vec<u8> {
         assert!(self.state.n > 0, "пустой мир не пишется");
-        self.compact();
+        // Производное — полной сборкой, как у прочитанного снимка («известная точка»; compactKotlin(canonical = true)).
+        self.compact_as(true);
         let mut out = Out::new();
         out.int(SNAPSHOT_MAGIC);
         out.int(SNAPSHOT_VERSION);

@@ -1207,6 +1207,9 @@ class PhysicsWorld(
     /** Части последней полной сборки блоков (DBG_BLOCK_BUILD_PARTS). */
     fun blockBuildPartNs(k: Int): Long = engine?.blockBuildPartNs(k) ?: state.dbgBlockBuildNs[k]
 
+    /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS): у переноса полной сборки нет. */
+    fun blockTransferPartNs(k: Int): Long = engine?.blockTransferPartNs(k) ?: state.dbgBlockTransferNs[k]
+
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId
 

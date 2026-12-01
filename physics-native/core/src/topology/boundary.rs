@@ -54,6 +54,58 @@ impl VertexPairs {
         self.head.resize(n, -1);
     }
 
+    /// `compactFrom`: МИР УПЛОТНЁН (перенос, шаг 3 «без пересборок мира», 30.11.2026) — пары оставшихся клеток в новых
+    /// номерах ([p_new]; клеток было [n_old], стало [n_new]) и в порядке сборки с нуля (update_vertex по возрастанию
+    /// клеток): по клетке-вершине, у клетки — в порядке добавления (её список обратный: add кладёт в голову). Ёмкость
+    /// прежняя; места за числом пар не читаются. Блоки отключает владелец (LocalBoundaryConstraints::compact_from).
+    pub fn compact_from(&mut self, p_new: &[i32], n_old: usize, n_new: usize) {
+        let m0 = self.count;
+        let mut order = vec![0i32; m0];
+        let mut m = 0usize;
+        for v in 0..n_old {
+            if p_new[v] < 0 {
+                continue;
+            }
+            let from = m;
+            let mut s = self.head[v];
+            while s >= 0 {
+                order[m] = s;
+                m += 1;
+                s = self.next[s as usize];
+            }
+            order[from..m].reverse();
+        }
+        let mut na = vec![0i32; m];
+        let mut nb = vec![0i32; m];
+        let mut no = vec![0i32; m];
+        let mut nr = vec![0.0f32; m];
+        for s in 0..m {
+            let k = order[s] as usize;
+            na[s] = p_new[self.a[k] as usize];
+            nb[s] = p_new[self.b[k] as usize];
+            no[s] = p_new[self.owner[k] as usize];
+            nr[s] = self.rest[k];
+        }
+        self.head.truncate(n_new);
+        self.head.fill(-1);
+        self.head.resize(n_new, -1);
+        for s in 0..m {
+            self.a[s] = na[s];
+            self.b[s] = nb[s];
+            self.owner[s] = no[s];
+            self.rest[s] = nr[s];
+            let v = no[s] as usize;
+            self.prev[s] = -1;
+            self.next[s] = self.head[v];
+            if self.head[v] >= 0 {
+                let h = self.head[v] as usize;
+                self.prev[h] = s as i32;
+            }
+            self.head[v] = s as i32;
+        }
+        self.count = m;
+    }
+
     pub fn clear(&mut self, v: usize, mut sink: Option<&mut BlockSink>) {
         while self.head[v] >= 0 {
             let slot = self.head[v] as usize;
@@ -200,6 +252,57 @@ impl LocalBoundaryConstraints {
 
     pub fn detach_blocks(&mut self) {
         self.attached = false;
+    }
+
+    /// `compactFrom`: МИР УПЛОТНЁН (перенос, шаг 3 «без пересборок мира», 30.11.2026; закон «всё локально» — уплотнение
+    /// лишь перенумерация): места контура, изгибы и створки оставшихся тел остаются, номера клеток и рёбер в них — новые
+    /// ([p_new], [e_new]; клеток было [n_old], стало [n_new], рёбер стало [edge_count]). Порядок — тот, что дала бы сборка с
+    /// нуля (update_vertex по возрастанию клеток): место контура — по возрастанию номера ребра (ребро получает место у
+    /// меньшей своей клетки, её рёбра идут по возрастанию номера), изгибы и створки — по клетке-вершине
+    /// ([VertexPairs::compact_from]). Живой порядок помнит историю (место ушедшего ребра занимает последнее). Длины по
+    /// рёбрам — по новому числу рёбер, как у [Self::new]. Сборка с нуля заводила массивы по рёбрам мира и проходила все
+    /// клетки (Kotlin, A21s 30k — ~27 мс).
+    pub fn compact_from(&mut self, edge_count: usize, n_new: usize, p_new: &[i32], n_old: usize, e_new: &[i32]) {
+        let m0 = self.count;
+        let mut keys: Vec<u64> = Vec::with_capacity(m0);
+        for k in 0..m0 {
+            let e2 = e_new[self.edge_at[k] as usize];
+            if e2 >= 0 {
+                keys.push(((e2 as u64) << 32) | k as u64);
+            }
+        }
+        keys.sort_unstable();
+        let m = keys.len();
+        let mut na = vec![0i32; m];
+        let mut nb = vec![0i32; m];
+        let mut no = vec![0i32; m];
+        let mut nr = vec![0i8; m];
+        for s in 0..m {
+            let k = (keys[s] & 0xffff_ffff) as usize;
+            na[s] = p_new[self.a[k] as usize];
+            nb[s] = p_new[self.b[k] as usize];
+            let c = self.opposite[k];
+            no[s] = if c < 0 { c } else { p_new[c as usize] };
+            nr[s] = self.orientation[k];
+        }
+        self.slot_of.fill(-1);
+        for s in 0..m {
+            let e2 = (keys[s] >> 32) as usize;
+            self.a[s] = na[s];
+            self.b[s] = nb[s];
+            self.opposite[s] = no[s];
+            self.orientation[s] = nr[s];
+            self.edge_at[s] = e2 as i32;
+            self.slot_of[e2] = s as i32;
+        }
+        self.count = m;
+        for v in [&mut self.a, &mut self.b, &mut self.opposite, &mut self.edge_at, &mut self.slot_of] {
+            v.truncate(edge_count);
+        }
+        self.orientation.truncate(edge_count);
+        self.bend.compact_from(p_new, n_old, n_new);
+        self.flap.compact_from(p_new, n_old, n_new);
+        self.detach_blocks();
     }
 
     pub fn block_of_slot(&self, k: usize, particle_block: &[i32], seam_bucket: &[i32]) -> i32 {

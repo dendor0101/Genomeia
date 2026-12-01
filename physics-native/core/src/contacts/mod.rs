@@ -911,12 +911,32 @@ impl BoundaryContacts {
 
     /// `reconfigure`: пересобрать под новую топологию на месте.
     pub fn reconfigure(&mut self, t: &ContactTopology, rest_pairs: &Arc<RestPairs>) {
+        self.reconfigure_with(t, rest_pairs, false);
+    }
+
+    /// `reconfigure(fromSurface = true)` (шаг 3д «без пересборок мира», Kotlin 92423685, 30.11.2026): строки контура клеток
+    /// тут же заменит поверхность (attach_surface после вызова) — их не строим. Смежность по связям, которая нужна внутри
+    /// вызова (одинокая клетка, пары покоя: «связаны ли» и prev_deg), строится, как прежде (у Rust — в свои массивы
+    /// касаний; у Kotlin — в черновик `cfgAdj`, потому что там массивы делятся с поверхностью). Итог тот же.
+    pub fn reconfigure_from_surface(&mut self, t: &ContactTopology, rest_pairs: &Arc<RestPairs>) {
+        self.reconfigure_with(t, rest_pairs, true);
+    }
+
+    /// Отпустить свою ссылку на пары покоя (уплотнение сдвигает их на месте, Arc::get_mut): до следующего reconfigure
+    /// касания пар не читают.
+    pub fn release_rest_pairs(&mut self) {
+        self.rest = Arc::new(RestPairs::empty());
+    }
+
+    fn reconfigure_with(&mut self, t: &ContactTopology, rest_pairs: &Arc<RestPairs>, from_surface: bool) {
         let n = self.n;
         self.surface_attached = false;
         self.adj_start = vec![0; n + 1];
         self.adj_end = vec![0; n];
-        self.bnd_start = vec![0; n + 1];
-        self.bnd_end = vec![0; n];
+        if !from_surface {
+            self.bnd_start = vec![0; n + 1];
+            self.bnd_end = vec![0; n];
+        }
         let deg = &mut self.cfg_deg;
         deg.fill(0);
         for c in 0..t.con_count {
@@ -986,15 +1006,16 @@ impl BoundaryContacts {
             }
         }
 
-        if self.bnd_start.len() != n + 1 {
-            self.bnd_start = vec![0; n + 1];
-        }
-        self.bnd_start.fill(0);
-        for e in 0..t.bound_count {
-            self.bnd_start[t.bound_a[e] as usize] += 1;
-            self.bnd_start[t.bound_b[e] as usize] += 1;
-        }
-        {
+        // Граничные рёбра каждой клетки — для поиска пробоя (find_pierce). Из поверхности — её же (from_surface).
+        if !from_surface {
+            if self.bnd_start.len() != n + 1 {
+                self.bnd_start = vec![0; n + 1];
+            }
+            self.bnd_start.fill(0);
+            for e in 0..t.bound_count {
+                self.bnd_start[t.bound_a[e] as usize] += 1;
+                self.bnd_start[t.bound_b[e] as usize] += 1;
+            }
             let mut acc = 0i32;
             for i in 0..n {
                 let d = self.bnd_start[i];
@@ -1022,9 +1043,9 @@ impl BoundaryContacts {
                 self.bnd_other[fb] = t.bound_a[e];
                 fill[b] += 1;
             }
-        }
-        for i in 0..n {
-            self.bnd_end[i] = self.bnd_start[i + 1];
+            for i in 0..n {
+                self.bnd_end[i] = self.bnd_start[i + 1];
+            }
         }
         self.contact_radius.fill(0.0);
         for e in 0..t.bound_count {

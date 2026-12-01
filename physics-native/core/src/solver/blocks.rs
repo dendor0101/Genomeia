@@ -496,6 +496,21 @@ impl DenseBlockIndex {
         self.color_stale[block]
     }
 
+    /// `adoptColors`: раскраска набора [block], перенесённая при уплотнении мира (block_transfer.rs): [m] номеров [src] с
+    /// [src_from], переведённых картой [map]. Только после [Self::finish_build] и [Self::enable_colors], когда набор — ровно
+    /// эти номера по этой карте в том же порядке: раскраска — функция порядка набора и общих частиц, перенумерация её не
+    /// меняет.
+    pub fn adopt_colors(&mut self, block: usize, src: &[i32], src_from: usize, m: usize, map: &[i32]) {
+        let from = self.start[block] as usize;
+        let dst = &mut self.color_items[from..from + m];
+        let src = &src[src_from..src_from + m];
+        for k in 0..m {
+            dst[k] = map[src[k] as usize];
+        }
+        self.color_count[block] = m as i32;
+        self.color_stale[block] = false;
+    }
+
     /// `coloredLinks`/`coloredAreas`: раскрасить сегмент блока ([particles] — частицы ограничения).
     pub fn color_block(&mut self, block: usize, mask: &mut [u64], particles: impl Fn(i32, &mut [i32; 4]) -> usize) {
         let from = self.start[block] as usize;

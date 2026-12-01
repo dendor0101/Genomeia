@@ -86,6 +86,19 @@ impl KeptRuns {
         }
     }
 
+    /// `mapInto`: карта номеров на [0, size) — новый номер прежней записи или −1 (перенос блоков решателя при уплотнении,
+    /// solver/block_transfer.rs).
+    pub fn map_into(&self, size: usize) -> Vec<i32> {
+        let mut dst = vec![-1i32; size];
+        for k in 0..self.from.len() {
+            let (f, t, l) = (self.from[k], self.to[k], self.len[k]);
+            for j in 0..l {
+                dst[f + j] = (t + j) as i32;
+            }
+        }
+        dst
+    }
+
     /// Значения записей из [src] (дальше его длины значения нет — место в [dst] не трогается) — в [dst] на новые места.
     pub fn copy_into<T: Copy>(&self, src: &[T], dst: &mut [T]) {
         for k in 0..self.from.len() {
@@ -101,9 +114,14 @@ impl KeptRuns {
 /// Длина [cap] и значение по умолчанию на [m, cap) — как у нового массива `cap_vec(default, cap)`, куда легли [m]
 /// записей: хвост списка за живыми записями после сдвига на месте.
 pub fn settle_tail<T: Copy + Default>(a: &mut Vec<T>, m: usize, cap: usize) {
+    settle_tail_with(a, m, cap, T::default());
+}
+
+/// То же со значением [v] на [m, cap) — у множителей связей и треугольников хвост — единицы, как у `cap_vec(1.0, cap)`.
+pub fn settle_tail_with<T: Copy>(a: &mut Vec<T>, m: usize, cap: usize, v: T) {
     let l = a.len().min(cap);
     if m < l {
-        a[m..l].fill(T::default());
+        a[m..l].fill(v);
     }
-    a.resize(cap, T::default());
+    a.resize(cap, v);
 }

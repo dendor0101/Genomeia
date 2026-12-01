@@ -126,6 +126,49 @@ impl LocalSurface {
         }
     }
 
+    /// `compactInPlace`: МИР УПЛОТНЁН — НА МЕСТЕ (перенос, шаг 3д «без пересборок мира», Kotlin 92423685, 30.11.2026): то
+    /// же, что [Self::compact_from] в новую поверхность, но в этих же массивах. Строка клетки уходит только вниз (новое
+    /// начало строки не больше прежнего: у оставшихся клеток те же рёбра, строки идут по возрастанию клеток), поэтому
+    /// прямой проход ничего не затирает до чтения. Места строк за живой частью не читаются (касания читают строки до их
+    /// концов). Журнал смен [active] начинается заново, как у новой; длины — по новому миру ([n_new] клеток, [adj_len] мест
+    /// строк), как у [Self::new]; настройки (scale, seal, angle_eps, probes_enabled) — прежние, как у Kotlin.
+    pub fn compact_in_place(&mut self, old_start: &[i32], start: &[i32], p_new: &[i32], n_old: usize, n_new: usize, adj_len: usize) {
+        self.clear_active_changed();
+        for i in 0..n_old {
+            let j = p_new[i];
+            if j < 0 {
+                continue;
+            }
+            let j = j as usize;
+            let from = old_start[i];
+            let to = start[j];
+            let (ae, be) = (self.adj_end[i], self.boundary_end[i]);
+            for s in from..ae {
+                let v = self.adj[s as usize];
+                self.adj[(to + s - from) as usize] = p_new[v as usize];
+            }
+            for s in from..be {
+                let v = self.boundary[s as usize];
+                self.boundary[(to + s - from) as usize] = p_new[v as usize];
+                let c = self.opposite[s as usize];
+                self.opposite[(to + s - from) as usize] = if c < 0 { c } else { p_new[c as usize] };
+            }
+            self.adj_end[j] = to + ae - from;
+            self.boundary_end[j] = to + be - from;
+            self.radius[j] = self.radius[i];
+            self.active[j] = self.active[i];
+        }
+        for a in [&mut self.adj, &mut self.boundary, &mut self.opposite] {
+            a.truncate(adj_len);
+        }
+        for a in [&mut self.adj_end, &mut self.boundary_end] {
+            a.truncate(n_new);
+        }
+        self.radius.truncate(n_new);
+        self.active.truncate(n_new);
+        self.active_changed_mark.truncate(n_new);
+    }
+
     pub fn update(&mut self, v: usize, c: &mut SurfaceCells) {
         let topology = c.topology;
         let start = &topology.vert_start;

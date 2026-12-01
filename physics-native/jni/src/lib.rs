@@ -699,6 +699,9 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
         // Контур — сейчас (`refreshSurface`; только тесты, договор ABI 14): сцена BlockAppendOracleTest с разрывом прямо
         // перед новым телом обновляет контур до дописывания, как у killCell (RustBlockAppendParityTest).
         160 => w.state.refresh_surface(),
+        // Разбор переноса блоков при уплотнении (PhysicsWorld.blockTransferPartNs, договор ABI 15): наносекунды части i
+        // последнего переноса — те же 8 частей, что DBG_BLOCK_TRANSFER_PARTS Kotlin.
+        161 => return w.state.dbg_block_transfer_ns[iu] as f64,
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0
