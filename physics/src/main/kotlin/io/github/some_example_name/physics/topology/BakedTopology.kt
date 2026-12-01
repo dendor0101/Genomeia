@@ -293,7 +293,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             }
         }
         // Углы покоя — своим проходом (тот же угол на тот же угол треугольника): разбор цены нового тела меряет их
-        // отдельно (dbgAnglesNs, 01.12.2026) — три StrictMath.acos на треугольник.
+        // отдельно (dbgAnglesNs, 01.12.2026) — три acos на треугольник (strictAcos, FdLibm.kt).
         val ta = System.nanoTime()
         for (t in t0 until tc) {
             val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
@@ -593,7 +593,8 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         val bx = (body.x[q] - body.x[v]).toFloat(); val by = (body.y[q] - body.y[v]).toFloat()
         val na = kotlin.math.sqrt(ax * ax + ay * ay); val nb = kotlin.math.sqrt(bx * bx + by * by)
         if (na < 1e-12f || nb < 1e-12f) return 0.0f
-        return StrictMath.acos(((ax * bx + ay * by) / (na * nb)).coerceIn(-1.0f, 1.0f).toDouble()).toFloat()
+        // strictAcos, а не StrictMath.acos: те же биты, а на Android без нативного вызова (FdLibm.kt, 01.12.2026).
+        return strictAcos(((ax * bx + ay * by) / (na * nb)).coerceIn(-1.0f, 1.0f).toDouble()).toFloat()
     }
 
     private companion object {

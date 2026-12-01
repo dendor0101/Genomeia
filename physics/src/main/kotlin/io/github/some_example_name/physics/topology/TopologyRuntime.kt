@@ -279,7 +279,7 @@ fun BodyState.angleAt(v: Int, p: Int, q: Int): Float {
     if (na < 1e-12f || nb < 1e-12f) return 0.0f
     var c = (ax * bx + ay * by) / (na * nb)
     if (c > 1.0f) c = 1.0f else if (c < -1.0f) c = -1.0f
-    return StrictMath.acos((c).toDouble()).toFloat()
+    return strictAcos((c).toDouble()).toFloat()   // как StrictMath.acos побитово, на Android без JNI (FdLibm.kt)
 }
 
 fun BodyState.buildMasses() {
