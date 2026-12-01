@@ -269,11 +269,13 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     dbgSealMinR = ct.minContactRadius
     lap(10)
     // Давление касаний — черновик тика (его обнуляет начало тика): с запасом, как массивы частиц, а не новым массивом
-    // на каждое тело (01.12.2026); место нового тела — нули.
+    // на каждое тело (01.12.2026). Обнуляется ВЕСЬ [0, n), а не только место нового тела: прежде здесь всегда был новый
+    // массив нулей, и сразу после нового тела (до шага) его видят отпечаток для Rust (RustDigest) и снимок — с давлением
+    // прошлого тика на [0, n0) сверки Kotlin–Rust после нового тела разошлись бы (нашла сессия rust-port по коду).
     if (contactPressure.size < n) contactPressure = FloatArray(particleCapacity(contactPressure.size, n))
-    else java.util.Arrays.fill(contactPressure, n0, n, 0.0f)
+    else java.util.Arrays.fill(contactPressure, 0, n, 0.0f)
     if (contactPressureN.size < n) contactPressureN = IntArray(particleCapacity(contactPressureN.size, n))
-    else java.util.Arrays.fill(contactPressureN, n0, n, 0)
+    else java.util.Arrays.fill(contactPressureN, 0, n, 0)
     ct.pressure = contactPressure; ct.pressureN = contactPressureN
     internalMom?.resize(n) ?: run { internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale) }
     lap(11)
