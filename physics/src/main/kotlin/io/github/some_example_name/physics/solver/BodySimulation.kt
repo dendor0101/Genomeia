@@ -161,7 +161,8 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep
         // Отскок: позиционная часть удар гасит целиком, см. solveRestitution.
         dbgMarkV()
         val cr = contacts
-        if (cr != null && contactsOn && !contactsStale) cr.solveRestitution(px, py, vx, vy, invMass)
+        // После гибели в этом подшаге касания задетых организмов пропускаются внутри (BoundaryContacts.staleContact).
+        if (cr != null && contactsOn) cr.solveRestitution(px, py, vx, vy, invMass)
         dbgMeasureV(7); dbgMarkV()
         // Тело под мышью в остров не идёт: тяга — только в мире (TickScope.kt).
         if (islandCount == 0 || sleep.scope == SCOPE_WORLD) applyDragVelocity(h)
@@ -248,11 +249,18 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
 /** Стадия касаний после решения: гибель и пробой (события топологии), контур, ориентация. */
 internal fun BodyState.finishContactStage(finalContacts: BoundaryContacts) {
     contactsStale = false
+    finalContacts.clearStale()
     val deferred = deferredTears
     // Эталон варианта Б карты (только сверка, DeferredTears.kt): гибель и пробой — в конце подшага.
     if (deferred != null && (finalContacts.killN > 0 || finalContacts.pierceN > 0)) deferred.deferContacts(finalContacts)
     else {
-        if (finalContacts.killN > 0) { applyKills(finalContacts); contactsStale = true }
+        if (finalContacts.killN > 0) {
+            // Гибель — событие топологии: тень острова откатывается раньше любых пометок (так же начинает applyKills).
+            if (islandRun != null) islandAbort()
+            // Касания устарели только у организмов, задетых гибелью, — номера до деления (BoundaryContacts.markStaleOrganisms).
+            finalContacts.markStaleOrganisms(organismCount)
+            applyKills(finalContacts); contactsStale = true
+        }
         if (finalContacts.pierceN > 0) applyPierce(finalContacts)
     }
     refreshSurface()

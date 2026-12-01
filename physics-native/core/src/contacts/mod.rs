@@ -275,6 +275,14 @@ pub struct BoundaryContacts {
     pub(crate) solving_fixed: bool,
     pub(crate) fixed_sweep_now: i32,
 
+    /// Гибель делает устаревшими касания только своих организмов (`markStaleOrganisms` Kotlin, 01.12.2026): номер
+    /// подшага с гибелью по организму, организмы от [stale_fresh_from] — родившиеся делением при ней.
+    pub(crate) stale_org: Vec<i32>,
+    pub(crate) stale_stamp: i32,
+    pub(crate) stale_fresh_from: usize,
+    pub(crate) stale_all: bool,
+    pub(crate) stale_on: bool,
+
     pub(crate) bt_keys: Vec<i64>,
     pub(crate) bt_vals: Vec<i32>,
     pub(crate) bt_stamp: Vec<i32>,
@@ -489,6 +497,11 @@ impl BoundaryContacts {
             fixed_n: 0,
             solving_fixed: false,
             fixed_sweep_now: 0,
+            stale_org: Vec::new(),
+            stale_stamp: 0,
+            stale_fresh_from: usize::MAX,
+            stale_all: false,
+            stale_on: false,
             bt_keys: vec![0; 256],
             bt_vals: vec![0; 256],
             bt_stamp: vec![0; 256],
@@ -547,6 +560,52 @@ impl BoundaryContacts {
     #[inline]
     pub fn kill_list(&self) -> &[i32] {
         &self.damage.ids
+    }
+
+    /// `clearStale`: начало стадии касаний после решения — устаревших касаний нет.
+    #[inline]
+    pub fn clear_stale(&mut self) {
+        self.stale_on = false;
+    }
+
+    /// `markStaleOrganisms`: до гибели подшага (`apply_kills`) — организмы заявок на гибель; [organism_count] — число
+    /// организмов до неё (родившиеся делением получат номера не меньше).
+    pub fn mark_stale_organisms(&mut self, organism_of: &[i32], organism_count: usize) {
+        self.stale_on = true;
+        if organism_of.is_empty() {
+            self.stale_all = true;
+            return;
+        }
+        self.stale_all = false;
+        if self.stale_org.len() < organism_count {
+            let cap = crate::capacity::grown(self.stale_org.len()).max(organism_count);
+            self.stale_org.resize(cap, 0);
+        }
+        if self.stale_stamp == i32::MAX {
+            self.stale_org.fill(0);
+            self.stale_stamp = 0;
+        }
+        self.stale_stamp += 1;
+        let s = self.stale_stamp;
+        for k in 0..self.damage.count {
+            let v = self.damage.ids[k] as usize;
+            self.stale_org[organism_of[v] as usize] = s;
+        }
+        self.stale_fresh_from = organism_count;
+    }
+
+    /// `staleContact`: касание [c] устарело гибелью этого подшага — у одной из его клеток организм задет.
+    #[inline]
+    pub fn stale_contact(&self, c: usize, organism_of: &[i32]) -> bool {
+        if self.stale_all {
+            return true;
+        }
+        self.stale_organism(organism_of[self.c_i[c] as usize]) || self.stale_organism(organism_of[self.c_j[c] as usize])
+    }
+
+    #[inline]
+    fn stale_organism(&self, o: i32) -> bool {
+        o as usize >= self.stale_fresh_from || self.stale_org[o as usize] == self.stale_stamp
     }
     #[inline]
     pub fn min_contact_radius(&self) -> f32 {

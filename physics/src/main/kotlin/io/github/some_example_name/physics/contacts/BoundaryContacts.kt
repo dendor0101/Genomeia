@@ -276,6 +276,58 @@ class BoundaryContacts(
     internal var startDeep = ContactDamageCandidates(n)
 
     /**
+     * ГИБЕЛЬ ДЕЛАЕТ УСТАРЕВШИМИ КАСАНИЯ ТОЛЬКО СВОИХ ОРГАНИЗМОВ (01.12.2026, детерминизм островов).
+     *
+     * После гибели посреди подшага (BodyState.finishContactStage → applyKills) у задетых организмов касания этого
+     * подшага устарели: погибшие клетки выведены из касаний, отломки сдвинуты (fractureOrientation), организм мог
+     * разделиться. Отскок и отметка частиц касаний (markVelocityTouched) такие касания пропускают.
+     *
+     * Прежде пропускал весь мир (признак contactsStale): гибель в одном теле снимала отскок у касаний всех тел мира в
+     * этом подшаге, а с островами — только у тел, идущих с миром, ведь остров без события свой отскок делает. Режим
+     * островов игра выбирает по замеру времени (IslandChooser), поэтому биты зависели от замера, и повтор .bug на другой
+     * машине мог разойтись с записью. Разбор IslandEventsTest: гибель клеток разорванного квадрата на подшаге 5, у пары
+     * соседей далеко от него 6 сближающихся касаний; скорость клетки соседа без островов 3.186, с островами 3.129.
+     *
+     * Задеты организмы клеток из заявок на гибель (номера до деления) и все родившиеся делением при этой гибели (номер не
+     * меньше [staleFreshFrom]). Пометка — номером подшага с гибелью, без очистки массива. Цена — проход по заявкам на
+     * гибель и одна проверка на касание в отскоке, только в подшагах с гибелью.
+     */
+    private var staleOrg = IntArray(0)
+    private var staleStamp = 0
+    private var staleFreshFrom = Int.MAX_VALUE
+    /** Без номеров организмов ([organismOf]) устаревшими считаются все касания — как было прежде у всего мира. */
+    private var staleAll = false
+    /** В этом подшаге была гибель: касания задетых организмов устарели ([staleContact]). */
+    internal var staleOn = false
+        private set
+
+    /** Начало стадии касаний после решения: устаревших касаний нет. */
+    internal fun clearStale() { staleOn = false }
+
+    /** До гибели этого подшага (applyKills): пометить организмы заявок на гибель; [organismCount] — число организмов до неё. */
+    internal fun markStaleOrganisms(organismCount: Int) {
+        staleOn = true
+        val of = organismOf
+        if (of == null) { staleAll = true; return }
+        staleAll = false
+        if (staleOrg.size < organismCount) staleOrg = IntArray(grownCapacity(staleOrg.size, organismCount))
+        if (staleStamp == Int.MAX_VALUE) { java.util.Arrays.fill(staleOrg, 0); staleStamp = 0 }
+        val s = ++staleStamp
+        val ids = damage.ids
+        for (k in 0 until damage.count) staleOrg[of[ids[k]]] = s
+        staleFreshFrom = organismCount
+    }
+
+    /** Касание [c] устарело гибелью этого подшага ([markStaleOrganisms]): у одной из его клеток организм задет. */
+    internal fun staleContact(c: Int): Boolean {
+        if (staleAll) return true
+        val of = organismOf!!
+        return staleOrganism(of[cI[c]]) || staleOrganism(of[cJ[c]])
+    }
+
+    private fun staleOrganism(o: Int): Boolean = o >= staleFreshFrom || staleOrg[o] == staleStamp
+
+    /**
      * ПРОБИТАЯ МЕМБРАНА: рёбра контура, сквозь которые ПРОШЁЛ центр чужой клетки.
      *
      * Исходная посылка «контур непроницаем» оказалась неверной: контакт — сила, а силу
@@ -3569,6 +3621,8 @@ class BoundaryContacts(
                          vx: FloatArray, vy: FloatArray, invMass: FloatArray) {
         if (restitution <= 0.0f) return
         rigidBatch.begin(boneM.size)
+        // Гибель в этом подшаге: касания задетых организмов устарели и пропускаются (staleContact).
+        val stale = staleOn
         for (c in 0 until cN) {
             // Отбор по СКОРОСТИ СБЛИЖЕНИЯ, а не по множителю. Множитель отражает
             // только последний заход решателя, а к последнему заходу позиционная часть
@@ -3591,6 +3645,7 @@ class BoundaryContacts(
             // скорость приводится к положенной и тогда, когда пара не сближалась.
             val own = kind == KIND_OWN_PUSHED
             if (approach >= 0.0f && !own) continue
+            if (stale && staleContact(c)) continue
             val i = cI[c]; val j = cJ[c]
             // НОРМАЛЬ — ПО НЫНЕШНИМ ПОЛОЖЕНИЯМ, а не та, что запомнил позиционный проход. Толчок отскока
             // прикладывается к центрам частиц, какими они стали ПОСЛЕ поправки; если он идёт не вдоль
@@ -3670,9 +3725,10 @@ class BoundaryContacts(
     private fun fixedRestitution(px: FloatArray, py: FloatArray, vx: FloatArray, vy: FloatArray,
                                  invMass: FloatArray) {
         var m = 0
+        val stale = staleOn
         for (k in 0 until fixedN) {
             val c = fixedList[k]
-            if (cFixed[c] == KIND_PUSHED) fixedList[m++] = c
+            if (cFixed[c] == KIND_PUSHED && !(stale && staleContact(c))) fixedList[m++] = c
         }
         fixedN = 0
         if (m == 0) return

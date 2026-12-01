@@ -1380,7 +1380,7 @@ fun BodyState.orientationReference() = solveBoundaryOrientationStage()
 /** Отскок касаний, как в solveSubsteps: после начала скоростей (с хваткой и гравитацией), до тяги мышью и вязкости. */
 fun BodyState.restitutionReference() {
     val cr = contacts
-    if (cr != null && contactsOn && !contactsStale) cr.solveRestitution(px, py, vx, vy, invMass)
+    if (cr != null && contactsOn) cr.solveRestitution(px, py, vx, vy, invMass)
 }
 
 /**

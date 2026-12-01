@@ -309,6 +309,12 @@ impl BoundaryContacts {
                 fixed_n: 0,
                 solving_fixed: false,
                 fixed_sweep_now: 0,
+                // Устаревших касаний у копии не бывает: гибель в тени — откат острова до пометок (apply_kills).
+                stale_org: Vec::new(),
+                stale_stamp: 0,
+                stale_fresh_from: usize::MAX,
+                stale_all: false,
+                stale_on: false,
                 bt_keys: take(&mut o.bt_keys),
                 bt_vals: take(&mut o.bt_vals),
                 bt_stamp: take(&mut o.bt_stamp),

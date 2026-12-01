@@ -119,8 +119,13 @@ internal fun BodyState.markVelocityTouched() {
     velTouchPass++
     velTouchN = 0
     val ct = contacts
-    if (ct == null || !contactsOn || contactsStale) return
-    for (k in 0 until ct.contactCount) { markTouched(ct.contactI(k)); markTouched(ct.contactJ(k)) }
+    if (ct == null || !contactsOn) return
+    // После гибели в этом подшаге касания задетых организмов отскок пропускает — и отмечать их частицы незачем.
+    val stale = ct.staleOn
+    for (k in 0 until ct.contactCount) {
+        if (stale && ct.staleContact(k)) continue
+        markTouched(ct.contactI(k)); markTouched(ct.contactJ(k))
+    }
 }
 
 private fun BodyState.markTouched(i: Int) {

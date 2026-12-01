@@ -171,14 +171,19 @@ impl BodyState {
         self.fit_velocity_touch();
         self.vel_touch_pass = self.vel_touch_pass.wrapping_add(1);
         self.vel_touch_n = 0;
-        if !self.contacts_on || self.contacts_stale {
+        if !self.contacts_on {
             return;
         }
         let ct = match self.contacts.take() {
             Some(ct) => ct,
             None => return,
         };
+        // После гибели в этом подшаге касания задетых организмов отскок пропускает — и отмечать их частицы незачем.
+        let stale = ct.stale_on;
         for k in 0..ct.contact_count() {
+            if stale && ct.stale_contact(k, &self.organism_of) {
+                continue;
+            }
             self.mark_touched(ct.contact_i(k) as usize);
             self.mark_touched(ct.contact_j(k) as usize);
         }

@@ -860,6 +860,8 @@ impl BoundaryContacts {
         }
         let bo = ctx.bone_of;
         self.rigid_batch.begin(self.bone_m.len());
+        // Гибель в этом подшаге: касания задетых организмов устарели и пропускаются (`staleContact`).
+        let stale = self.stale_on;
         for c in 0..self.c_n {
             let approach = self.c_vn[c];
             let kind = self.c_fixed[c];
@@ -868,6 +870,9 @@ impl BoundaryContacts {
             }
             let own = kind == KIND_OWN_PUSHED;
             if approach >= 0.0 && !own {
+                continue;
+            }
+            if stale && self.stale_contact(c, ctx.organism_of) {
                 continue;
             }
             let i = self.c_i[c] as usize;
@@ -905,9 +910,10 @@ impl BoundaryContacts {
     /// `fixedRestitution`: рельеф не выстреливает — всем упорам клетки разом, FIXED_CONTACT_SWEEPS раз.
     fn fixed_restitution(&mut self, px: &[f32], py: &[f32], vx: &mut [f32], vy: &mut [f32], inv_mass: &[f32], ctx: &ContactCtx) {
         let mut m = 0usize;
+        let stale = self.stale_on;
         for k in 0..self.fixed_n {
             let c = self.fixed_list[k];
-            if self.c_fixed[c as usize] == KIND_PUSHED {
+            if self.c_fixed[c as usize] == KIND_PUSHED && !(stale && self.stale_contact(c as usize, ctx.organism_of)) {
                 self.fixed_list[m] = c;
                 m += 1;
             }

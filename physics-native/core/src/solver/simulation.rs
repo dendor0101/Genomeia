@@ -288,7 +288,8 @@ impl BodyState {
             }
             self.apply_grip(h);
             self.apply_gravity(h);
-            if self.contacts_on && !self.contacts_stale {
+            // После гибели в этом подшаге касания задетых организмов пропускаются внутри (`stale_contact`).
+            if self.contacts_on {
                 if let Some(mut ct) = self.contacts.take() {
                     {
                         let ctx = crate::contact_ctx!(self);
@@ -391,7 +392,14 @@ impl BodyState {
         self.contacts = Some(ct);
         self.contact_lap(14, &mut t);
         self.contacts_stale = false;
+        self.contacts.as_mut().unwrap().clear_stale();
         if self.contacts.as_ref().unwrap().kill_n() > 0 {
+            // Касания устарели только у организмов, задетых гибелью, — номера до деления (`markStaleOrganisms`). Тень
+            // острова не помечает: гибель в ней — откат острова (apply_kills), как IslandAbort в Kotlin.
+            if !self.isl.shadow {
+                let oc = self.organism_count;
+                self.contacts.as_mut().unwrap().mark_stale_organisms(&self.organism_of, oc);
+            }
             self.apply_kills();
             self.contacts_stale = true;
         }
