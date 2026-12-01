@@ -245,4 +245,44 @@ class LocalBoundaryConstraints(
         if (degree == 2) bend.add(v, nb0, nb1, body)
         for (p in 0 until bare) for (q in p + 1 until bare) flap.add(v, neighbors[p], neighbors[q], body)
     }
+
+    /**
+     * [updateVertex] клеток [v0, v1) дописанного тела по порядку — одним проходом с массивами в локальных (ArrayHeaders.kt;
+     * 01.12.2026, A21s: вызов на клетку перечитывал массивы из полей на каждом ребре). Только при отключённых блоках
+     * ([detachBlocks], как при дописывании): тогда повторное [updateEdge] ребра пишет в то же место те же числа, и ребро между
+     * двумя клетками отрезка обновляется один раз — у меньшей (его первое обновление и даёт место, порядок мест тот же).
+     * Мёртвое или внутреннее ребро без места — без вызова (updateEdge сразу вернулся бы). Биты те же.
+     */
+    internal fun appendVertices(v0: Int, v1: Int) {
+        if (DEBUG_CHECKS && blockLayout != null) blocksAttached()
+        val t = topology
+        val vertStart = t.vertStart; val vertEdge = t.vertEdge; val vertOther = t.vertOther; val edgeDead = t.edgeDead
+        val triUse = t.triUse; val slotOf = slotOf; val boneOf = boneOf; val neighbors = neighbors
+        lengthsBeforeLoop(vertStart.size or vertEdge.size or vertOther.size or edgeDead.size or triUse.size or slotOf.size or
+            boneOf.size or neighbors.size)
+        for (v in v0 until v1) {
+            bend.clear(v); flap.clear(v)
+            var nb0 = -1; var nb1 = -1; var degree = 0; var bare = 0
+            for (s in vertStart[v] until vertStart[v + 1]) {
+                val e = vertEdge[s]
+                val u = vertOther[s]
+                val gone = edgeDead[e]
+                val use = triUse[e]
+                // У меньшей клетки отрезка ребро уже обновлено; updateEdge не меняет ни edgeDead, ни triUse.
+                if ((u < v0 || u >= v) && (!(gone || use > 1) || slotOf[e] >= 0)) updateEdge(e)
+                if (gone) continue
+                if (use <= 1) {
+                    if (degree == 0) nb0 = u else if (degree == 1) nb1 = u
+                    degree++
+                }
+                if (use == 0 && (boneOf[v] < 0 || boneOf[v] != boneOf[u])) neighbors[bare++] = u
+            }
+            if (degree == 2) bend.add(v, nb0, nb1, body)
+            for (p in 0 until bare) for (q in p + 1 until bare) flap.add(v, neighbors[p], neighbors[q], body)
+        }
+    }
+
+    /** Редкая ветка отдельным методом (JIT): [appendVertices] при подключённых блоках дал бы другой их порядок. */
+    private fun blocksAttached(): Nothing =
+        throw IllegalStateException("appendVertices: блоки контура подключены — сначала detachBlocks()")
 }

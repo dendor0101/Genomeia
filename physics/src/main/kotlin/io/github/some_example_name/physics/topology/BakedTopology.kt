@@ -88,14 +88,10 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         dirtyCount = 0
     }
 
-    fun surfaceAngle(v: Int): Float {
-        var angle = 0.0f
-        for (s in vertexTriStart[v] until vertexTriStart[v + 1]) {
-            val corner = vertexTriangles[s]
-            if (triAlive[corner / 3]) angle += restAngles[corner]
-        }
-        return angle
-    }
+    fun surfaceAngle(v: Int): Float = surfaceAngleOf(v, vertexTriStart, vertexTriangles, triAlive, restAngles)
+
+    /** Углы покоя по углам треугольников — для прохода по многим вершинам с массивами в локальных (LocalSurface.updateRange). */
+    internal val restAngleArray: FloatArray get() = restAngles
 
     fun opposite(e: Int): Int {
         if (triUse[e] != 1) return -1
@@ -614,4 +610,19 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             return if (i >= 0) i else -1
         }
     }
+}
+
+/**
+ * Угол поверхности у вершины [v] — сумма углов покоя живых треугольников при ней ([BakedTopology.surfaceAngle]); массивы —
+ * параметрами, чтобы проход по многим вершинам держал их в локальных (LocalSurface.updateRange, ArrayHeaders.kt).
+ */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun surfaceAngleOf(v: Int, vertexTriStart: IntArray, vertexTriangles: IntArray, triAlive: BooleanArray,
+                                   restAngles: FloatArray): Float {
+    var angle = 0.0f
+    for (s in vertexTriStart[v] until vertexTriStart[v + 1]) {
+        val corner = vertexTriangles[s]
+        if (triAlive[corner / 3]) angle += restAngles[corner]
+    }
+    return angle
 }

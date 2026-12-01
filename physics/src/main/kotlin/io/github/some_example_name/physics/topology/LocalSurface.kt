@@ -148,28 +148,52 @@ class LocalSurface(
         cells = nNew
     }
 
-    fun update(v: Int) {
-        var a = start[v]; var b = a; var degree = 0; var r = 0.0f
-        for (s in start[v] until start[v + 1]) {
-            val edge = topology.vertEdge[s]
-            if (topology.edgeDead[edge]) continue
-            val other = topology.vertOther[s]
-            degree++
-            if (boneOf[v] < 0 || boneOf[v] != boneOf[other]) adj[a++] = other
-            if (topology.triUse[edge] > 1) continue
-            boundary[b] = other; opposite[b++] = topology.opposite(edge)
-            val dx = (body.x[v] - body.x[other]).toFloat()
-            val dy = (body.y[v] - body.y[other]).toFloat()
-            r = maxOf(r, 0.5f * sqrt(dx * dx + dy * dy) * seal)
+    fun update(v: Int) = updateRange(v, v + 1)
+
+    /**
+     * [update] клеток [v0, v1) по порядку — одним проходом с массивами в локальных и длинами до цикла (ArrayHeaders.kt).
+     * Новое тело обновляет так все свои клетки (01.12.2026): прежде шёл вызов update на клетку, и каждый проход по ребру
+     * читал полтора десятка массивов из полей — на A21s «контур: вершины» вместе с границей стоил 2.2–2.7 мс на тело в 947
+     * клеток. Те же операции в том же порядке — биты те же; update одной клетки идёт сюда же, логика одна.
+     */
+    internal fun updateRange(v0: Int, v1: Int) {
+        val t = topology
+        val start = start; val vertEdge = t.vertEdge; val vertOther = t.vertOther; val edgeDead = t.edgeDead
+        val triUse = t.triUse; val vertexTriStart = t.vertexTriStart; val vertexTriangles = t.vertexTriangles
+        val triAlive = t.triAlive; val restAngles = t.restAngleArray
+        val boneOf = boneOf; val adj = adj; val boundary = boundary; val opposite = opposite; val adjEnd = adjEnd
+        val boundaryEnd = boundaryEnd; val free = free; val probe = probe; val active = active; val dead = dead
+        val radius = radius; val cellRadius = cellRadius; val x = body.x; val y = body.y
+        lengthsBeforeLoop(start.size or vertEdge.size or vertOther.size or edgeDead.size or triUse.size or
+            vertexTriStart.size or vertexTriangles.size or triAlive.size or restAngles.size or boneOf.size or adj.size or
+            boundary.size or opposite.size or adjEnd.size or boundaryEnd.size or free.size or probe.size or active.size or
+            dead.size or radius.size or cellRadius.size or x.size or y.size)
+        val full = 2.0f * Math.PI - angleEps
+        for (v in v0 until v1) {
+            val s0 = start[v]; val s1 = start[v + 1]
+            var a = s0; var b = s0; var degree = 0; var r = 0.0f
+            for (s in s0 until s1) {
+                val edge = vertEdge[s]
+                if (edgeDead[edge]) continue
+                val other = vertOther[s]
+                degree++
+                if (boneOf[v] < 0 || boneOf[v] != boneOf[other]) adj[a++] = other
+                if (triUse[edge] > 1) continue
+                // Ребро контура (не больше одного треугольника) — их мало, противоположную вершину ищет сама топология.
+                boundary[b] = other; opposite[b++] = t.opposite(edge)
+                val dx = (x[v] - x[other]).toFloat()
+                val dy = (y[v] - y[other]).toFloat()
+                r = maxOf(r, 0.5f * sqrt(dx * dx + dy * dy) * seal)
+            }
+            adjEnd[v] = a; boundaryEnd[v] = b
+            free[v] = degree == 0
+            probe[v] = free[v] || surfaceAngleOf(v, vertexTriStart, vertexTriangles, triAlive, restAngles) < full
+            val exposed = free[v] || (probesEnabled && probe[v])
+            val was = active[v]
+            active[v] = !dead[v] && (b > s0 || exposed)
+            if (active[v] != was) noteActiveChanged(v)
+            if (r == 0.0f && (a == s0 || exposed)) r = cellRadius[v] * scale
+            radius[v] = if (dead[v]) 0.0f else r
         }
-        adjEnd[v] = a; boundaryEnd[v] = b
-        free[v] = degree == 0
-        probe[v] = free[v] || topology.surfaceAngle(v) < 2.0f * Math.PI - angleEps
-        val exposed = free[v] || (probesEnabled && probe[v])
-        val was = active[v]
-        active[v] = !dead[v] && (b > start[v] || exposed)
-        if (active[v] != was) noteActiveChanged(v)
-        if (r == 0.0f && (a == start[v] || exposed)) r = cellRadius[v] * scale
-        radius[v] = if (dead[v]) 0.0f else r
     }
 }
