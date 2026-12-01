@@ -52,6 +52,30 @@ class NeuralLinkReplay(
         return indexInTick * WIDTH
     }
 
+    /**
+     * Номер живой на тике [tick] нейросвязи между клетками [a] и [b] (в любом порядке); -1 — такой нет.
+     *
+     * Ищется по самой записи тика, а не по карте «пара клеток -> номер»: карта редактора удалённые пары не забывала
+     * (чтобы находить связь прошлых тиков), а номер удалённой связи потом получала другая пара. Номер оказывался
+     * живым, редактор считал, что связь есть, и клик с ctrl её «удалял» — новая не ставилась никогда (отчёт
+     * genomeia-20261201-175950, «не ставятся нейро-линки между определёнными клетками»).
+     *
+     * Цена — проход по связям тика на клик: в теле их десятки–сотни, ряд тика уже собран для отрисовки.
+     */
+    fun findLink(tick: Int, a: Int, b: Int): Int {
+        val data = log.view(tick) ?: return -1
+        val slots = log.count(tick)
+        var o = 0
+        for (i in 0 until slots) {
+            if (data[o + ALIVE] != 0) {
+                val l1 = data[o + LINK1]; val l2 = data[o + LINK2]
+                if ((l1 == a && l2 == b) || (l1 == b && l2 == a)) return i
+            }
+            o += WIDTH
+        }
+        return -1
+    }
+
     fun isAlive(tick: Int, indexInTick: Int): Boolean? {
         val o = offset(tick, indexInTick)
         return if (o < 0) null else log.view(tick)!![o + ALIVE] != 0

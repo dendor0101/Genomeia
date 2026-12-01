@@ -102,8 +102,7 @@ open class SingleThreadWorld(size: Int = 48, private val interactive: Boolean = 
     )
     override val neuralLinkEntity = NeuralLinkEntity(
         150,
-        cellEntity = cellEntity,
-        isEditor = false
+        cellEntity = cellEntity
     )
 
     /** Треугольники тел по аренам организмов, см. TriangleEntity. */

@@ -4,8 +4,7 @@ import io.github.some_example_name.old.core.utils.UnorderedIntPairMap
 
 class NeuralLinkEntity(
     linksStartMaxAmount: Int,
-    val cellEntity: CellEntity,
-    val isEditor: Boolean
+    val cellEntity: CellEntity
 ) : Entity(linksStartMaxAmount) {
 
     var links1 = IntArray(maxAmount) { -1 }
@@ -15,7 +14,9 @@ class NeuralLinkEntity(
     var isLink1NeuralDirected = BooleanArray(maxAmount)
     var color = IntArray(maxAmount)
     val linkIndexMap = UnorderedIntPairMap(10_000)
-    val linkEditorIndexMap = UnorderedIntPairMap(100)
+    // Второй карты «для редактора», которая не забывала удалённые пары, больше нет (01.12): её номер мог уже
+    // принадлежать другой паре, и редактор не давал поставить связь. Редактор ищет связь по записи тика
+    // (NeuralLinkReplay.findLink).
 
     /**
      * Живых нейросвязей вне арен. Нейрофаза обходит их отдельным однопоточным проходом и
@@ -68,7 +69,6 @@ class NeuralLinkEntity(
         this.color[addLinkIndex] = color
 
         linkIndexMap.put(cellIndex, otherCellIndex, addLinkIndex)
-        linkEditorIndexMap.put(cellIndex, otherCellIndex, addLinkIndex)
 
         cellEntity.addNeuralConnection(cellIndex, addLinkIndex)
         cellEntity.addNeuralConnection(otherCellIndex, addLinkIndex)
@@ -87,9 +87,6 @@ class NeuralLinkEntity(
             val cellB = links2[linkIndex]
 
             linkIndexMap.remove(cellA, cellB)
-            if (!isEditor) {
-                linkEditorIndexMap.remove(cellA, cellB)
-            }
 
             cellEntity.removeNeuralConnection(cellA, linkIndex)
             cellEntity.removeNeuralConnection(cellB, linkIndex)
@@ -136,12 +133,10 @@ class NeuralLinkEntity(
     /** Карты по паре клеток выводятся из самих связей. Списки нейросвязей клеток сохраняет CellEntity. */
     override fun restoreAfterLoad() {
         linkIndexMap.clear()
-        linkEditorIndexMap.clear()
         poolLinkCount = 0
         for (i in 0 until aliveList.size) {
             val linkIndex = aliveList.getInt(i)
             linkIndexMap.put(links1[linkIndex], links2[linkIndex], linkIndex)
-            linkEditorIndexMap.put(links1[linkIndex], links2[linkIndex], linkIndex)
             if (arenaOwnerOf(linkIndex) == -1) poolLinkCount++
         }
     }
@@ -170,7 +165,6 @@ class NeuralLinkEntity(
         isLink1NeuralDirected.clear(false)
         color.clear()
         linkIndexMap.clear()
-        linkEditorIndexMap.clear()
     }
 
     override fun onResize(oldMax: Int) {

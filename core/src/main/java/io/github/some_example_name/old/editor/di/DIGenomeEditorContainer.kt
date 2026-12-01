@@ -144,8 +144,7 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
 
     override val neuralLinkEntity = NeuralLinkEntity(
         50,
-        cellEntity = cellEntity,
-        isEditor = true
+        cellEntity = cellEntity
     )
 
     /**
@@ -362,7 +361,6 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         editorSimulationSystem = editorSimulationSystem,
         cellEntity = cellEntity,
         linkEntity = linkEntity,
-        neuralLinkEntity = neuralLinkEntity,
         neuralLinkReplay = neuralLinkReplay,
         symmetryManager = symmetryManager,
         cellSearchManager = cellSearchManager,

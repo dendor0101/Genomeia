@@ -102,8 +102,7 @@ internal class CellLabWorld : DIContext, Disposable {
     )
     override val neuralLinkEntity = NeuralLinkEntity(
         32,
-        cellEntity = cellEntity,
-        isEditor = false
+        cellEntity = cellEntity
     )
 
     /** Треугольники тел по аренам организмов, см. TriangleEntity. */
