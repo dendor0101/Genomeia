@@ -387,7 +387,9 @@ private fun BodyState.restPoseOfCurrentBone(b: Int) {
  */
 internal fun BodyState.markGrowingCells() {
     growStampNow++
-    if (growStamp.size != n) growStamp = IntArray(n)
+    // С запасом (01.12.2026; прежде точно по n — новый массив на первом шаге после каждого нового тела). Метки
+    // сравниваются с номером шага, который только растёт: прежние значения в запасе и у новых частиц безвредны.
+    if (growStamp.size < n) growStamp = IntArray(particleCapacity(growStamp.size, n))
     val s = growStamp; val now = growStampNow
     for (k in 0 until growEdgeN) {
         val e = growEdges[k]
@@ -419,7 +421,15 @@ internal fun BodyState.markGrowingCells() {
  * и BoundaryContacts.contactRamp = null (в паре касания — одна проверка).
  */
 private fun BodyState.rampNewbornContacts() {
-    if (contactRamp.size != n) contactRamp = FloatArray(n) { 1f }
+    // Живая длина contactRampN — как прежде длина массива, который заводился заново единицами при каждой смене n (01.12.2026:
+    // теперь с запасом). Все места, кроме записанных в rampCells, и так равны 1 (их сбрасывает цикл ниже), поэтому при
+    // росте достаточно поставить 1 на новые места; места за n после уплотнения не читаются, а при следующем росте их
+    // перекроет та же запись единиц.
+    if (contactRampN != n) {
+        if (contactRamp.size < n) contactRamp = contactRamp.copyOf(particleCapacity(contactRamp.size, n))
+        if (n > contactRampN) java.util.Arrays.fill(contactRamp, contactRampN, n, 1f)
+        contactRampN = n
+    }
     // Сброс по прошлому списку: после уплотнения номера в нём устарели, но все, кроме
     // записанных в список, и так равны 1 — переставить их в 1 безвредно.
     for (k in 0 until rampN) if (rampCells[k] < n) contactRamp[rampCells[k]] = 1f

@@ -157,8 +157,8 @@ class ReferenceSolver(private val st: BodyState, val substeps: Int = REFERENCE_S
         val n = st.n
         if (startX.size < n) { startX = FloatArray(n); startY = FloatArray(n); jitterX = FloatArray(n); jitterY = FloatArray(n) }
         System.arraycopy(st.px, 0, startX, 0, n); System.arraycopy(st.py, 0, startY, 0, n)
-        if (st.crushedCell.size == n) java.util.Arrays.fill(st.crushedCell, false)
-        if (st.contactPressure.size == n) java.util.Arrays.fill(st.contactPressure, 0.0f)
+        if (st.crushedCell.size >= n) java.util.Arrays.fill(st.crushedCell, false)
+        if (st.contactPressure.size >= n) java.util.Arrays.fill(st.contactPressure, 0.0f)
         val h = DT / substeps
         beginMomentum()
         for (step in 0 until substeps) {

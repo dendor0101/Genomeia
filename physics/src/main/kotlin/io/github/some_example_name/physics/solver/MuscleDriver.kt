@@ -51,11 +51,19 @@ fun BodyState.muscleOfTri(i0: Int, i1: Int, i2: Int): Int {
 /** [fromTri] — первый треугольник нового тела, когда мир дописывает тело (appendBody). */
 fun BodyState.growMuscles(fromTri: Int = 0) {
     if (muscleTouch != 1) return
-    val core = muscleOf
-    val grown = core.copyOf()
+    // По месту (01.12.2026): прежде копия всего muscleOf мира на каждое новое тело (ПК 130k — полмегабайта мусора). Исходные
+    // значения нужны только у клеток треугольников [fromTri, …) — у нового тела это его клетки, — их и копируем; пишем
+    // в сам muscleOf (другие держатели ссылки на него нет). Итог тот же: читаем исходные, пишем растущие.
+    var lo = Int.MAX_VALUE
+    for (t in fromTri until body.triCount) lo = minOf(lo, body.triA[t], body.triB[t], body.triC[t])
+    if (lo == Int.MAX_VALUE) return
+    val grown = muscleOf
+    var hi = lo
+    for (t in fromTri until body.triCount) hi = maxOf(hi, body.triA[t], body.triB[t], body.triC[t])
+    val core = grown.copyOfRange(lo, hi + 1)
     for (t in fromTri until body.triCount) {
         val i0 = body.triA[t]; val i1 = body.triB[t]; val i2 = body.triC[t]
-        val a = core[i0]; val b = core[i1]; val c = core[i2]
+        val a = core[i0 - lo]; val b = core[i1 - lo]; val c = core[i2 - lo]
         var m = -1
         if (a >= 0) m = a
         if (b >= 0 && (m < 0 || b < m)) m = b
@@ -65,7 +73,6 @@ fun BodyState.growMuscles(fromTri: Int = 0) {
         if (b < 0 && (grown[i1] < 0 || m < grown[i1])) grown[i1] = m
         if (c < 0 && (grown[i2] < 0 || m < grown[i2])) grown[i2] = m
     }
-    muscleOf = grown
 }
 
 fun BodyState.muscleScale(m: Int) = if (m < 0) 1.0f else muscleScaleOf[m]

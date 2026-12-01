@@ -25,6 +25,8 @@ internal fun BodyState.solveTick(observer: StepObserver?) {
     if (tearsPending) refreshSurface()
     // Воркеры могли подставить снаружи после сборки контактов: отдаём каждый тик.
     contacts?.workers = activeWorkers
+    // Номер прохода поиска пар — до переполнения, здесь, до островов: см. BoundaryContacts.renewQueryMarks.
+    contacts?.renewQueryMarks()
     val h = DT / SUBSTEPS
     // Совместный опыт минимальной частоты: контакты 32, момент и среда 1 раз за тик.
     observer?.beginTick()

@@ -269,7 +269,7 @@ internal inline fun plasticTriangleAt(t: Int, k: Float, triAlive: BooleanArray, 
 // а запрет разрыва давал пролёт 15.4 связи при пределе 1.0. Детали отвергнутых
 // опытов сохранены в docs/physics/realbody-history-2026-10-13.md.
 fun BodyState.burstByPressure() {
-    if (!tearingOn || contactPressure.size != n) return
+    if (!tearingOn || contactPressure.size < n) return
     // Порванное в последнем проходе предела длины ещё не пересобрано, а признак
     // «осталась без связей» берётся из пересборки.
     if (trapKillTicks >= 0) { tick0(); scanTrapped(); tick1(10) }
@@ -282,11 +282,11 @@ fun BodyState.burstByPressure() {
     // бодрствующим частицам раз в тик и читал девять массивов через поля состояния. Гибель клетки (редкая ветка
     // ниже) пишет в те же массивы по месту и их не пересоздаёт.
     val cellDead = cellDead; val boneOf = boneOf; val invMass = invMass
-    val pressure = contactPressure; val pressureN = contactPressureN; val pnOn = pressureN.size == n
+    val pressure = contactPressure; val pressureN = contactPressureN; val pnOn = pressureN.size >= n
     val crushed = crushedCell; val isFree = isFree; val trap = trapTicks; val fold = foldTicks
     val burst = pressureBurst; val crushOn = crushBurstOn; val killTicks = trapKillTicks
-    val trapOn = killTicks > 0 && trap.size == n
-    val foldOn = killTicks > 0 && trapKillFolds && fold.size == n
+    val trapOn = killTicks > 0 && trap.size >= n
+    val foldOn = killTicks > 0 && trapKillFolds && fold.size >= n
     lengthsBeforeLoop(cellDead.size or boneOf.size or invMass.size or pressure.size or pressureN.size or crushed.size or
         isFree.size or trap.size or fold.size)
     for (k in 0 until s.spanCount) for (i in s.spanStart[k] until s.spanEnd[k]) {

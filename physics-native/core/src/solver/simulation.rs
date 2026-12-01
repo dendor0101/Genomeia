@@ -132,6 +132,8 @@ impl BodyState {
 
     /// `solveTick`: тик решателя.
     pub fn solve_tick(&mut self) {
+        // Разбор стадий (dbg_step_ns 1, 2, 6; подшаги — 3–5 в solve_substeps) — только время.
+        let t1 = crate::lap::now_ns();
         // Острова по замеру: время решает, как считать, но не что получится — биты те же.
         let auto = self.cfg.islands_mode == crate::solver::island_plan::ISLANDS_AUTO;
         let tick_start = if auto {
@@ -151,6 +153,9 @@ impl BodyState {
         let aw = self.active_workers();
         if let Some(ct) = self.contacts.as_mut() {
             ct.workers = aw;
+            // Номер прохода поиска пар — до переполнения, здесь, до островов (Kotlin 3bcfb151; BoundaryContacts::
+            // renew_query_marks).
+            ct.renew_query_marks();
         }
         let h = DT / self.substeps() as f32;
         self.wake_by_input();
@@ -166,6 +171,8 @@ impl BodyState {
         // потом подшаги мира. Каждая область начинает подшаги с той же фазы обхода связей и касаний, что и мир без
         // островов. Остров с событием топологии откатывается и идёт с миром.
         let sweep0 = self.sweep_backwards;
+        let t2 = crate::lap::now_ns();
+        self.dbg_step_ns[1] = t2.wrapping_sub(t1);
         let islands = self.partition_islands();
         let mut aborted = 0usize;
         if islands > 0 {
@@ -179,7 +186,9 @@ impl BodyState {
         if islands == 0 {
             self.isl.cells_last_tick = 0;
         }
+        self.dbg_step_ns[2] = crate::lap::now_ns().wrapping_sub(t2);
         self.solve_substeps(h);
+        let t6 = crate::lap::now_ns();
         if islands > 0 {
             self.isl.scope_particles = -1;
             self.set_tick_scope(crate::solver::blocks::SCOPE_ALL);
@@ -198,10 +207,21 @@ impl BodyState {
         if let Some(t0) = tick_start {
             self.isl.chooser.record(t0.elapsed().as_nanos() as i64, islands);
         }
+        self.dbg_step_ns[6] = crate::lap::now_ns().wrapping_sub(t6);
     }
 
     /// `solveSubsteps`: подшаги тика по всему миру.
     pub fn solve_substeps(&mut self, h: f32) {
+        // Разбор (dbg_step_ns 3 блоки, 4 касания, 5 прочее) — суммой за тик; только время. У тени острова — в её копии.
+        let ts = crate::lap::now_ns();
+        let (blocks0, contacts0) = (self.dbg_step_ns[3], self.dbg_step_ns[4]);
+        self.solve_substeps_timed(h);
+        let total = crate::lap::now_ns().wrapping_sub(ts);
+        let inner = (self.dbg_step_ns[3] - blocks0) + (self.dbg_step_ns[4] - contacts0);
+        self.dbg_step_ns[5] += total.saturating_sub(inner);
+    }
+
+    fn solve_substeps_timed(&mut self, h: f32) {
         let substeps = self.substeps();
         for step in 0..substeps {
             self.slow_constraints_now = step % SLOW_CONSTRAINT_PERIOD == 0;
@@ -215,12 +235,14 @@ impl BodyState {
             if self.sweep_flip == 1 {
                 self.sweep_backwards = !self.sweep_backwards;
             }
+            let tb = crate::lap::now_ns();
             for iter in 0..SOLVER_ITERS {
                 if self.sweep_flip == 2 {
                     self.sweep_backwards = !self.sweep_backwards;
                 }
                 self.solve_blocked_iteration(h, iter == 0 && !cancel);
             }
+            self.dbg_step_ns[3] += crate::lap::now_ns().wrapping_sub(tb);
             // Тень острова встретила событие топологии: остров откатится и пойдёт с миром (island_run.rs).
             if self.isl.abort {
                 return;
@@ -241,7 +263,9 @@ impl BodyState {
                 self.resolve_bone_bounds(false);
             }
             if self.contacts.is_some() && self.contacts_on {
+                let tc = crate::lap::now_ns();
                 self.substep_contacts(step, h);
+                self.dbg_step_ns[4] += crate::lap::now_ns().wrapping_sub(tc);
             }
             if self.isl.abort {
                 return;
@@ -289,8 +313,21 @@ impl BodyState {
     }
 
     /// Касания подшага: подготовка (пробуждение до решения), учёт импульса, кости, решение, гибель, пробой, ориентация.
+    /// Разбор подшага касаний (dbg_step_ns 9–15 — суммой за тик): часть [k] — время с метки [t]; метка — сейчас.
+    #[inline]
+    fn contact_lap(&mut self, k: usize, t: &mut u64) {
+        let now = crate::lap::now_ns();
+        self.dbg_step_ns[k] += now.wrapping_sub(*t);
+        *t = now;
+    }
+
     fn substep_contacts(&mut self, step: i32, h: f32) {
+        // Разбор (01.12.2026, что в касаниях шага после нового тела дороже тишины) — только время: 9 prepare (сетка, CCD,
+        // пробой, список касаний), 10 из него широкая фаза, 11 сон (проверка и пробуждение), 12 импульс касаний, 13 кости,
+        // 14 решение касаний, 15 гибель, пробой, контур и ориентация.
+        let mut t = crate::lap::now_ns();
         let mut ct = self.contacts.take().unwrap();
+        let bp0 = ct.dbg_bp_ns;
         ct.skip_candidates_now = (step & 1) == 1 && self.structure_version == self.contacts_version;
         self.contacts_version = self.structure_version;
         {
@@ -298,23 +335,30 @@ impl BodyState {
             ct.prepare(&mut self.px, &mut self.py, &self.prev_x, &self.prev_y, &self.vx, &self.vy, &self.inv_mass, false, &ctx);
         }
         self.contacts = Some(ct);
+        self.contact_lap(9, &mut t);
         if self.note_sleep_contacts() {
             self.apply_wake_requests();
+            self.contact_lap(11, &mut t);
             let mut ct = self.contacts.take().unwrap();
             {
                 let ctx = crate::contact_ctx!(self);
                 ct.prepare(&mut self.px, &mut self.py, &self.prev_x, &self.prev_y, &self.vx, &self.vy, &self.inv_mass, false, &ctx);
             }
             self.contacts = Some(ct);
+            self.contact_lap(9, &mut t);
+        } else {
+            self.contact_lap(11, &mut t);
         }
         if self.cancel_spin_on {
             self.note_contacts_momentum();
         }
+        self.contact_lap(12, &mut t);
         let mut ct = self.contacts.take().unwrap();
         {
             let bo = if self.bones_rigid { Some(&self.bone_of[..]) } else { None };
             ct.update_bones(&self.px, &self.py, &self.inv_mass, bo, &self.rigid_bones);
         }
+        self.contact_lap(13, &mut t);
         {
             let ctx = crate::contact_ctx!(self);
             ct.solve_contacts(
@@ -330,7 +374,9 @@ impl BodyState {
                 &ctx,
             );
         }
+        self.dbg_step_ns[10] += ct.dbg_bp_ns.wrapping_sub(bp0);
         self.contacts = Some(ct);
+        self.contact_lap(14, &mut t);
         self.contacts_stale = false;
         if self.contacts.as_ref().unwrap().kill_n() > 0 {
             self.apply_kills();
@@ -341,6 +387,7 @@ impl BodyState {
         }
         self.refresh_surface();
         self.solve_boundary_orientation_stage();
+        self.contact_lap(15, &mut t);
     }
 
     /// `solveBlockedIteration`: блоки по чётности, затем наборы швов; если швы есть — предел длины по контуру.

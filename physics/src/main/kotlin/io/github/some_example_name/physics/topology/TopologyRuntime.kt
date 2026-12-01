@@ -59,7 +59,7 @@ fun BodyState.buildOrganisms(relabel: Boolean = true) {
     var comp = organismCount
     if (relabel) {
         // Кто чем был ДО перенумерации — по этому куски унаследуют запас среды.
-        if (orgPrev.size != n) { orgPrev = IntArray(n); orgSeed = IntArray(n) }
+        if (orgPrev.size < n) { orgPrev = IntArray(n); orgSeed = IntArray(n) }
         System.arraycopy(organismOf, 0, orgPrev, 0, n)
         java.util.Arrays.fill(organismOf, -1)
         val vs = baked.vertStart; val vo = baked.vertOther; val ve = baked.vertEdge
@@ -156,7 +156,7 @@ fun BodyState.buildContacts() {
     // рёбрам. Раньше это была HashMap пар на пять тысяч записей, заново на каждой пересборке.
     // Связи на контуре (свой порог разрыва, см. MEMBRANE_TEAR_STRAIN) — рёбра не больше чем
     // с одним живым треугольником. Всё это заполняется ОДНИМ проходом по связям.
-    if (conOfEdge.size != baked.edgeCount) { conOfEdge = IntArray(baked.edgeCount); conOfEdge.fill(-1) }
+    if (conOfEdge.size < baked.edgeCount) { conOfEdge = IntArray(baked.edgeCount); conOfEdge.fill(-1) }
     conOfEdge.fill(-1)
     if (conNextForEdge.size < conA.size) conNextForEdge = IntArray(conA.size)
     val use = baked.triUse
@@ -217,14 +217,14 @@ fun BodyState.buildContacts() {
         it.killOnDeep = deepKillOn
         it.killDepth = KILL_DEPTH
         if (internalMom?.n != n) internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
-        if (contactPressure.size != n) contactPressure = FloatArray(n)
+        if (contactPressure.size < n) contactPressure = FloatArray(n)
         it.pressure = contactPressure
         it.organismOf = organismOf
         it.noContact = cellNoContact
         it.group = cellGroup
-        if (contactPressureN.size != n) contactPressureN = IntArray(n)
+        if (contactPressureN.size < n) contactPressureN = IntArray(n)
         it.pressureN = contactPressureN
-        if (crushedCell.size != n) crushedCell = BooleanArray(n)
+        if (crushedCell.size < n) crushedCell = BooleanArray(n)
     }
     applyNoContact()
     if (!rebuilding && !quiet) println("[DemoSession] contact particles = ${boundCount} boundary edges, " +
@@ -635,13 +635,14 @@ fun BodyState.restoreTopology() {
     deadCount = 0
     crushedCell.fill(false)
     lnkCount = body.linkCount
-    lnkA = body.linkA.copyOf(); lnkB = body.linkB.copyOf()
+    // Точно по живым длинам: у описания мира массивы с запасом ёмкости (BodyDefinition.appended).
+    lnkA = body.linkA.copyOf(lnkCount); lnkB = body.linkB.copyOf(lnkCount)
     triCount = body.triCount
     baked.restore()
     lnkEdge = baked.linkEdge.copyOf()
     triId = IntArray(triCount) { it }
-    triA = body.triA.copyOf(); triB = body.triB.copyOf(); triC = body.triC.copyOf()
-    triRestArea2 = body.triRestArea2.copyOf()
+    triA = body.triA.copyOf(triCount); triB = body.triB.copyOf(triCount); triC = body.triC.copyOf(triCount)
+    triRestArea2 = body.triRestArea2.copyOf(triCount)
     triMuscle = IntArray(triCount) { t -> muscleOfTri(triA[t], triB[t], triC[t]) }
     triInverted = BooleanArray(triCount)
 
@@ -730,8 +731,6 @@ private fun BodyState.settleTrianglesInPlace() {
     constraintBlocks?.areas?.packDirty()
     if (triInvertedAny) { triInverted.fill(false); triInvertedAny = false }
     val gone = baked.trianglesGone
-    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
-    recordTailTris(gone)
     if (gone > 0) {
         if (triSettled.size < body.triCount) triSettled = triSettled.copyOf(body.triCount)
         val ids = baked.goneTriangles
@@ -745,8 +744,6 @@ private fun BodyState.settleTrianglesInPlace() {
 private fun BodyState.settleConstraintsInPlace(nd: Int) {
     if (edgeSettled.size < baked.edgeCount) edgeSettled = edgeSettled.copyOf(baked.edgeCount)
     val gone = queuedDeadCons(nd)
-    // Хвост прежней раскладки на этот тик — до отметки погибших (DeferredPacking.kt).
-    recordTailCons(gone)
     for (k in 0 until nd) {
         val e = tearQueue[k]
         conOfEdge[e] = -1
@@ -786,11 +783,7 @@ internal fun BodyState.packWorkingLists() {
         // Самостоятельная смерть треугольника не меняет индексы связей и компоненты.
         // Контур уже обновлён через dirtyVertices; трогать все связи здесь незачем.
         if (triCount != baked.liveTriangleCount) {
-            // Отложенные записи упаковки по месту: хвост — как у прежней раскладки (DeferredPacking.kt).
-            val tail = deferredDeadTris > 0
-            if (tail) recordTailTris(baked.trianglesGone)
             compactTriangles()
-            if (tail) restoreTailTris()
             deferredDeadTris = 0; baked.trianglesGone = 0; triInvertedAny = false
         }
         lap(0)
@@ -825,12 +818,8 @@ internal fun BodyState.packWorkingLists() {
         lnkCount = m
     }
 
-    // 2. Умершие при разрыве ребра или долгой инверсии треугольники. С отложенными записями упаковки по месту хвост —
-    //    как у прежней раскладки (DeferredPacking.kt).
-    val tailTris = deferredDeadTris > 0
-    if (tailTris) recordTailTris(baked.trianglesGone)
+    // 2. Умершие при разрыве ребра или долгой инверсии треугольники.
     compactTriangles()
-    if (tailTris) restoreTailTris()
 
     // 3. Рабочие связи решателя — тем же правилом, что при загрузке.
     //
@@ -843,8 +832,6 @@ internal fun BodyState.packWorkingLists() {
     // Рабочие связи — это полный список без внутрикостных, в том же порядке. Новый
     // полный список — старый без мёртвых, значит новые рабочие связи — ровно старые
     // рабочие без мёртвых, в том же порядке. Их и оставляем, вместе с длиной покоя.
-    val tailCons = deferredDeadCons > 0
-    if (tailCons) recordTailCons(queuedDeadCons(nd))
     run {
         var m = 0
         while (m < conCount && kept(conEdge[m])) m++
@@ -866,11 +853,9 @@ internal fun BodyState.packWorkingLists() {
             }
             c++
         }
-        // Хвост за уплотнённым списком — свободные места: следующее дописанное тело займёт
-        // их своими связями, и чужая цель дорастания им не нужна.
-        if (conGrowTarget.size > m) java.util.Arrays.fill(conGrowTarget, m, minOf(conCount, conGrowTarget.size), 0.0f)
+        // Хвост за уплотнённым списком — свободные места; новое тело пишет на них свои значения по умолчанию само
+        // (закон нового тела 01.12.2026, DeferredPacking.kt), поэтому остатки там никто не читает.
         conCount = m
-        if (tailCons) restoreTailCons()
         constraintBlocks?.links?.packDirty()
     }
 

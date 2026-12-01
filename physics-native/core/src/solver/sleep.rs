@@ -189,11 +189,14 @@ impl BodySleep {
 
     pub fn compact(&mut self, org_new: &[i32], org_count: usize, particle_new: &[i32], n: usize) {
         self.version += 1;
-        let mut a = vec![false; n];
-        let mut c = vec![0; n];
-        let mut b = vec![false; n];
-        let mut f = vec![0; n];
-        let mut l = vec![0; n];
+        // С запасом ёмкости (crate::capacity): первое новое тело после уплотнения растит их (append) без копии всех
+        // организмов мира (01.12.2026, A21s 100k: часть «организмы и сон» вызова нового тела — 2.4 мс).
+        use crate::capacity::cap_vec;
+        let mut a = cap_vec(false, n);
+        let mut c = cap_vec(0, n);
+        let mut b = cap_vec(false, n);
+        let mut f = cap_vec(0, n);
+        let mut l = cap_vec(0, n);
         let mut count = 0;
         if self.asleep.len() >= org_count {
             for o in 0..org_count {

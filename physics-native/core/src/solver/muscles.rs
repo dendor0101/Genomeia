@@ -137,15 +137,30 @@ impl BodyState {
         if self.muscle_touch != 1 {
             return;
         }
-        let core = &self.muscle_of;
-        let mut grown = core.clone();
-        for t in from_tri..self.body.tri_count() {
-            let i0 = self.body.tri_a[t] as usize;
-            let i1 = self.body.tri_b[t] as usize;
-            let i2 = self.body.tri_c[t] as usize;
-            let a = core[i0];
-            let b = core[i1];
-            let c = core[i2];
+        // По месту (Kotlin 3b257b7e, 01.12.2026): прежде — копия всего muscle_of мира на каждое новое тело, к тому же точно
+        // по длине (следующее тело растило массив заново, с копией). Исходные значения нужны только у клеток треугольников
+        // [from_tri, …) — у нового тела это его клетки, — их и копируем; пишем в сам muscle_of. Итог тот же: читаем
+        // исходные, пишем растущие.
+        let tc = self.body.tri_count();
+        let (mut lo, mut hi) = (usize::MAX, 0usize);
+        for t in from_tri..tc {
+            for v in [self.body.tri_a[t], self.body.tri_b[t], self.body.tri_c[t]] {
+                lo = lo.min(v as usize);
+                hi = hi.max(v as usize);
+            }
+        }
+        if lo == usize::MAX {
+            return;
+        }
+        let core = self.muscle_of[lo..=hi].to_vec();
+        let (body, grown) = (&self.body, &mut self.muscle_of);
+        for t in from_tri..tc {
+            let i0 = body.tri_a[t] as usize;
+            let i1 = body.tri_b[t] as usize;
+            let i2 = body.tri_c[t] as usize;
+            let a = core[i0 - lo];
+            let b = core[i1 - lo];
+            let c = core[i2 - lo];
             let mut m = -1;
             if a >= 0 {
                 m = a;
@@ -169,7 +184,6 @@ impl BodyState {
                 grown[i2] = m;
             }
         }
-        self.muscle_of = grown;
     }
 
     #[inline]

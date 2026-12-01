@@ -291,26 +291,10 @@ pub struct BodyState {
     /// `triSettled`).
     pub edge_settled: Vec<bool>,
     pub tri_settled: Vec<bool>,
-    /// ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (topology/deferred.rs, `record_tail_*`; `tailCon*`/`tailTri*` в BodyState.kt).
-    /// Полная упаковка сдвигала записи на тике разрыва, и места за новой длиной хранили значения записей с того тика;
-    /// новое тело наследует их (выдержку пластики, возраст дорастания, волокно). Упаковка по месту сдвигает позже,
-    /// поэтому значения будущего хвоста запоминаются на тике, где сдвинула бы полная, и кладутся на место при сдвиге.
-    /// Мест хвоста [top − n, top): top — длина списка на прошлой сверке раскладок, n — сколько мест записано (буферы — от
-    /// верхнего места вниз); end — номер в нашем списке, за которым одни погибшие с прошлой упаковки.
-    pub tail_con_top: usize,
-    pub tail_con_n: usize,
-    pub tail_con_end: usize,
-    pub tail_con_hold: Vec<i8>,
-    pub tail_con_grow_age: Vec<i8>,
-    pub tail_con_fiber: Vec<f32>,
-    pub tail_tri_top: usize,
-    pub tail_tri_n: usize,
-    pub tail_tri_end: usize,
-    pub tail_tri_hold: Vec<i8>,
+    // Хвоста списков прежней раскладки (наследование новым телом, `record_tail_*`) и перенумерации перед новым телом больше
+    // нет: закон нового тела 01.12.2026 — тело начинает со значений по умолчанию (topology/deferred.rs).
     /// Только для оракулов упаковки (`forceFullPacking`): каждая упаковка — полная, как до 28.11.2026.
     pub force_full_packing: bool,
-    /// Черновик новых номеров связей перенумерации (`relabelIndex`): переиспользуется, в состояние мира не входит.
-    pub relabel_index: Vec<i32>,
     /// Разбор дописывания тела (`dbgAppendNs`, части — `DBG_APPEND_PARTS` в BodyAppend.kt), наносекунды последнего
     /// вызова: какой проход по миру ещё стоит на рождении организма (стенд цены событий). Только время, на логику не влияет.
     pub dbg_append_ns: [u64; 14],
@@ -325,6 +309,11 @@ pub struct BodyState {
     /// Части последнего переноса блоков при уплотнении (`dbgBlockTransferNs`, `DBG_BLOCK_TRANSFER_PARTS` в
     /// BlockTransfer.kt; solver/block_transfer.rs). Только время.
     pub dbg_block_transfer_ns: [u64; 8],
+    /// Стадии последнего тика (стенд цены событий: что в шаге после события идёт по всему миру, 01.12.2026): 0 мышцы и
+    /// множители клеток, 1 начало тика, 2 острова, 3 блоки подшагов, 4 касания подшагов, 5 прочее подшагов, 6 после
+    /// подшагов, 7 рамка; 8 не используется (раскраска — общий счётчик); 9–15 — части касаний подшагов
+    /// (simulation.rs, substep_contacts). Только время, на логику не влияет.
+    pub dbg_step_ns: [u64; 16],
     pub dbg_lap_t: u64,
     pub dbg_sub_t: u64,
 
@@ -630,23 +619,13 @@ impl BodyState {
             tri_inverted_any: false,
             edge_settled: Vec::new(),
             tri_settled: Vec::new(),
-            tail_con_top: 0,
-            tail_con_n: 0,
-            tail_con_end: 0,
-            tail_con_hold: Vec::new(),
-            tail_con_grow_age: Vec::new(),
-            tail_con_fiber: Vec::new(),
-            tail_tri_top: 0,
-            tail_tri_n: 0,
-            tail_tri_end: 0,
-            tail_tri_hold: Vec::new(),
             force_full_packing: false,
-            relabel_index: Vec::new(),
             dbg_append_ns: [0; 14],
             dbg_compact_ns: [0; 8],
             dbg_compact_sub_ns: [0; 8],
             dbg_block_build_ns: [0; 8],
             dbg_block_transfer_ns: [0; 8],
+            dbg_step_ns: [0; 16],
             dbg_lap_t: 0,
             dbg_sub_t: 0,
             temp_retire_start: Vec::new(),
@@ -713,14 +692,14 @@ impl BodyState {
         }
     }
 
-    /// Учёт импульса за тик под нынешнее число частиц: после дописывания тела заводится заново (`tickMomentum`).
+    /// Учёт импульса за тик под нынешнее число частиц (`tickMomentum`): после дописывания тела и уплотнения — те же
+    /// массивы новой длины (TickMomentum::resize), а не новый учёт на весь мир.
     pub fn tick_momentum(&mut self) -> &mut TickMomentum {
-        let fresh = match &self.tick_momentum_state {
-            Some(t) => t.n != self.n,
-            None => true,
-        };
-        if fresh {
-            self.tick_momentum_state = Some(TickMomentum::new(self.n, SPIN_MIN_ARM * self.link_scale));
+        let n = self.n;
+        match self.tick_momentum_state.as_mut() {
+            Some(t) if t.n == n => {}
+            Some(t) => t.resize(n),
+            None => self.tick_momentum_state = Some(TickMomentum::new(n, SPIN_MIN_ARM * self.link_scale)),
         }
         self.tick_momentum_state.as_mut().unwrap()
     }

@@ -27,15 +27,25 @@ val DBG_APPEND_PARTS = arrayOf("перенумерация", "описание �
 internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null) {
     check(n > 0) { "первое тело загружается load, дописывается — следующее" }
     var lapT = System.nanoTime()
-    fun lap(k: Int) { val now = System.nanoTime(); dbgAppendNs[k] = now - lapT; lapT = now }
-    // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
-    // полная упаковка выбросила их на своём тике (DeferredPacking.kt).
-    relabelPackDeferred()
+    // Байты, выделенные частью (стенд событий на ПК ставит счётчик потока; 01.12.2026): мусор вызова будит сборщик на
+    // телефоне, и платит за него шаг после.
+    val allocProbe = dbgAllocProbe
+    var lapB = allocProbe?.bytes() ?: 0L
+    fun lap(k: Int) {
+        val now = System.nanoTime(); dbgAppendNs[k] = now - lapT; lapT = now
+        if (allocProbe != null) { val b = allocProbe.bytes(); dbgAppendBytes[k] = b - lapB; lapB = b }
+    }
+    // ЗАКОН НОВОГО ТЕЛА (01.12.2026, DeferredPacking.kt): перенумерации перед новым телом нет — мёртвые записи,
+    // отложенные упаковкой по месту, остаются на местах, тело дописывается за ними и пишет свои значения по умолчанию
+    // (ниже). Прежде здесь шёл сдвиг всех записей мира после первой отложенной (A21s 30k — 6 мс из ~11.5). Часть разбора
+    // «перенумерация» (DBG_APPEND_PARTS[0]) оставлена ради одинаковых номеров частей у Kotlin и Rust — теперь она ~0.
     lap(0)
     val n0 = n; val l0 = body.linkCount; val t0 = body.triCount
     val bones0 = body.boneClusters.size; val muscles0 = body.muscleClusters.size
     val lnk0 = lnkCount; val tri0 = triCount; val con0 = conCount
-    val combined = body.concat(def)
+    val e0 = baked.edgeCount
+    // Описание мира — дописыванием на месте в массивах с запасом (BodyDefinition.appended), а не копией всего мира.
+    val combined = body.appended(def, this)
     body = combined
     n = combined.count
     val lc = combined.linkCount; val tc = combined.triCount
@@ -115,8 +125,9 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     // описания на каждом новом теле. Нужно — не меньше этого числа (по номеру треугольника описания живёт его место в
     // блоках), растёт — в полтора раза. Массивы по номеру записи, чья ДЛИНА важна поведению (conGrowTarget, conGrowAge,
     // conFiberC2: окно коротких массивов, DeferredPacking.auxListsShort), растут по числу связей описания, как прежде, а
-    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело либо пишет само, либо наследует
-    // как прежде (хвост — DeferredPacking.recordTail*); за прежней точной длиной они нули, как у копии.
+    // не по ёмкости списка (BodyGrowth, MuscleFiber). Места за длиной списка новое тело пишет само, все — значениями по
+    // умолчанию (закон нового тела 01.12.2026): прежде выдержку пластики, возраст дорастания и волокно оно наследовало от
+    // прежних хозяев мест (хвост списков), что держало перенумерацию перед каждым телом.
     val addLinks = lc - l0
     val lnkCap = grownCapacity(lnkA.size, lc)
     lnkA = lnkA.atLeast(lnkCap); lnkB = lnkB.atLeast(lnkCap); lnkEdge = lnkEdge.atLeast(lnkCap)
@@ -141,6 +152,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
         triCellScale[t] = 1f; triSoftness[t] = 1f; triInverted[t] = false
     }
     triCount = tri0 + addTris
+    // Выдержка пластики треугольников нового тела — 0 (закон нового тела 01.12.2026; прежде — от прежних хозяев мест).
+    if (triHold.size > tri0) java.util.Arrays.fill(triHold, tri0, minOf(triCount, triHold.size), 0.toByte())
 
     // --- связи решателя: внутрикостные не создаются, как в fillConstraints ---
     val conCap = grownCapacity(conA.size, lc)
@@ -163,8 +176,18 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     linkTorn = linkTorn.atLeast(conCap); conDead = conDead.atLeast(conCap)
     conBoundary = conBoundary.atLeast(conCap); conTendon = conTendon.atLeast(conCap)
     if (conHold.isNotEmpty()) conHold = conHold.atLeast(conCap)
-    val oldEdges = conOfEdge.size
-    conOfEdge = conOfEdge.copyOf(baked.edgeCount).also { java.util.Arrays.fill(it, oldEdges, baked.edgeCount, -1) }
+    // ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ (закон нового тела 01.12.2026): выдержка пластики 0, возраст и цель дорастания 0, волокно 1
+    // («не посчитано», как у места, заведённого ensureFiberSize). Короткие массивы (окно — по числу связей описания) —
+    // в пределах своей длины: за ней запись и так читается со значением по умолчанию.
+    fun <T> fillLive(size: Int, fill: (Int, Int) -> T) { if (size > con0) fill(con0, minOf(conCount, size)) }
+    fillLive(conHold.size) { a, b -> java.util.Arrays.fill(conHold, a, b, 0.toByte()) }
+    fillLive(conGrowAge.size) { a, b -> java.util.Arrays.fill(conGrowAge, a, b, 0.toByte()) }
+    fillLive(conGrowTarget.size) { a, b -> java.util.Arrays.fill(conGrowTarget, a, b, 0.0f) }
+    fillLive(conFiberC2.size) { a, b -> java.util.Arrays.fill(conFiberC2, a, b, 1f) }
+    // Связь каждого ребра — с запасом, как рёбра топологии (01.12.2026; прежде точная копия по числу рёбер мира на каждое
+    // тело). Читается только по живым рёбрам; сверка с Rust пишет живую длину.
+    conOfEdge = conOfEdge.atLeast(grownCapacity(conOfEdge.size, baked.edgeCount))
+    java.util.Arrays.fill(conOfEdge, e0, baked.edgeCount, -1)
     conNextForEdge = conNextForEdge.atLeast(conCap)
     val use = baked.triUse
     boundaryLinkLimits.grow(conCap)
@@ -192,9 +215,12 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     for (i in n0 until n) isFree[i] = true
     for (k in lnk0 until lnkCount) { isFree[lnkA[k]] = false; isFree[lnkB[k]] = false }
     val full = 2.0f * Math.PI - PROBE_ANGLE_EPS
+    // Углы — из топологии нового тела (BakedTopology.restAngle: 3 · номер треугольника описания + вершина), а не acos второй
+    // раз (01.12.2026, нашла сессия rust-port): та же формула и те же входы, порядок сложения прежний — биты те же.
     for (t in tri0 until triCount) {
         val a = triA[t]; val b = triB[t]; val cc = triC[t]
-        probeAngle[a] += angleAt(a, b, cc); probeAngle[b] += angleAt(b, a, cc); probeAngle[cc] += angleAt(cc, a, b)
+        val corner = 3 * triId[t]
+        probeAngle[a] += baked.restAngle(corner); probeAngle[b] += baked.restAngle(corner + 1); probeAngle[cc] += baked.restAngle(corner + 2)
     }
     for (i in n0 until n) probe[i] = isFree[i] || probeAngle[i] < full
     lap(6)
@@ -220,8 +246,11 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     val addPairs = BoundaryContacts.bakeRestPairs(addN,
         BoundaryContacts.maxContactRadius(addN, localA, localB, permanent, localR, CONTACT_SCALE,
             localX, localY, config.contacts.CONTACT_SEAL), localX, localY, localLinked)
-    // Связанные пары мира — в общих номерах (линейный ключ пары, как в linkedPairs).
-    everLinked = everLinked?.plus(permanentLinkedPairs(con0, conCount, tempEdge))
+    // Пары когда-либо связанных — сброс, как при уплотнении-переносе (шаг 3е, 30.11.2026): нужны только для запекания пар
+    // покоя, когда их нет (сборка касаний с нуля), а после первой сборки касаний пары покоя есть всегда — новое тело
+    // запекает свои выше. Каноническая точка (запись и чтение снимка) считает их заново. Прежде здесь склеивались все
+    // пары мира с парами тела — проход по миру на каждое новое тело, пока не было уплотнения (в игре — почти всегда).
+    everLinked = null
     lap(7)
 
     // --- контур: поверхность и ограничения контура по новым вершинам ---
@@ -254,8 +283,14 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     ct.organismOf = organismOf
     dbgSealMinR = ct.minContactRadius
     lap(10)
-    if (contactPressure.size != n) contactPressure = FloatArray(n)
-    if (contactPressureN.size != n) contactPressureN = IntArray(n)
+    // Давление касаний — черновик тика (его обнуляет начало тика): с запасом, как массивы частиц, а не новым массивом
+    // на каждое тело (01.12.2026). Обнуляется ВЕСЬ [0, n), а не только место нового тела: прежде здесь всегда был новый
+    // массив нулей, и сразу после нового тела (до шага) его видят отпечаток для Rust (RustDigest) и снимок — с давлением
+    // прошлого тика на [0, n0) сверки Kotlin–Rust после нового тела разошлись бы (нашла сессия rust-port по коду).
+    if (contactPressure.size < n) contactPressure = FloatArray(particleCapacity(contactPressure.size, n))
+    else java.util.Arrays.fill(contactPressure, 0, n, 0.0f)
+    if (contactPressureN.size < n) contactPressureN = IntArray(particleCapacity(contactPressureN.size, n))
+    else java.util.Arrays.fill(contactPressureN, 0, n, 0)
     ct.pressure = contactPressure; ct.pressureN = contactPressureN
     internalMom?.resize(n) ?: run { internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale) }
     lap(11)
@@ -267,8 +302,8 @@ internal fun BodyState.appendBody(def: BodyDefinition, born: BooleanArray? = nul
     planSweepLazily()
     if (constraintBlocks != null) {
         appendConstraintBlocks(n0, con0, tri0, b0, bend0, flap0, edge0)
-        // Черновики воркеров — по числу наборов (швы сдвинулись), как после сборки.
-        parallelPhysicsState = null
+        // Черновики воркеров остаются (01.12.2026): число наборов они берут из раскладки в каждом прогоне, а кости —
+        // через ParallelPhysics.fitScratch. Прежде здесь сбрасывался весь объект вместе с буферами мышц.
     } else initializeConstraintBlocks()
     lap(12)
     // Временные связи роста нового тела: какая клетка какие снимает (TempLinks.kt).
@@ -314,23 +349,36 @@ private fun BodyState.growParticleArrays(n0: Int): Boolean {
             vx, vy, invMass, restInvMass, matchWeight, radius, probeAngle)) java.util.Arrays.fill(a, n0, n, 0.0f)
     for (a in arrayOf(cellScale, cellScaleTarget, cellSoftness, dragScale)) java.util.Arrays.fill(a, n0, n, 1.0f)
     for (a in arrayOf(cellGroup, boneOf, boneClusterOf, muscleOf)) java.util.Arrays.fill(a, n0, n, 0)
-    crushedCell = crushedCell.copyOf(n)
-    if (trapTicks.size == n0) trapTicks = trapTicks.copyOf(n)
-    if (trapOrg.size == n0) trapOrg = trapOrg.copyOf(n).also { java.util.Arrays.fill(it, n0, n, -1) }
-    if (foldTicks.size == n0) foldTicks = foldTicks.copyOf(n)
+    // НЕОБЯЗАТЕЛЬНЫЕ — ТОЖЕ С ЗАПАСОМ (01.12.2026): прежде точной копией по n на каждое новое тело (S24 Ultra 100k — ~3.7 МБ
+    // мусора на тело вместе с давлением касаний, его сборка ложилась на шаг после). Их длина у кода — признак «заведён»:
+    // теперь это «не короче n» (не «ровно n»), а снимок и сверка с Rust пишут живую длину (liveLength). Место нового тела —
+    // значения по умолчанию, как у копии.
+    crushedCell = crushedCell.atLeast(cap); java.util.Arrays.fill(crushedCell, n0, n, false)
+    if (trapTicks.size >= n0 && trapTicks.isNotEmpty()) { trapTicks = trapTicks.atLeast(cap); java.util.Arrays.fill(trapTicks, n0, n, 0) }
+    if (trapOrg.size >= n0 && trapOrg.isNotEmpty()) { trapOrg = trapOrg.atLeast(cap); java.util.Arrays.fill(trapOrg, n0, n, -1) }
+    if (foldTicks.size >= n0 && foldTicks.isNotEmpty()) { foldTicks = foldTicks.atLeast(cap); java.util.Arrays.fill(foldTicks, n0, n, 0) }
     if (sleepAnchorX.size >= n0) {
-        sleepAnchorX = sleepAnchorX.copyOf(n); sleepAnchorY = sleepAnchorY.copyOf(n)
-        orgSleepDrift2 = orgSleepDrift2.copyOf(n)
+        sleepAnchorX = sleepAnchorX.atLeast(cap); sleepAnchorY = sleepAnchorY.atLeast(cap)
+        java.util.Arrays.fill(sleepAnchorX, n0, n, 0.0f); java.util.Arrays.fill(sleepAnchorY, n0, n, 0.0f)
+        // По организмам, ёмкость по частицам; признак «заведён» — «не короче n» (removeTickJitter), сверка с Rust пишет n.
+        orgSleepDrift2 = orgSleepDrift2.atLeast(cap); java.util.Arrays.fill(orgSleepDrift2, n0, n, 0.0f)
     }
     // По организмам: ёмкость по числу частиц, как в buildOrganisms; постоянные — с тем же запасом.
     organismOf = organismOf.atLeast(cap); orgQueue = orgQueue.atLeast(cap)
-    if (orgPrev.size >= n0) { orgPrev = orgPrev.copyOf(n); orgSeed = orgSeed.copyOf(n) }
+    // Признак «заведён» — «не короче n» (TopologyRuntime.trackOrganisms); за прежней длиной — нули, как у копии.
+    if (orgPrev.size >= n0) {
+        orgPrev = orgPrev.atLeast(cap); orgSeed = orgSeed.atLeast(cap)
+        java.util.Arrays.fill(orgPrev, n0, n, 0); java.util.Arrays.fill(orgSeed, n0, n, 0)
+    }
     organismSize = organismSize.atLeast(cap); organismMass = organismMass.atLeast(cap)
     flowVX = flowVX.atLeast(cap); flowVY = flowVY.atLeast(cap)
     comAccX = comAccX.atLeast(cap); comAccY = comAccY.atLeast(cap)
     for (a in arrayOf(organismOf, organismSize)) java.util.Arrays.fill(a, n0, n, 0)
     for (a in arrayOf(organismMass, flowVX, flowVY, comAccX, comAccY)) java.util.Arrays.fill(a, n0, n, 0.0f)
-    if (orgFlowX.size >= n0) { orgFlowX = orgFlowX.copyOf(n); orgFlowY = orgFlowY.copyOf(n) }
+    if (orgFlowX.size >= n0) {
+        orgFlowX = orgFlowX.atLeast(cap); orgFlowY = orgFlowY.atLeast(cap)
+        java.util.Arrays.fill(orgFlowX, n0, n, 0.0f); java.util.Arrays.fill(orgFlowY, n0, n, 0.0f)
+    }
     return grown
 }
 

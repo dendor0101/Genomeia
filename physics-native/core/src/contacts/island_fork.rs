@@ -226,6 +226,7 @@ impl BoundaryContacts {
                 prev_deg: read(&self.prev_deg),
                 rest_valid: self.rest_valid,
                 cfg_deg: read(&self.cfg_deg),
+                dbg_bp_ns: 0,
                 moved_mark: read(&self.moved_mark),
                 moved_stamp: self.moved_stamp,
                 inv_mass_seen: false,

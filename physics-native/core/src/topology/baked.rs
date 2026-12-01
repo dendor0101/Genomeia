@@ -237,6 +237,13 @@ impl BakedTopology {
         }
     }
 
+    /// Угол покоя угла [corner] (3 · треугольник описания + вершина: 0 — A, 1 — B, 2 — C), `restAngle` Kotlin: та же формула
+    /// и те же входы, что у `angle_at` хозяина, — побитово тот же угол (зонды нового тела берут его отсюда, 01.12.2026).
+    #[inline]
+    pub fn rest_angle(&self, corner: usize) -> f32 {
+        self.rest_angles[corner]
+    }
+
     /// Дописать тело (`append`): его рёбра идут после прежних, прежние номера не меняются.
     pub fn append(&mut self, combined: &BodyDefinition, n0: usize, l0: usize, t0: usize) {
         let n = combined.count();
@@ -257,13 +264,24 @@ impl BakedTopology {
         }
 
         self.tri_edge.resize(tc * 3, 0);
+        // Вершины треугольников нового тела — только его частицы, значит, и рёбра — только его: поиск среди его ключей
+        // [m0, m), а не по всем рёбрам мира (Kotlin 3b257b7e, 01.12.2026; ответ тот же — ключи прежних рёбер меньше).
+        let own = &self.edge_keys[m0..m];
+        let at = |a: i32, b: i32| -> i32 {
+            let e = edge_index(own, a, b);
+            if e < 0 {
+                -1
+            } else {
+                e + m0 as i32
+            }
+        };
         for t in t0..tc {
             let a = combined.tri_a[t];
             let b = combined.tri_b[t];
             let c = combined.tri_c[t];
-            self.tri_edge[3 * t] = edge_index(&self.edge_keys, a, b);
-            self.tri_edge[3 * t + 1] = edge_index(&self.edge_keys, b, c);
-            self.tri_edge[3 * t + 2] = edge_index(&self.edge_keys, c, a);
+            self.tri_edge[3 * t] = at(a, b);
+            self.tri_edge[3 * t + 1] = at(b, c);
+            self.tri_edge[3 * t + 2] = at(c, a);
         }
         self.use_init.resize(m, 0);
         for q in 3 * t0..3 * tc {

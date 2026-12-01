@@ -345,6 +345,9 @@ impl PhysicsWorld {
         if st.n == 0 {
             return;
         }
+        // Разбор стадий тика (dbg_step_ns) — только время.
+        st.dbg_step_ns = [0; 16];
+        let t0 = crate::lap::now_ns();
         st.clear_death_logs();
         st.update_muscles(dt);
         if st.cell_scales_moving {
@@ -355,10 +358,13 @@ impl PhysicsWorld {
         if st.cell_scales_dirty {
             st.recompute_cell_scales();
         }
+        st.dbg_step_ns[0] = crate::lap::now_ns().wrapping_sub(t0);
         st.solve_tick();
+        let t7 = crate::lap::now_ns();
         if st.bounds_on {
             st.clamp_to_bounds();
         }
+        st.dbg_step_ns[7] = crate::lap::now_ns().wrapping_sub(t7);
     }
 
     pub fn step_dt(&mut self) {

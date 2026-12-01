@@ -269,6 +269,39 @@ impl TickMomentum {
         }
     }
 
+    /// Число частиц сменилось (новое тело, уплотнение): те же массивы длиной [n], новые места — нули, как у [Self::new].
+    /// Прежние значения на итог не влияют: каждое начало тика пишет то, что читает (`first` и `org_parent` — целиком в
+    /// [Self::begin_groups], `parent`, цели и `blocked` — по бодрствующим в begin; суммы групп чистит `clear_range` в
+    /// cancel, снимок скоростей — before_external). Прежде — новый учёт на каждое тело: ~101 байт на частицу свежей памяти
+    /// (на 100k ~10 МБ), и её первые записи в шаге после тела — отказы страниц (01.12.2026).
+    pub fn resize(&mut self, n: usize) {
+        use crate::capacity::grow_particles;
+        self.n = n;
+        fn fit<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
+            if v.len() > n {
+                v.truncate(n);
+            } else {
+                grow_particles(v, n, x);
+            }
+        }
+        fit(&mut self.parent, n, 0);
+        fit(&mut self.first, n, 0);
+        fit(&mut self.org_parent, n, 0);
+        fit(&mut self.target_x, n, 0.0);
+        fit(&mut self.target_y, n, 0.0);
+        fit(&mut self.target_l, n, 0.0);
+        fit(&mut self.before_x, n, 0.0);
+        fit(&mut self.before_y, n, 0.0);
+        fit(&mut self.mass, n, 0.0);
+        fit(&mut self.cx, n, 0.0);
+        fit(&mut self.cy, n, 0.0);
+        fit(&mut self.dx, n, 0.0);
+        fit(&mut self.dy, n, 0.0);
+        fit(&mut self.dl, n, 0.0);
+        fit(&mut self.inertia, n, 0.0);
+        fit(&mut self.blocked, n, false);
+    }
+
     fn find(&mut self, i: i32) -> i32 {
         let parent = &mut self.parent;
         let mut r = i;

@@ -298,11 +298,15 @@ internal fun BodyState.permanentLinkedPairs(from: Int = 0, to: Int = conCount, e
 }
 
 /** Связи описания без временных: по ним считается радиус касания клеток (BoundaryContacts.maxContactRadius). */
+// Длина результата — число связей (её берёт вызывающий): у описания мира массив связей с запасом ёмкости
+// (BodyDefinition.appended), поэтому сам массив — только если он точно по длине.
 internal fun BodyDefinition.permanentLinkA(): IntArray =
-    if (!hasTempLinks) linkA else IntArray(linkCount - (0 until linkCount).count { isTempLink(it) }).also { out ->
+    if (!hasTempLinks) (if (linkA.size == linkCount) linkA else linkA.copyOf(linkCount))
+    else IntArray(linkCount - (0 until linkCount).count { isTempLink(it) }).also { out ->
         var m = 0; for (l in 0 until linkCount) if (!isTempLink(l)) out[m++] = linkA[l] }
 internal fun BodyDefinition.permanentLinkB(): IntArray =
-    if (!hasTempLinks) linkB else IntArray(linkCount - (0 until linkCount).count { isTempLink(it) }).also { out ->
+    if (!hasTempLinks) (if (linkB.size == linkCount) linkB else linkB.copyOf(linkCount))
+    else IntArray(linkCount - (0 until linkCount).count { isTempLink(it) }).also { out ->
         var m = 0; for (l in 0 until linkCount) if (!isTempLink(l)) out[m++] = linkB[l] }
 
 /** Связь [e] ещё нужна: жива или ждёт рождения своих концов. */

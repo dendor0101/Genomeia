@@ -35,7 +35,18 @@ import kotlin.math.sqrt
  * требуют одного потока (parallelBlocksAllowed).
  */
 internal class ParallelPhysics(private val state: BodyState, workers: Int) {
-    private val scratch = Array(workers) { WorkerScratch(state) }
+    private var scratch = Array(workers) { WorkerScratch(state) }
+
+    /**
+     * Черновики воркеров вмещают кости мира: новое тело дописывает кости (01.12.2026). Прежде новое тело сбрасывало весь
+     * объект, и шаг после заводил заново и буферы мышц (ParallelMuscles) — около мегабайта мусора на тело. Счётчики
+     * черновиков сливаются и обнуляются в каждом прогоне (mergeCounters), так что новые черновики — то же, что прежние.
+     */
+    fun fitScratch() {
+        val s = scratch[0]
+        if (s.boneDx.size >= state.boneDx.size && s.wallHits.capacity >= state.rigidBones.size) return
+        scratch = Array(scratch.size) { WorkerScratch(state) }
+    }
     val muscles = ParallelMuscles(state)
     private var blocks = IntArray(16)
     /** Точка остановки по номеру блока или набора швов; -1 — дорабатывать нечего. */
@@ -254,7 +265,12 @@ internal class ParallelPhysics(private val state: BodyState, workers: Int) {
     private fun sumChunks(): Int {
         val pc = state.passChunks()
         sumChunks = pc
-        if (groupSums.size < pc.count) groupSums = Array(pc.count) { TickMomentum.GroupSums() }
+        // Прежние таблицы остаются, дописываются только новые (01.12.2026): прежде при росте числа кусков (новое тело)
+        // заводились заново все. Таблица чистится перед каждым куском, обход — в порядке добавления, а не по ёмкости.
+        if (groupSums.size < pc.count) {
+            val old = groupSums
+            groupSums = Array(grownCapacity(old.size, pc.count)) { if (it < old.size) old[it] else TickMomentum.GroupSums() }
+        }
         return pc.count
     }
 
@@ -672,7 +688,7 @@ internal fun BodyState.comSumsSerial() {
 
 internal fun BodyState.parallelPhysics(w: PhysicsWorkers): ParallelPhysics {
     val p = parallelPhysicsState
-    if (p != null && parallelPhysicsWorkers == w.count) return p
+    if (p != null && parallelPhysicsWorkers == w.count) { p.fitScratch(); return p }
     return ParallelPhysics(this, w.count).also { parallelPhysicsState = it; parallelPhysicsWorkers = w.count }
 }
 

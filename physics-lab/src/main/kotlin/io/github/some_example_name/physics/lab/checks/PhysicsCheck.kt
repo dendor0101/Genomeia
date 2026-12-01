@@ -194,7 +194,7 @@ fun main(args: Array<String>) {
         run {
             var vFree = 0.0; var vBody = 0.0; var nFree = 0; var worstId = -1
             val deg = IntArray(P.n)
-            for (k in P.body.linkA.indices) { deg[P.body.linkA[k]]++; deg[P.body.linkB[k]]++ }
+            for (k in 0 until P.body.linkCount) { deg[P.body.linkA[k]]++; deg[P.body.linkB[k]]++ }
             for (q in 0 until P.n) {
                 val v = sqrt(P.vx[q]*P.vx[q] + P.vy[q]*P.vy[q])
                 if (deg[q] == 0) { nFree++; if (v > vFree) vFree = v.toDouble() }
@@ -635,7 +635,7 @@ fun main(args: Array<String>) {
             if (d > longest) longest = d.toDouble()
         }
         val bonded = HashSet<Long>()
-        for (k in P.body.linkA.indices) {
+        for (k in 0 until P.body.linkCount) {
             val a = minOf(P.body.linkA[k], P.body.linkB[k]).toLong()
             val b = maxOf(P.body.linkA[k], P.body.linkB[k]).toLong()
             bonded.add(a * 1000003L + b)

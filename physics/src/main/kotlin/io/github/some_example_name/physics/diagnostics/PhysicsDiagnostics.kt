@@ -183,9 +183,9 @@ fun BodyState.scanTrapped() {
     val ct = contacts ?: return
     val t0 = System.nanoTime()
     val n = n
-    if (trapTicks.size != n) trapTicks = IntArray(n)
-    if (trapOrg.size != n) trapOrg = IntArray(n) { -1 }
-    if (foldTicks.size != n) foldTicks = IntArray(n)
+    if (trapTicks.size < n) trapTicks = IntArray(n)
+    if (trapOrg.size < n) trapOrg = IntArray(n) { -1 }
+    if (foldTicks.size < n) foldTicks = IntArray(n)
     // Всё в локальные: поле lateinit проверяется на каждом обращении.
     val px = px; val py = py; val dead = cellDead; val org = organismOf; val ticks = trapTicks
     val ta = triA; val tb = triB; val tc = triC; val tn = triCount
@@ -280,7 +280,7 @@ fun BodyState.scanTrapped() {
         ticks[i]++
         // В ЧЬЁМ ТЕЛЕ СИДИТ — нужно возврату: контур берётся того организма, внутри
         // которого клетка оказалась, а не ближайшего вообще.
-        if (trapOrg.size == n) trapOrg[i] = org[ta[foreign]]
+        if (trapOrg.size >= n) trapOrg[i] = org[ta[foreign]]
         dbgTrapNow++
         if (boneOf[i] >= 0) dbgTrapBone++
         if (ct.contactRadiusOf(ta[foreign]) <= 0.0f && ct.contactRadiusOf(tb[foreign]) <= 0.0f &&

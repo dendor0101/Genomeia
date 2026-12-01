@@ -168,28 +168,6 @@ class DenseBlockIndex(capacity: Int, blocks: Int, donor: DenseBlockIndex? = null
         colorStale[b] = true; bucketVersion[b]++
     }
 
-    /**
-     * [move] номеров [from, from + len) на [to, to + len) по возрастанию — перенумерация списков без смены порядка
-     * (BodyState.relabelPackDeferred, 29.11.2026). Те же действия в том же порядке, что поштучные вызовы; массивы — в
-     * локальных до цикла (ArrayHeaders.kt): поштучный вызов на телефоне читал заголовки массивов на каждом номере.
-     */
-    fun moveRun(from: Int, to: Int, len: Int) {
-        if (from == to) return
-        val owner = owner; val position = position; val items = items
-        val colorStale = colorStale; val bucketVersion = bucketVersion
-        lengthsBeforeLoop(owner.size or position.size or items.size or colorStale.size or bucketVersion.size)
-        for (j in 0 until len) {
-            val f = from + j; val t = to + j
-            if (owner[t] >= 0) remove(t)
-            val b = owner[f]
-            if (b < 0) continue
-            val slot = position[f]
-            items[slot] = t; owner[t] = b; position[t] = slot
-            owner[f] = -1; position[f] = -1
-            colorStale[b] = true; bucketVersion[b]++
-        }
-    }
-
     fun packDirty() {
         for (k in 0 until dirtyCount) {
             val b = dirtyBlocks[k]

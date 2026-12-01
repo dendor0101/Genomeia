@@ -272,7 +272,8 @@ class PhysicsWorld(
      * Возвращает НОМЕР ТЕЛА; его частицы — bodyFirst(номер) + смещение в [definition].
      */
     fun addBody(body: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null): Int {
-        engine?.let { e -> val id = e.addBody(body, born, boneOn); mirror!!.pullAll(); return id }
+        // Rust: зеркало — только частицы нового тела (прежние оно не трогает; RustMirror.pullAppended).
+        engine?.let { e -> val n0 = state.n; val id = e.addBody(body, born, boneOn); mirror!!.pullAppended(n0); return id }
         var id = -1
         mirrored({ check(it.addBody(body, born, boneOn) == id) { "тень Rust: другой номер тела" } }) {
             id = addBodyKotlin(body, born, boneOn)
@@ -506,9 +507,11 @@ class PhysicsWorld(
     fun addFree(x: Float, y: Float, radius: Float, vx: Float = 0.0f, vy: Float = 0.0f, mass: Float = Float.NaN,
                 drag: Float = 1.0f): Int {
         engine?.let { e ->
+            val n0 = state.n
             val id = e.addFree(x, y, radius, vx, vy, mass, drag)
-            // Пул вырос (новое тело) — зеркало целиком, иначе ожила одна частица.
-            if (e.particleCount != state.n) mirror!!.pullAll() else mirror!!.pullCell(e.freeParticle(id))
+            // Пул вырос (новое тело) — в зеркало его частицы (прежние он не трогает), и ожившая частица.
+            if (e.particleCount != n0) mirror!!.pullAppended(n0)
+            mirror!!.pullCell(e.freeParticle(id))
             return id
         }
         var id = -1
@@ -1153,6 +1156,9 @@ class PhysicsWorld(
 
     /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS): у переноса полной сборки нет. */
     fun blockTransferPartNs(k: Int): Long = engine?.blockTransferPartNs(k) ?: state.dbgBlockTransferNs[k]
+
+    /** Стадии последнего тика Rust (0–7) и время раскраски с начала процесса (8); у Kotlin — −1 (свои таймеры стадий). */
+    fun stepPartNs(k: Int): Long = engine?.stepPartNs(k) ?: -1L
 
     /** Схваченная клетка или -1. */
     val grabbed: Int get() = state.dragId

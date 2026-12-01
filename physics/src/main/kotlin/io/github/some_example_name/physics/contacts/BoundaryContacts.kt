@@ -180,6 +180,33 @@ class BoundaryContacts(
     private var mark = IntArray(n)
     private var stamp = 0
 
+    /**
+     * Номер прохода поиска пар ([stamp] у мира и копий островов, у воркеров — в [ParallelCandidates]) растёт на каждую
+     * вершину запроса. На большом мире Int пройдёт круг за часы игры, и тогда номер совпадёт со старой пометкой соседа:
+     * пара пропадёт. В параллельном поиске это ещё и недетерминированно, потому что воркеры разбирают куски как успеют.
+     * Раз в тик, в главном потоке до островов (копии делят с миром массив пометок), номер за половиной Int обнуляется
+     * вместе с пометками: за один тик к нему не прибавится и SUBSTEPS × n. На пары это не влияет, биты те же.
+     * Нашла сессия rust-port 01.12.2026.
+     */
+    internal fun renewQueryMarks() {
+        if (stamp > STAMP_RENEW_AT) { java.util.Arrays.fill(mark, 0); stamp = 0 }
+        parallelCandidates?.renewMarks()
+    }
+
+    /** Для оракула переполнения: пометки и номер прохода мира и воркеров (как будто Int прошёл почти круг). */
+    internal fun dbgSetQueryStamp(markValue: Int, stampValue: Int) {
+        java.util.Arrays.fill(mark, markValue); stamp = stampValue
+        parallelCandidates?.dbgSetStamps(markValue, stampValue)
+    }
+
+    /** Для оракула переполнения: (номер прохода, наибольшая пометка) мира, затем каждого воркера параллельного поиска. */
+    internal fun dbgQueryStamps(): List<IntArray> {
+        val out = ArrayList<IntArray>()
+        out.add(intArrayOf(stamp, mark.maxOrNull() ?: 0))
+        parallelCandidates?.let { pc -> for (w in 0 until pc.workers) out.add(pc.dbgStamp(w)) }
+        return out
+    }
+
     // --- контакты ---
     internal var cI = IntArray(4096)
     internal var cJ = IntArray(4096)
@@ -418,6 +445,20 @@ class BoundaryContacts(
     private var pierceReach = FloatArray(0)
     private var pierceMove = FloatArray(0)
 
+    /**
+     * Живая длина границ отсева (01.12.2026): прежде массивы заводились заново нулями точно по n, когда n вырастало (на
+     * первом шаге после каждого нового тела), — теперь они с запасом, а при росте n обнуляются на месте на всём [0, n):
+     * значения те же, что у новых массивов (граница служит два подшага, и её прежние значения читать нельзя).
+     */
+    private var pierceBoundsN = 0
+
+    private fun ensurePierceBounds() {
+        if (pierceBoundsN >= n) return
+        if (pierceReach.size < n) { val cap = particleCapacity(pierceReach.size, n); pierceReach = FloatArray(cap); pierceMove = FloatArray(cap) }
+        else { java.util.Arrays.fill(pierceReach, 0, n, 0.0f); java.util.Arrays.fill(pierceMove, 0, n, 0.0f) }
+        pierceBoundsN = n
+    }
+
     internal val moverVertexCount: Int get() = moverCount
     internal val boundsStale: Boolean get() = skipCandidatesNow
 
@@ -503,7 +544,7 @@ class BoundaryContacts(
         // Второй: клетка должна ЗАМЕТНО сдвинуться. Пересечение на нулевом отрезке —
         // всегда про округление, а не про движение.
         val w = workers
-        if (pierceReach.size < n) { pierceReach = FloatArray(n); pierceMove = FloatArray(n) }
+        ensurePierceBounds()
         // Разбор по одной клетке (CT_WATCH) пишет общие счётчики — только в одном потоке.
         if (w != null && w.count > 1 && pairN >= PARALLEL_PAIRS_MIN && pierceWatch < 0) {
             (parallelPierce ?: ParallelPierce(this, w.count).also { parallelPierce = it }).run(w, px, py, qx, qy, org)
@@ -1155,7 +1196,7 @@ class BoundaryContacts(
      * прежнего; новые частицы пока вне контура — их подключит updateSurface по новой
      * поверхности, она же пометит их для широкой фазы (markPending): прежние вершины
      * остаются у своих привязок (до 29.11.2026 сетка пересобиралась целиком — S24 100k:
-     * +46 мс к шагу после нового тела). Помощники параллельных частей заводятся заново.
+     * +46 мс к шагу после нового тела). Помощники параллельных частей остаются (см. ниже).
      */
     internal fun grow(newN: Int, radius: FloatArray) {
         val old = n
@@ -1195,8 +1236,9 @@ class BoundaryContacts(
         radiusMinimum.grow(newN, contactRadius)
         for (g in shards) g.growFeet(newN)
         parallelCandidates?.growMarks(newN)
-        parallelPairs = null; parallelCcd = null
-        parallelBuild = null; parallelMoved = null; parallelReinsert = null; parallelBones = null
+        // Помощники параллельных частей (пары, CCD, сборка, уехавшие, перекладка, кости) остаются (01.12.2026): у них нет
+        // ничего по числу частиц — разбиение по числу воркеров и списки, растущие по ходу, всё пересчитывается в каждом
+        // прогоне. Прежде их заводили заново на каждое новое тело (ПК 130k: ~4 МБ в шаге после).
         bpEpoch++
     }
 
@@ -1999,7 +2041,7 @@ class BoundaryContacts(
 
     /** Перед островами: общие массивы на вершину, которые подшаг дозаказывает сам, — заранее, в одном потоке. */
     internal fun prepareIslands() {
-        if (pierceReach.size < n) { pierceReach = FloatArray(n); pierceMove = FloatArray(n) }
+        ensurePierceBounds()
     }
 
     /**
@@ -2567,7 +2609,7 @@ class BoundaryContacts(
                              vx: FloatArray, vy: FloatArray, invMass: FloatArray) {
         lastToiClamps = 0
         startDeep.clear()
-        if (pierceReach.size < n) { pierceReach = FloatArray(n); pierceMove = FloatArray(n) }
+        ensurePierceBounds()
         val w = workers!!
         val pp = parallelPrepare ?: ParallelPrepare(this, w.count).also { parallelPrepare = it }
         pp.scan(w, px, py, qx, qy, vx, vy, invMass, organismOf!!)
@@ -3684,6 +3726,8 @@ class BoundaryContacts(
         internal const val DDA_MAX = 4096
         /** Меньше перекладываемых вершин — поиск соседей в одном потоке: раздача дороже. */
         private const val PARALLEL_QUERY_MIN = 64
+        /** Номер прохода поиска пар выше этого — пометки с нуля в начале тика ([renewQueryMarks]). */
+        internal const val STAMP_RENEW_AT = Int.MAX_VALUE / 2
         /** Меньше пар — отбор и слияние в одном потоке. */
         private const val PARALLEL_PAIRS_MIN = 1024
         /** Меньше контактов — решатель в одном потоке: пять барьеров дороже десятка микросекунд работы. */
@@ -4053,21 +4097,38 @@ class BoundaryContacts(
             if (gmax <= 0.0f) return RestPairs(IntArray(n + 1), IntArray(0), IntArray(0), FloatArray(0), FloatArray(0), BooleanArray(0))
             val cs = 2.0f * gmax
             fun ck(x: Int, y: Int): Long = (x.toLong() shl 32) xor (y.toLong() and 0xffffffffL)
-            val cells = HashMap<Long, IntArray>(n * 2)
+            // ЯЧЕЙКИ — ТАБЛИЦА НА МАССИВАХ (01.12.2026): прежде HashMap<Long, IntArray> — ключ ячейки упаковывался в объект, а
+            // список ячейки копировался на каждую частицу; на новом теле это был заметный кусок вызова (ПК 100k: четверть
+            // выборок дописывания). Теперь открытая адресация по ключу и списки ячеек через [next]. Набор пар тот же (те же
+            // девять ячеек вокруг и та же проверка расстояния), а порядок их обхода неважен: ниже пары сортируются.
             val cellX = IntArray(n); val cellY = IntArray(n)
+            var active = 0
+            for (i in 0 until n) if (maxR[i] > 0.0f) active++
+            val mask = (Integer.highestOneBit(maxOf(4, 2 * active) - 1) shl 1) - 1
+            val tKey = LongArray(mask + 1); val tHead = IntArray(mask + 1); val tUsed = BooleanArray(mask + 1)
+            val next = IntArray(n)
+            fun slot(key: Long): Int {
+                var h = ((key * -7046029254386353131L) ushr 32).toInt() and mask
+                while (tUsed[h] && tKey[h] != key) h = (h + 1) and mask
+                return h
+            }
             for (i in 0 until n) {
                 if (maxR[i] <= 0.0f) continue
                 cellX[i] = kotlin.math.floor(restX[i] / cs).toInt(); cellY[i] = kotlin.math.floor(restY[i] / cs).toInt()
-                val key = ck(cellX[i], cellY[i])
-                val old = cells[key]
-                cells[key] = if (old == null) intArrayOf(i) else old.copyOf(old.size + 1).also { it[old.size] = i }
+                val s = slot(ck(cellX[i], cellY[i]))
+                if (!tUsed[s]) { tUsed[s] = true; tKey[s] = ck(cellX[i], cellY[i]); tHead[s] = -1 }
+                next[i] = tHead[s]; tHead[s] = i
             }
             var pa = IntArray(1024); var pb = IntArray(1024); var pn = 0
             for (i in 0 until n) {
                 if (maxR[i] <= 0.0f) continue
                 for (ox in -1..1) for (oy in -1..1) {
-                    val bucket = cells[ck(cellX[i] + ox, cellY[i] + oy)] ?: continue
-                    for (j in bucket) {
+                    val s = slot(ck(cellX[i] + ox, cellY[i] + oy))
+                    if (!tUsed[s]) continue
+                    var q = tHead[s]
+                    while (q >= 0) {
+                        val j = q
+                        q = next[j]
                         if (j <= i) continue
                         val dx = (restX[i] - restX[j]).toFloat()
                         val dy = (restY[i] - restY[j]).toFloat()

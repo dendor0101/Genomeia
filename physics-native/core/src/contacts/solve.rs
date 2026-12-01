@@ -57,7 +57,9 @@ impl BoundaryContacts {
         }
         // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
         if !self.skip_candidates_now || !self.bp_valid || !self.static_valid || self.pending_n > 0 {
+            let tb = crate::lap::now_ns();
             self.update_candidates(px, py, qx, qy, inv_mass, ctx);
+            self.dbg_bp_ns += crate::lap::now_ns().wrapping_sub(tb);
         }
         // CCD, пробой и касания одной задачей по кускам пар (parallel_prepare.rs, `prepareFused`).
         if self.fused_prepare_allowed(continuing) {
