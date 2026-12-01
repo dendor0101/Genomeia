@@ -180,6 +180,33 @@ class BoundaryContacts(
     private var mark = IntArray(n)
     private var stamp = 0
 
+    /**
+     * Номер прохода поиска пар ([stamp] у мира и копий островов, у воркеров — в [ParallelCandidates]) растёт на каждую
+     * вершину запроса. На большом мире Int пройдёт круг за часы игры, и тогда номер совпадёт со старой пометкой соседа:
+     * пара пропадёт. В параллельном поиске это ещё и недетерминированно, потому что воркеры разбирают куски как успеют.
+     * Раз в тик, в главном потоке до островов (копии делят с миром массив пометок), номер за половиной Int обнуляется
+     * вместе с пометками: за один тик к нему не прибавится и SUBSTEPS × n. На пары это не влияет, биты те же.
+     * Нашла сессия rust-port 01.12.2026.
+     */
+    internal fun renewQueryMarks() {
+        if (stamp > STAMP_RENEW_AT) { java.util.Arrays.fill(mark, 0); stamp = 0 }
+        parallelCandidates?.renewMarks()
+    }
+
+    /** Для оракула переполнения: пометки и номер прохода мира и воркеров (как будто Int прошёл почти круг). */
+    internal fun dbgSetQueryStamp(markValue: Int, stampValue: Int) {
+        java.util.Arrays.fill(mark, markValue); stamp = stampValue
+        parallelCandidates?.dbgSetStamps(markValue, stampValue)
+    }
+
+    /** Для оракула переполнения: (номер прохода, наибольшая пометка) мира, затем каждого воркера параллельного поиска. */
+    internal fun dbgQueryStamps(): List<IntArray> {
+        val out = ArrayList<IntArray>()
+        out.add(intArrayOf(stamp, mark.maxOrNull() ?: 0))
+        parallelCandidates?.let { pc -> for (w in 0 until pc.workers) out.add(pc.dbgStamp(w)) }
+        return out
+    }
+
     // --- контакты ---
     internal var cI = IntArray(4096)
     internal var cJ = IntArray(4096)
@@ -3699,6 +3726,8 @@ class BoundaryContacts(
         internal const val DDA_MAX = 4096
         /** Меньше перекладываемых вершин — поиск соседей в одном потоке: раздача дороже. */
         private const val PARALLEL_QUERY_MIN = 64
+        /** Номер прохода поиска пар выше этого — пометки с нуля в начале тика ([renewQueryMarks]). */
+        internal const val STAMP_RENEW_AT = Int.MAX_VALUE / 2
         /** Меньше пар — отбор и слияние в одном потоке. */
         private const val PARALLEL_PAIRS_MIN = 1024
         /** Меньше контактов — решатель в одном потоке: пять барьеров дороже десятка микросекунд работы. */
