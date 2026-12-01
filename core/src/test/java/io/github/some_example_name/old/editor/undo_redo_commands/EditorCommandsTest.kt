@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.editor.undo_redo_commands
 
+import io.github.some_example_name.old.cells.SynapseData
 import io.github.some_example_name.old.systems.genomics.genome.Action
 import io.github.some_example_name.old.systems.genomics.genome.CellAction
 import io.github.some_example_name.old.systems.genomics.genome.GenomeStage
@@ -124,7 +125,9 @@ class EditorCommandsTest {
         id = 99, angle = 9f, physicalLink = mapOf(7 to link(1f)),
         cellType = "food_sensor", color = BLUE, radius = 0.3f, angleDirected = 0.7f,
         funActivation = "cos", a = 1.5f, b = 0.5f, c = 0.25f, isSum = false,
-        colorRecognition = 3, lengthDirected = 4f, pheromoneType = 1
+        colorRecognition = 3, lengthDirected = 4f, pheromoneType = 1,
+        // Свои данные клетки тоже: до 01.12 изменение деления их теряло (начальный вес синапса не сохранялся).
+        special = SynapseData(inhibitory = true, initialWeight = 0.4f)
     )
 
     @Test
@@ -135,7 +138,8 @@ class EditorCommandsTest {
                 divide = dividesOf(1, 2).copy(
                     cellType = "food_sensor", color = BLUE, radius = 0.3f, angleDirected = 0.7f,
                     funActivation = "cos", a = 1.5f, b = 0.5f, c = 0.25f, isSum = false,
-                    colorRecognition = 3, lengthDirected = 4f, pheromoneType = 1
+                    colorRecognition = 3, lengthDirected = 4f, pheromoneType = 1,
+                    special = SynapseData(inhibitory = true, initialWeight = 0.4f)
                 )
             )
         )
