@@ -2,6 +2,7 @@ package io.github.some_example_name.physics.lab.bench
 
 import io.github.some_example_name.physics.BodyDefinition
 import io.github.some_example_name.physics.DBG_APPEND_PARTS
+import io.github.some_example_name.physics.DBG_APPEND_SUBPARTS
 import io.github.some_example_name.physics.DBG_BLOCK_BUILD_PARTS
 import io.github.some_example_name.physics.DBG_BLOCK_TRANSFER_PARTS
 import io.github.some_example_name.physics.DBG_COMPACT_SUBPARTS
@@ -131,6 +132,10 @@ fun main(args: Array<String>) {
     // Разбор стадии «связи» по кругам (BodyState.dbgLinksNs и dbgLinksCount, 01.12): время, затем счёт.
     val linksSlots = st.dbgLinksNs.size + st.dbgLinksCount.size
     val quietLinksR = Array(rounds) { LongArray(linksSlots) }; val afterLinksR = Array(rounds) { LongArray(linksSlots) }
+    // Широкая фаза касаний (BoundaryContacts.dbgBroadNs, 01.12) — тех же шагов; у сборок без счётчика — нули.
+    val broadOn = try { st.contacts?.dbgBroadNs; true } catch (_: LinkageError) { false }
+    fun broadNs(): Long = if (broadOn) st.contacts?.dbgBroadNs ?: 0L else 0L
+    val quietBroadR = LongArray(rounds); val afterBroadR = LongArray(rounds)
     // Части самих вызовов уплотнения и дописывания (BodyState.dbgCompactNs, dbgAppendNs) — сумма по кругам после прогрева.
     // Разбора дописывания нет у сборок до 28.11: стенд гоняется и на них (сверка «до/после»), тогда части не печатаются.
     val partsOn = try { st.dbgAppendNs.size; DBG_APPEND_PARTS.size; true } catch (_: LinkageError) { false }
@@ -138,6 +143,9 @@ fun main(args: Array<String>) {
     val appendParts = LongArray(if (partsOn) st.dbgAppendNs.size else 0)
     // Части дописывания по кругам (01.12): медиана не видит редких кругов с ростом ёмкости, среднее — видит их одних.
     val appendPartsRound = Array(appendParts.size) { LongArray(rounds) }
+    // Мельче внутри частей (BodyState.dbgAppendSubNs, 01.12) — только у сборок, где он есть.
+    val subAppendOn = try { st.dbgAppendSubNs.size; DBG_APPEND_SUBPARTS.size; true } catch (_: LinkageError) { false }
+    val appendSubRound = Array(if (subAppendOn) DBG_APPEND_SUBPARTS.size else 0) { LongArray(rounds) }
     // Мельче внутри уплотнения (dbgCompactSubNs, 29.11) — тоже только у новых сборок.
     val subOn = try { st.dbgCompactSubNs.size; DBG_COMPACT_SUBPARTS.size; true } catch (_: LinkageError) { false }
     val compactSub = LongArray(if (subOn) st.dbgCompactSubNs.size else 0)
@@ -156,6 +164,7 @@ fun main(args: Array<String>) {
     fun stepInto(acc: LongArray, afterAppend: Boolean = false, sub: Array<LongArray>? = null, stageR: Array<LongArray>? = null): Long {
         val before = st.dbgTimeNs.copyOf()
         val linksNs0 = st.dbgLinksNs.copyOf(); val linksN0 = st.dbgLinksCount.copyOf()
+        val broad0 = broadNs()
         val linksRow = if (stageR === quietStageR) quietLinksR[round] else if (stageR === afterAppendStageR) afterLinksR[round] else null
         val t0 = System.nanoTime()
         // Шаг после нового тела — своим методом: в профиле (JFR) его выборки отделяются от прочих шагов (01.12).
@@ -166,6 +175,7 @@ fun main(args: Array<String>) {
         if (linksRow != null) {
             for (k in linksNs0.indices) linksRow[k] = st.dbgLinksNs[k] - linksNs0[k]
             for (k in linksN0.indices) linksRow[linksNs0.size + k] = st.dbgLinksCount[k] - linksN0[k]
+            (if (stageR === quietStageR) quietBroadR else afterBroadR)[round] = broadNs() - broad0
         }
         if (substepsOn && sub != null && subMax > 0) {
             val row = sub[round]
@@ -247,6 +257,7 @@ fun main(args: Array<String>) {
         if (r >= from) gcAppend.add(g0, g1)
         gcAppendRound[r] = (g1 ushr 32) - (g0 ushr 32)
         if (r >= from && partsOn) for (k in appendParts.indices) { appendParts[k] += st.dbgAppendNs[k]; appendPartsRound[k][r] = st.dbgAppendNs[k] }
+        for (k in appendSubRound.indices) appendSubRound[k][r] = st.dbgAppendSubNs[k]
         if (r >= from) for (k in appendBytes.indices) appendBytes[k][r] = st.dbgAppendBytes[k]
         // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
         // Проход по всем спискам мира в главном потоке, пока воркеры спят: на S24 100k он удлинял простой перед шагом
@@ -304,7 +315,8 @@ fun main(args: Array<String>) {
     fun mean(a: LongArray) = a.copyOfRange(from, a.size).average() / 1e6
     val measured = rounds - from
     val quiet = med(quietNs)
-    println("EVENT мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds шаг без событий: медиана %.2f мс".format(quiet))
+    println("EVENT мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds шаг без событий: медиана %.2f мс".format(quiet) +
+        " (спящих организмов %d из %d)".format(st.sleep.asleepCount, st.organismCount))
     if (idleMs > 0) println("EVENT простой %d мс   шаг после: медиана %.2f, прибавка %.2f мс".format(idleMs, med(idleNs), med(idleNs) - quiet))
     if (busyMs > 0) println("EVENT занятость %d мс шаг после: медиана %.2f, прибавка %.2f мс (%d)".format(busyMs, med(busyNs), med(busyNs) - quiet, busySink and 1L))
     fun medCol(rows: Array<LongArray>, i: Int) = (from until rounds).map { rows[it][i] }.sorted().let { it[it.size / 2] } / 1e6
@@ -319,6 +331,8 @@ fun main(args: Array<String>) {
             counts.indices.joinToString("; ") { k -> "%s %d".format(counts[k], (from until rounds).map { rows[it][names.size + k] }.sorted()[(rounds - from) / 2]) }
         println("EVENT_LINKS шаг без событий (медианы): " + row(quietLinksR))
         println("EVENT_LINKS шаг после нового тела (медианы): " + row(afterLinksR))
+        println("EVENT_BROAD широкая фаза касаний за шаг (медианы): шаг без событий %.2f, шаг после нового тела %.2f мс".format(
+            med(quietBroadR), med(afterBroadR)))
     }
     println("EVENT_STAGES_MED дописывание тела (медианы по кругам) " + (0 until stages)
         .map { it to medCol(afterAppendStageR, it) - medCol(quietStageR, it) }.sortedByDescending { it.second }.take(6)
@@ -348,6 +362,16 @@ fun main(args: Array<String>) {
     println("EVENT_PARTS уплотнение " + compactNames.indices.joinToString("; ") { "%s %.2f".format(compactNames[it], compactParts[it] / 1e6 / measured) })
     if (partsOn) println("EVENT_PARTS дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], appendParts[it] / 1e6 / measured) })
     if (partsOn) println("EVENT_PARTS_MED дописывание " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_APPEND_PARTS[it], med(appendPartsRound[it])) })
+    if (subAppendOn) println("EVENT_SUBPARTS_MED дописывание " + DBG_APPEND_SUBPARTS.indices.joinToString("; ") { "%s %.3f".format(DBG_APPEND_SUBPARTS[it], med(appendSubRound[it])) })
+    // Только круги с крупными телами (не меньше 0.8 наибольшего среди измеренных): цена на клетку без примеси мелких тел.
+    run {
+        val sizeOf = IntArray(rounds) { bodies[pick(it, 1, grow, bodies.size)].count }
+        val big = (from until rounds).maxOf { sizeOf[it] }
+        val bigRounds = (from until rounds).filter { sizeOf[it] * 5 >= big * 4 }
+        fun medOf(a: LongArray) = bigRounds.map { a[it] }.sorted()[bigRounds.size / 2] / 1e6
+        println("EVENT_BIG крупные тела (клеток ≥ %d, кругов %d): вызов %.3f мс".format(big * 4 / 5, bigRounds.size, medOf(callNs[7])) +
+            (if (subAppendOn) "; " + DBG_APPEND_SUBPARTS.indices.joinToString("; ") { "%s %.3f".format(DBG_APPEND_SUBPARTS[it], medOf(appendSubRound[it])) } else ""))
+    }
     if (subOn) println("EVENT_SUBPARTS уплотнение " + DBG_COMPACT_SUBPARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_COMPACT_SUBPARTS[it], compactSub[it] / 1e6 / measured) })
     val transferred = transferOn && transferParts.any { it > 0L }
     if (blockOn && !transferred) println("EVENT_BLOCKPARTS уплотнение " + DBG_BLOCK_BUILD_PARTS.indices.joinToString("; ") { "%s %.2f".format(DBG_BLOCK_BUILD_PARTS[it], blockParts[it] / 1e6 / measured) })
@@ -364,6 +388,13 @@ fun main(args: Array<String>) {
     val callTotal = LongArray(rounds) { r -> appendBytes.sumOf { it[r] } }
     // Новое тело по кругам: время вызова, сборки мусора в нём (и КБ на ПК), частиц мира после круга не печатаем — он растёт
     // на тело за круг (удалённые лежат до уплотнения).
+    // С первого круга, с размером тела (01.12): тело круга r — номер pick(r, 1, …), то есть тела идут по кругу одно за другим,
+    // а размеры у них разные (showcase-30k: от десятков до тысяч клеток) — медиана вызова зависит от того, какие тела попали
+    // в прогон (ПК 30k: 40 кругов 2.0 мс, 200 кругов 0.49); сравнивать «до/после» — при одном числе кругов. Первые круги
+    // ещё и холоднее (JIT): у тех же тел через 90 кругов вызов в 2–3 раза быстрее, дальше — так же.
+    println("EVENT_APPEND_COLD вызов по кругам с первого, мс/клеток: " + (0 until rounds).joinToString(" ") {
+        "%.1f/%d".format(callNs[7][it] / 1e6, bodies[pick(it, 1, grow, bodies.size)].count)
+    })
     println("EVENT_APPEND_ROUNDS круг:мс/сборок${if (AllocProbe.on) "/КБ" else ""} " + (from until rounds).joinToString(" ") { r ->
         "%d:%.1f/%d".format(r, callNs[7][r] / 1e6, gcAppendRound[r]) + (if (AllocProbe.on) "/%d".format(callTotal[r] / 1024) else "")
     })

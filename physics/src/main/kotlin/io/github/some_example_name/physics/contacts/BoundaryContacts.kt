@@ -188,6 +188,10 @@ class BoundaryContacts(
      * вместе с пометками: за один тик к нему не прибавится и SUBSTEPS × n. На пары это не влияет, биты те же.
      * Нашла сессия rust-port 01.12.2026.
      */
+    /** Разбор: таймеры стадий мира включены (ставит solveTick); наносекунды широкой фазы за всё время — [dbgBroadNs]. */
+    internal var dbgTimeOn = false
+    var dbgBroadNs = 0L
+
     internal fun renewQueryMarks() {
         if (stamp > STAMP_RENEW_AT) { java.util.Arrays.fill(mark, 0); stamp = 0 }
         parallelCandidates?.renewMarks()
@@ -2559,7 +2563,12 @@ class BoundaryContacts(
         // Список пар обновляется раз в два подшага: за подшаг вершины сдвигаются намного меньше запаса
         // широкой фазы. Проверки касания, CCD и пробой идут каждый подшаг по готовому списку.
         // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
-        if (!skipCandidatesNow || !bpValid || !staticValid || pendingN > 0) updateCandidates(px, py, qx, qy, invMass)
+        if (!skipCandidatesNow || !bpValid || !staticValid || pendingN > 0) {
+            // Разбор (01.12.2026): сколько из «подготовки касаний» — широкая фаза; только при таймерах стадий (dbgTimeOn).
+            val t0 = if (dbgTimeOn) System.nanoTime() else 0L
+            updateCandidates(px, py, qx, qy, invMass)
+            if (t0 != 0L) dbgBroadNs += System.nanoTime() - t0
+        }
         // ПРОВЕРКА ПОЛНОТЫ СПИСКА: CT_BPCHECK=1. Полный перебор — ищем пары, которые
         // ПЕРЕКРЫЛИСЬ, но в списке кандидатов их нет. Таких быть не должно ни одной.
         if (optionBpCheck) {
@@ -4122,6 +4131,7 @@ class BoundaryContacts(
             var pa = IntArray(1024); var pb = IntArray(1024); var pn = 0
             for (i in 0 until n) {
                 if (maxR[i] <= 0.0f) continue
+                val first = pn
                 for (ox in -1..1) for (oy in -1..1) {
                     val s = slot(ck(cellX[i] + ox, cellY[i] + oy))
                     if (!tUsed[s]) continue
@@ -4140,17 +4150,20 @@ class BoundaryContacts(
                         pa[pn] = i; pb[pn] = j; pn++
                     }
                 }
-            }
-            // ПОРЯДОК ПАР КАНОНИЧЕСКИЙ: по меньшему номеру, потом по большему. Иначе он
-            // зависел бы от размера ячейки поиска, а тот — от наибольшего радиуса набора:
-            // у тела, дописанного в мир (appendBody), и у того же тела в мире, загруженном
-            // разом, строки пар покоя шли бы в разном порядке. Для физики порядок в строке
-            // безразличен (поиск пары линейный, состояния выставляются по паре), но
-            // оракул дописывания сравнивает состояние побитово.
-            run {
-                val keys = LongArray(pn) { (pa[it].toLong() shl 32) or pb[it].toLong() }
-                keys.sort()
-                for (p in 0 until pn) { pa[p] = (keys[p] ushr 32).toInt(); pb[p] = keys[p].toInt() }
+                // ПОРЯДОК ПАР КАНОНИЧЕСКИЙ: по меньшему номеру, потом по большему. Иначе он
+                // зависел бы от размера ячейки поиска, а тот — от наибольшего радиуса набора:
+                // у тела, дописанного в мир (appendBody), и у того же тела в мире, загруженном
+                // разом, строки пар покоя шли бы в разном порядке. Для физики порядок в строке
+                // безразличен (поиск пары линейный, состояния выставляются по паре), но
+                // оракул дописывания сравнивает состояние побитово.
+                // Меньший номер — i, и он растёт с внешним циклом, а каждый j найден не больше одного раза (частица — в одной
+                // ячейке): хватает упорядочить соседей самого i. Прежде все пары сортировались одним массивом ключей
+                // (01.12.2026: ПК, тела ~950 клеток, «пары: запекание» 0.32 мс из 2.3 вызова) — порядок тот же.
+                for (x in first + 1 until pn) {
+                    val v = pb[x]; var y = x - 1
+                    while (y >= first && pb[y] > v) { pb[y + 1] = pb[y]; y-- }
+                    pb[y + 1] = v
+                }
             }
             val start = IntArray(n + 1)
             for (p in 0 until pn) { start[pa[p] + 1]++; start[pb[p] + 1]++ }
@@ -4158,12 +4171,22 @@ class BoundaryContacts(
             val fill = start.copyOf()
             val other = IntArray(2 * pn); val mirror = IntArray(2 * pn)
             val d2 = FloatArray(2 * pn); val dist = FloatArray(2 * pn); val ever = BooleanArray(2 * pn)
+            // Связана ли пара — совместным проходом: пары идут по возрастанию (i, j), ключи связей i·1000003 + j — тоже по
+            // возрастанию, пока номера меньше 1000003, так что ответ тот же, что двоичным поиском на каждую пару. Набор
+            // крупнее (мир на миллион частиц целиком) — прежний поиск: там ключ уже не растёт вместе с парой.
+            val walk = n < 1000003
+            val linkedN = everLinked.keyCount
+            var lk = 0
             for (p in 0 until pn) {
                 val i = pa[p]; val j = pb[p]
                 val dx = (restX[i] - restX[j]).toFloat()
                 val dy = (restY[i] - restY[j]).toFloat()
                 val q = dx * dx + dy * dy
-                val e = everLinked.contains(i.toLong() * 1000003L + j.toLong())
+                val pairKey = i.toLong() * 1000003L + j.toLong()
+                val e = if (walk) {
+                    while (lk < linkedN && everLinked.keyAt(lk) < pairKey) lk++
+                    lk < linkedN && everLinked.keyAt(lk) == pairKey
+                } else everLinked.contains(pairKey)
                 val si = fill[i]++; val sj = fill[j]++
                 other[si] = j; other[sj] = i
                 mirror[si] = sj; mirror[sj] = si

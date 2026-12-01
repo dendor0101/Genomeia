@@ -19,6 +19,10 @@ class LinkedPairs private constructor(private val keys: LongArray, private val s
 
     fun contains(key: Long): Boolean = java.util.Arrays.binarySearch(keys, 0, size, key) >= 0
 
+    /** Число ключей и ключ по месту — по возрастанию: совместный проход с другим упорядоченным списком (запекание пар покоя). */
+    internal val keyCount: Int get() = size
+    internal fun keyAt(k: Int): Long = keys[k]
+
     /** Эти пары и [other] вместе (мир дописал тело — его пары с большими номерами). */
     fun plus(other: LinkedPairs): LinkedPairs {
         val m = other.size

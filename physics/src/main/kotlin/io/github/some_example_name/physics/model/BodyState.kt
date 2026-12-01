@@ -1110,6 +1110,13 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var dbgAllocProbe: AllocProbe? = null
     val dbgAppendBytes = LongArray(DBG_APPEND_PARTS.size)
 
+    /**
+     * Мельче внутри частей дописывания (01.12.2026, A21s 30k: вызов 4.6 мс на тело ~400 клеток — куда уходит): наносекунды
+     * последнего вызова по [DBG_APPEND_SUBPARTS]; отсчёт — от прошлой метки внутри части (appendSubLap) или её начала.
+     */
+    val dbgAppendSubNs = LongArray(DBG_APPEND_SUBPARTS.size)
+    internal var dbgAppendSubT = 0L
+
     /** Свой интерфейс, а не java.util.function: на Android до API 24 его нет (игра — с API 21). */
     fun interface AllocProbe { fun bytes(): Long }
 
