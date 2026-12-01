@@ -125,8 +125,7 @@ object DISimulationContainer : DIContext, Disposable {
     )
     override val neuralLinkEntity = NeuralLinkEntity(
         5_000,
-        cellEntity = cellEntity,
-        isEditor = false
+        cellEntity = cellEntity
     )
 
     /** Треугольники тел по аренам организмов, см. TriangleEntity. */
