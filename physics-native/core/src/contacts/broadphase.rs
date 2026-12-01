@@ -4,13 +4,51 @@
 //! слияние пока в одном потоке (в Kotlin — ParallelReinsert, ParallelPairs; биты те же).
 
 use super::helpers::PairKeyBuffer;
-use super::parallel_broadphase::PARALLEL_QUERY_MIN;
+use super::parallel_broadphase::{PARALLEL_QUERY_MIN, STAMP_RENEW_AT};
 use crate::solver::blocks::{SCOPE_ALL, SCOPE_WORLD};
 use super::parallel_prepare::PARALLEL_PAIRS_MIN;
 use super::{BoundaryContacts, ContactCtx};
 use crate::jmath::sqrtf;
 
 impl BoundaryContacts {
+    /// `renewQueryMarks` (Kotlin 3bcfb151; нашла сессия rust-port 01.12.2026). Номер прохода поиска пар (`stamp` у мира и
+    /// копий островов, у воркеров — в ParallelCandidates) растёт на каждую вершину запроса и на большом мире проходит круг
+    /// i32 за часы игры; тогда он совпадает со старой пометкой соседа, и пара пропадает (в параллельном поиске — ещё и
+    /// по-разному от прогона к прогону: воркеры разбирают куски как успеют). Раз в тик, в главном потоке до островов (копии
+    /// островов делят с миром массив пометок), номер за половиной i32 обнуляется вместе с пометками: за один тик к нему не
+    /// прибавится и SUBSTEPS × n. На пары это не влияет — биты те же.
+    pub fn renew_query_marks(&mut self) {
+        if self.stamp > STAMP_RENEW_AT {
+            self.mark.fill(0);
+            self.stamp = 0;
+        }
+        if let Some(p) = self.parallel_candidates.as_mut() {
+            p.renew_marks();
+        }
+    }
+
+    /// Для сверки переполнения (RustQueryStampRenewTest): пометки и номер прохода мира и воркеров.
+    pub fn dbg_set_query_stamp(&mut self, mark: i32, stamp: i32) {
+        self.mark.fill(mark);
+        self.stamp = stamp;
+        if let Some(p) = self.parallel_candidates.as_mut() {
+            p.dbg_set_stamps(mark, stamp);
+        }
+    }
+
+    /// Для сверки переполнения: [k] = 0 — мир, 1.. — воркеры параллельного поиска; (номер, наибольшая пометка).
+    pub fn dbg_query_stamp(&self, k: usize) -> Option<(i32, i32)> {
+        if k == 0 {
+            return Some((self.stamp, self.mark.iter().copied().max().unwrap_or(0)));
+        }
+        let p = self.parallel_candidates.as_ref()?;
+        if k - 1 < p.worker_count() {
+            Some(p.dbg_stamp(k - 1))
+        } else {
+            None
+        }
+    }
+
     #[inline]
     pub(crate) fn pack_key(lo: i32, hi: i32, near: bool) -> i64 {
         ((((lo as i64) << 32) | hi as i64) << 1) | if near { 1 } else { 0 }
@@ -348,8 +386,10 @@ impl BoundaryContacts {
         if removed_mover || self.pend_added_n > 0 {
             self.pend_added[..self.pend_added_n].sort_unstable();
             let total = self.mover_count + self.pend_added_n;
+            // Черновики широкой фазы — с запасом и без копии (crate::capacity::fit_scratch; 01.12.2026: прежде точно по числу
+            // вершин контура — новый массив при каждом новом теле).
             if self.scratch_ids.len() < total {
-                self.scratch_ids = vec![0; total.max(self.vert_count)];
+                crate::capacity::fit_scratch(&mut self.scratch_ids, total.max(self.vert_count), 0);
             }
             let (mut i, mut j, mut o) = (0usize, 0usize, 0usize);
             while i < self.mover_count || j < self.pend_added_n {
@@ -381,7 +421,7 @@ impl BoundaryContacts {
         }
         let mc = self.moved_count;
         if self.scratch_ids.len() < mc + pm {
-            self.scratch_ids = vec![0; (mc + pm).max(self.vert_count)];
+            crate::capacity::fit_scratch(&mut self.scratch_ids, (mc + pm).max(self.vert_count), 0);
         }
         let (mut i, mut j, mut o) = (0usize, 0usize, 0usize);
         while i < mc || j < pm {
@@ -401,7 +441,8 @@ impl BoundaryContacts {
             o += 1;
         }
         if self.moved.len() < o {
-            self.moved = vec![0; o.max(self.vert_count)];
+            // Прежнее содержимое moved уже слито в scratch_ids выше.
+            crate::capacity::fit_scratch(&mut self.moved, o.max(self.vert_count), 0);
         }
         self.moved[..o].copy_from_slice(&self.scratch_ids[..o]);
         self.moved_count = o;
@@ -495,9 +536,7 @@ impl BoundaryContacts {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn update_candidates(&mut self, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32], inv_mass: &[f32], ctx: &ContactCtx) {
         let full = !self.bp_valid || !self.static_valid || self.bp_margin <= 0.0 || self.opt_bp_margin < 0.0;
-        if self.moved.len() < self.vert_count {
-            self.moved = vec![0; self.vert_count];
-        }
+        crate::capacity::fit_scratch(&mut self.moved, self.vert_count, 0);
         self.moved_count = 0;
         let mut local = false;
         if full {
@@ -512,9 +551,7 @@ impl BoundaryContacts {
                     self.is_mover[v] = false;
                 }
             }
-            if self.movers.len() < self.vert_count {
-                self.movers = vec![0; self.vert_count];
-            }
+            crate::capacity::fit_scratch(&mut self.movers, self.vert_count, 0);
             self.mover_count = 0;
             for a in 0..self.vert_count {
                 let v = self.verts[a];

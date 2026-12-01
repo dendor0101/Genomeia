@@ -38,8 +38,11 @@ fun main(args: Array<String>) {
     require(bodies.size >= 3) { "нужно хотя бы три тела: растущее, удаляемое и прочие" }
     RustEngine.preferRust = engine == "rust"
     val pool = if (workers > 1) PhysicsWorkers.shared(workers) else null
-    val world = PhysicsWorld(PhysicsConfig(DemoSettings.fromEnvironment().snapshot()), workers = pool,
-        scale = WorldScale.of(bodies[0]))
+    // Режим островов (как у EventCostBench, 01.12.2026): ISLANDS=0/1/auto из окружения (или -Dislands=…). Без ключа —
+    // режим мира по умолчанию, который выбирается по замеру времени.
+    val config = DemoSettings.fromEnvironment().snapshot().toMutableMap()
+    (System.getenv("ISLANDS") ?: System.getProperty("islands"))?.let { config["ISLANDS"] = it }
+    val world = PhysicsWorld(PhysicsConfig(config), workers = pool, scale = WorldScale.of(bodies[0]))
     check(world.isRustEngine == (engine == "rust")) { "мир не на движке $engine (${io.github.some_example_name.physics.rust.RustPhysics.loadError})" }
     if (engine == "rust") pool?.shutdown()
     val st = world.state
@@ -56,6 +59,23 @@ fun main(args: Array<String>) {
     for (i in 0 until st.n) { if (st.px[i] < minX) minX = st.px[i]; if (st.px[i] > maxX) maxX = st.px[i]; if (st.py[i] > maxY) maxY = st.py[i] }
     val freeRadius = st.radius[0]
     var lastFree = -1
+    // ГДЕ СТАВИТЬ КОПИЮ ТЕЛА (EVENT_NEW_AT, как у EventCostBench основной сессии, 01.12.2026): home — по описанию, то
+    // есть прямо поверх прежнего экземпляра (в порядке mid тот удаляется только после шага — два наложенных тела дают в
+    // этом шаге глубокие касания, гибель и разрывы: прибавка к шагу — артефакт стенда); side — в зеркальную сцену справа
+    // (сдвиг — ширина сцены плюс 8 радиусов), следующая копия того же тела — обратно на своё место.
+    val newAt = (args.getOrNull(5) ?: System.getenv("EVENT_NEW_AT") ?: "home").lowercase()
+    require(newAt == "home" || newAt == "side") { "EVENT_NEW_AT: home или side, а не $newAt" }
+    val sideDx = (maxX - minX) + 8f * freeRadius
+    val away = BooleanArray(bodies.size)
+    fun copyOf(k: Int): BodyDefinition {
+        if (newAt == "home") return bodies[k]
+        val b = bodies[k]
+        val wasAway = away[k]
+        away[k] = !wasAway
+        if (wasAway) return b
+        return BodyDefinition(FloatArray(b.count) { b.x[it] + sideDx }, b.y, b.radius, b.isBone, b.isMuscle, b.linkA, b.linkB,
+            b.triA, b.triB, b.triC, b.triRestArea2, b.boneClusters, b.muscleClusters, b.scale, b.linkRetireStart, b.linkRetireCells)
+    }
 
     val names = arrayOf("гибель клетки", "разрыв связи", "рождение клетки", "свободная +", "свободная −",
         "удаление тела", "уплотнение", "дописывание тела")
@@ -74,9 +94,13 @@ fun main(args: Array<String>) {
     // уплотнении нет, и её части остаются от прошлой — печатаются, только если переноса не было (как у EventCostBench).
     val transferParts = LongArray(io.github.some_example_name.physics.DBG_BLOCK_TRANSFER_PARTS.size)
     var compactMeasured = 0
+    // Уплотнение (как у EventCostBench, 01.12.2026): по умолчанию стенд уплотняет мир явно на каждом круге, и новое тело
+    // в порядке old всегда идёт сразу после уплотнения. EVENT_COMPACT=auto: мир уплотняется сам по доле удалённых
+    // (removeBody, 1/4), как в игре, где уплотнение редкое.
+    val autoCompact = (System.getenv("EVENT_COMPACT") ?: System.getProperty("event.compact")) == "auto"
     fun compactTimed(r: Int): Long {
         var done = false
-        val ns = timeOf { if (world.removedParticles > 0) { world.compact(); done = true } }
+        val ns = timeOf { if (!autoCompact && world.removedParticles > 0) { world.compact(); done = true } }
         if (done && r >= from) {
             compactMeasured++
             for (k in compactParts.indices) compactParts[k] += world.compactPartNs(k)
@@ -86,11 +110,51 @@ fun main(args: Array<String>) {
         }
         return ns
     }
+    // Стадии шага у Rust (01.12.2026, задача «ускорить новое тело»: что в шаге после события идёт по всему миру) — суммы
+    // по кругам после прогрева для шага без событий и шагов после разрыва, нового тела и уплотнения; плюс время раскраски
+    // наборов за шаг (операция 162). У Kotlin стадий здесь нет (свои таймеры — в EventCostBench).
+    val stepNames = arrayOf("мышцы и множители", "начало тика", "острова", "блоки", "касания", "прочее подшагов",
+        "после подшагов", "рамка")
+    val stepOn = world.stepPartNs(0) >= 0
+    // «после простоя» — шаг после паузы главного потока без события (EVENT_IDLE_MS, ниже): контроль к шагу после нового тела.
+    val stepCats = arrayOf("тишина", "после разрыва", "после дописывания", "после уплотнения", "после простоя")
+    val stepSums = Array(stepCats.size) { LongArray(stepNames.size + 1) }
+    // Части касаний подшагов (операция 162, стадии 9–15; 01.12.2026: что в касаниях шага после нового тела дороже тишины).
+    val ctNames = arrayOf("prepare", "из него широкая фаза", "сон", "импульс касаний", "кости", "решение",
+        "гибель, пробой и контур")
+    val ctSums = Array(stepCats.size) { LongArray(ctNames.size) }
+    // Время по подшагам (операция 167; 01.12.2026, совет основной сессии): работа по новому телу сидит в первом подшаге, а
+    // простой воркеров перед шагом тянется по нескольким. Печать — первые SUB_SHOWN подшагов и сумма остальных.
+    // По кругам, чтобы печатать медиану: в круге с ростом ёмкости средние раздуваются (совет основной сессии).
+    val subRounds = Array(stepCats.size) { Array(rounds) { LongArray(32) } }
+    var subCount = 0
+    fun stepTimed(r: Int, cat: Int): Long {
+        val c0 = if (stepOn) world.stepPartNs(8) else 0L
+        val ns = timeOf { world.step() }
+        if (stepOn && r >= from) {
+            val s = stepSums[cat]
+            for (k in stepNames.indices) s[k] += world.stepPartNs(k)
+            s[stepNames.size] += world.stepPartNs(8) - c0
+            for (k in ctNames.indices) ctSums[cat][k] += world.stepPartNs(9 + k)
+            for (k in 0 until 32) {
+                val t = world.substepNs(k)
+                subRounds[cat][r][k] = t
+                if (t > 0 && k + 1 > subCount) subCount = k + 1
+            }
+        }
+        return ns
+    }
+    // ПРОСТОЙ БЕЗ СОБЫТИЯ (EVENT_IDLE_MS, как у EventCostBench основной сессии; 01.12.2026): после шага без событий главный
+    // поток спит столько же, сколько длится вызов нового тела, и шаг после такого простоя меряется отдельно — сколько в
+    // «шаге после нового тела» стоит само пробуждение воркеров (на телефоне они паркуются), а не физика события.
+    val idleMs = (System.getenv("EVENT_IDLE_MS") ?: System.getProperty("event.idleMs"))?.toIntOrNull() ?: 0
+    val idleNs = LongArray(rounds)
     var hash = CrowdScene.HASH_SEED
     repeat(5) { world.step() }
     for (r in 0 until rounds) {
         world.step()
-        quietNs[r] = timeOf { world.step() }
+        quietNs[r] = stepTimed(r, 0)
+        if (idleMs > 0) { Thread.sleep(idleMs.toLong()); idleNs[r] = stepTimed(r, 4) }
 
         val kd = pickBody(r, 0, grow, bodies.size)
         val first = world.bodyFirst(ids[kd]); val count = world.bodyCount(ids[kd])
@@ -101,7 +165,7 @@ fun main(args: Array<String>) {
         val ec = world.edgeCount
         var e = ((r.toLong() * 104729L) % ec).toInt()
         for (guard in 0 until ec) { if (!world.isEdgeDead(e)) break; e = (e + 1) % ec }
-        callNs[1][r] = timeOf { if (!world.isEdgeDead(e)) world.killEdge(e) }; afterNs[1][r] = timeOf { world.step() }
+        callNs[1][r] = timeOf { if (!world.isEdgeDead(e)) world.killEdge(e) }; afterNs[1][r] = stepTimed(r, 1)
 
         if (nextBirth < order.size) {
             val c = world.bodyFirst(ids[grow]) + order[nextBirth++]
@@ -120,18 +184,20 @@ fun main(args: Array<String>) {
             // Копия тела kr — пока в списках записи погибших этого круга; потом прежний экземпляр удаляется, и мир
             // уплотняется, если набралось.
             var fresh = -1
-            callNs[7][r] = timeOf { fresh = world.addBody(bodies[kr]) }
+            val copy = copyOf(kr)
+            callNs[7][r] = timeOf { fresh = world.addBody(copy) }
             if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
-            afterNs[7][r] = timeOf { world.step() }
+            afterNs[7][r] = stepTimed(r, 2)
             callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
             ids[kr] = fresh
-            callNs[6][r] = compactTimed(r); afterNs[6][r] = timeOf { world.step() }
+            callNs[6][r] = compactTimed(r); afterNs[6][r] = stepTimed(r, 3)
         } else {
             callNs[5][r] = timeOf { world.removeBody(ids[kr]) }; afterNs[5][r] = timeOf { world.step() }
-            callNs[6][r] = compactTimed(r); afterNs[6][r] = timeOf { world.step() }
-            callNs[7][r] = timeOf { ids[kr] = world.addBody(bodies[kr]) }
+            callNs[6][r] = compactTimed(r); afterNs[6][r] = stepTimed(r, 3)
+            val copy = copyOf(kr)
+            callNs[7][r] = timeOf { ids[kr] = world.addBody(copy) }
             if (r >= from) for (k in appendParts.indices) appendParts[k] += world.appendPartNs(k)
-            afterNs[7][r] = timeOf { world.step() }
+            afterNs[7][r] = stepTimed(r, 2)
         }
 
         hash = CrowdScene.hash(hash, st.n, st.px, st.py, st.vx, st.vy)
@@ -140,7 +206,8 @@ fun main(args: Array<String>) {
     fun med(a: LongArray) = a.copyOfRange(from, a.size).sorted().let { it[it.size / 2] } / 1e6
     fun worst(a: LongArray) = a.copyOfRange(from, a.size).max() / 1e6
     val quiet = med(quietNs)
-    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds порядок=${if (midAppend) "mid" else "old"} шаг без событий: медиана %.2f мс".format(quiet))
+    println("EVENT движок=$engine мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds порядок=${if (midAppend) "mid" else "old"} копия=$newAt уплотнение=${if (autoCompact) "auto" else "явное"} острова=${config["ISLANDS"] ?: "по умолчанию"} простой=${idleMs}мс шаг без событий: медиана %.2f мс".format(quiet))
+    if (idleMs > 0) println("EVENT простой %d мс   шаг после: медиана %.2f, прибавка %.2f мс".format(idleMs, med(idleNs), med(idleNs) - quiet))
     for (k in names.indices) {
         println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
             names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))
@@ -161,6 +228,23 @@ fun main(args: Array<String>) {
         println("EVENT_TRANSFERPARTS уплотнение " + tr.indices.joinToString("; ") { "%s %.2f".format(tr[it], transferParts[it] / 1e6 / cm) })
     } else {
         println("EVENT_BLOCKPARTS уплотнение " + blk.indices.joinToString("; ") { "%s %.2f".format(blk[it], blockParts[it] / 1e6 / cm) })
+    }
+    if (stepOn) for ((ci, cat) in stepCats.withIndex()) {
+        val s = stepSums[ci]
+        println("EVENT_STEPPARTS $cat " + stepNames.indices.joinToString("; ") { "%s %.2f".format(stepNames[it], s[it] / 1e6 / measured) } +
+            "; раскраска %.2f".format(s[stepNames.size] / 1e6 / measured))
+    }
+    if (stepOn) for ((ci, cat) in stepCats.withIndex()) {
+        val s = ctSums[ci]
+        println("EVENT_STEPCT $cat " + ctNames.indices.joinToString("; ") { "%s %.2f".format(ctNames[it], s[it] / 1e6 / measured) })
+    }
+    // По подшагам: медиана по кругам времени подшага, мс (у «после простоя» — только при EVENT_IDLE_MS).
+    if (stepOn && subCount > 0) for ((ci, cat) in stepCats.withIndex()) {
+        val rs = subRounds[ci]
+        if ((from until rounds).all { r -> rs[r].all { it == 0L } }) continue
+        println("EVENT_SUBSTEPS $cat " + (0 until subCount).joinToString(" ") { k ->
+            "%.2f".format(med(LongArray(rounds) { r -> rs[r][k] }))
+        })
     }
     println("EVENT_HASH %016x".format(hash))
 }

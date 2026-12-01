@@ -809,13 +809,8 @@ impl BodyState {
             self.pass_chunk_cache.build(s.all_span_count, &s.all_span_start, &s.all_span_end, &self.organism_of, &s.last);
             self.pass_chunk_cache.mark_built(sv, slv, n);
         }
-        if self.vel_touch_stamp.len() < n {
-            self.vel_touch_stamp = vec![0; n];
-            self.vel_touch_list = vec![0; n];
-        }
-        if self.vel_bone_stamp.len() < self.rigid_bones.len() {
-            self.vel_bone_stamp = vec![0; self.rigid_bones.len()];
-        }
+        // С запасом, как в mark_velocity_touched (Kotlin 3b257b7e, 01.12.2026).
+        self.fit_velocity_touch();
         if self.org_sleep_drift2.len() < n {
             self.org_sleep_drift2 = vec![0.0; n];
             self.sleep_anchor_x = vec![0.0; n];

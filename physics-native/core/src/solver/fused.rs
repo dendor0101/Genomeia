@@ -151,25 +151,39 @@ impl BodyState {
         self.drag_id < 0 && self.grip_count_now() == 0 && self.environment.gravity_y == 0.0
     }
 
+    /// Отметки скоростей под нынешнее число частиц и костей — с запасом (Kotlin 3b257b7e, 01.12.2026; прежде точно по n:
+    /// новые массивы на первом шаге после каждого нового тела). Отметки сравниваются с номером прохода, который только
+    /// растёт, поэтому прежние значения у новых мест и за n безвредны; список читается до vel_touch_n.
+    pub(crate) fn fit_velocity_touch(&mut self) {
+        let n = self.n;
+        if self.vel_touch_stamp.len() < n {
+            crate::capacity::grow_particles(&mut self.vel_touch_stamp, n, 0);
+            crate::capacity::grow_particles(&mut self.vel_touch_list, n, 0);
+        }
+        let bones = self.rigid_bones.len();
+        if self.vel_bone_stamp.len() < bones {
+            self.vel_bone_stamp.resize(bones, 0);
+        }
+    }
+
     /// `markVelocityTouched`: частицы, чью скорость изменит отскок этого подшага, — контакты и их кости целиком.
     pub fn mark_velocity_touched(&mut self) {
-        if self.vel_touch_stamp.len() < self.n {
-            self.vel_touch_stamp = vec![0; self.n];
-            self.vel_touch_list = vec![0; self.n];
-        }
-        if self.vel_bone_stamp.len() < self.rigid_bones.len() {
-            self.vel_bone_stamp = vec![0; self.rigid_bones.len()];
-        }
+        self.fit_velocity_touch();
         self.vel_touch_pass = self.vel_touch_pass.wrapping_add(1);
         self.vel_touch_n = 0;
-        if !self.contacts_on || self.contacts_stale {
+        if !self.contacts_on {
             return;
         }
         let ct = match self.contacts.take() {
             Some(ct) => ct,
             None => return,
         };
+        // После гибели в этом подшаге касания задетых организмов отскок пропускает — и отмечать их частицы незачем.
+        let stale = ct.stale_on;
         for k in 0..ct.contact_count() {
+            if stale && ct.stale_contact(k, &self.organism_of) {
+                continue;
+            }
             self.mark_touched(ct.contact_i(k) as usize);
             self.mark_touched(ct.contact_j(k) as usize);
         }

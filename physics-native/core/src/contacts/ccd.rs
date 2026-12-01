@@ -101,6 +101,16 @@ impl BoundaryContacts {
         0.5f32 * sqrtf(max_len2)
     }
 
+    /// Границы отсева пробоя на нынешнее число частиц — нули на всю длину, как у новых массивов прежде, но в прежнем
+    /// выделении с запасом (новое тело: без свежих страниц на весь мир, 01.12.2026).
+    pub(crate) fn reset_pierce_bounds(&mut self) {
+        let n = self.n;
+        for a in [&mut self.pierce_reach, &mut self.pierce_move] {
+            a.clear();
+            crate::capacity::grow_particles(a, n, 0.0);
+        }
+    }
+
     /// `pierceBoundsRange`: границы отсева для подвижных вершин movers[from, to). Каждая вершина пишет только свои ячейки.
     pub(crate) fn pierce_bounds_range(&mut self, from: usize, to: usize, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32]) {
         for a in from..to {
@@ -178,8 +188,7 @@ impl BoundaryContacts {
             return;
         }
         if self.pierce_reach.len() < self.n {
-            self.pierce_reach = vec![0.0; self.n];
-            self.pierce_move = vec![0.0; self.n];
+            self.reset_pierce_bounds();
         }
         // По воркерам (`ParallelPierce`): куски пар копят рёбра у себя, склейка — в порядке кусков.
         if let Some(w) = self.prepare_workers(self.pair_n) {

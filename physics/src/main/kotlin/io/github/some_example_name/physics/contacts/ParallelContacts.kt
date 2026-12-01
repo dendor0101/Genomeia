@@ -380,6 +380,21 @@ internal class ParallelCandidates(private val ct: BoundaryContacts, val workers:
         for (w in marks.indices) if (marks[w].size < n) marks[w] = marks[w].copyOf(grownCapacity(marks[w].size, n))
     }
 
+    /** Номер воркера за половиной Int — его пометки с нуля (BoundaryContacts.renewQueryMarks, главный поток, вне поиска). */
+    fun renewMarks() {
+        for (w in marks.indices) if (stamps[w * 16] > BoundaryContacts.STAMP_RENEW_AT) {
+            java.util.Arrays.fill(marks[w], 0); stamps[w * 16] = 0
+        }
+    }
+
+    /** Для оракула переполнения: пометки и номера всех воркеров. */
+    internal fun dbgSetStamps(markValue: Int, stampValue: Int) {
+        for (w in marks.indices) { java.util.Arrays.fill(marks[w], markValue); stamps[w * 16] = stampValue }
+    }
+
+    /** Для оракула переполнения: (номер, наибольшая пометка) воркера [w]. */
+    internal fun dbgStamp(w: Int): IntArray = intArrayOf(stamps[w * 16], marks[w].maxOrNull() ?: 0)
+
     fun run(w: PhysicsWorkers, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
         this.px = px; this.py = py; this.qx = qx; this.qy = qy
         val count = ct.movedCount

@@ -34,7 +34,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun addBody(definition: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null): Int =
         send(1, definition, born, boneOn)
 
-    private fun send(mode: Int, d: BodyDefinition, born: BooleanArray?, boneOn: BooleanArray?): Int {
+    private fun send(mode: Int, def: BodyDefinition, born: BooleanArray?, boneOn: BooleanArray?): Int {
+        // Rust берёт длины массивов: описание мира с запасом ёмкости (BodyDefinition.appended) — точной копией.
+        val d = def.exact()
         fun flat(c: Array<IntArray>) = IntArray(c.sumOf { it.size }).also { out ->
             var at = 0; for (cl in c) { cl.copyInto(out, at); at += cl.size }
         }
@@ -56,9 +58,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun reset() { call(30) }
     fun digest(): ByteArray = RustPhysics.worldDigest(handle)
 
-    /** Копия массива частиц в [out]: 0 — x, 1 — y, 2 — vx, 3 — vy. */
-    fun read(which: Int, out: FloatArray = FloatArray(particleCount)): FloatArray {
-        RustPhysics.worldRead(handle, which, out); return out
+    /** Копия массива частиц в [out]: 0 — x, 1 — y, 2 — vx, 3 — vy; частицы с [from] — на свои места (новое тело). */
+    fun read(which: Int, out: FloatArray = FloatArray(particleCount), from: Int = 0): FloatArray {
+        RustPhysics.worldRead(handle, which, out, from); return out
     }
 
     // --- входы тика (коды операций — функция call в physics-native/jni/src/lib.rs) ---
@@ -196,8 +198,8 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun setCellScaleFlags(on: Boolean, moving: Boolean) { call(45, a = if (on) 1.0 else 0.0, b = if (moving) 1.0 else 0.0) }
     /** Цели мышц клеток целиком (мост пишет их прямо в зеркало, WorldPhysics.syncOrganismFast). */
     fun adoptCellScaleTargets(values: FloatArray) = RustPhysics.worldAdopt(handle, 15, values)
-    fun readBools(which: Int, out: BooleanArray) = RustPhysics.worldReadBools(handle, which, out)
-    fun readInts(which: Int, out: IntArray) = RustPhysics.worldReadInts(handle, which, out)
+    fun readBools(which: Int, out: BooleanArray, from: Int = 0) = RustPhysics.worldReadBools(handle, which, out, from)
+    fun readInts(which: Int, out: IntArray, from: Int = 0) = RustPhysics.worldReadInts(handle, which, out, from)
     fun readCell(i: Int, outF: FloatArray, outI: IntArray) = RustPhysics.worldReadCell(handle, i, outF, outI)
     /** Вопросы к топологии (PhysicsWorld.liveDegree, neighborCount, neighbor) и к временным связям. */
     fun liveDegree(cell: Int): Int = call(140, cell).toInt()
@@ -240,6 +242,23 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun setConHold(c: Int, value: Int) { call(153, c, value) }
     fun setTriHold(t: Int, value: Int) { call(154, t, value) }
     fun setConGrowTarget(c: Int, size: Int, value: Float) { call(155, c, size, value.toDouble()) }
+    /** Возраст дорастания и волокно записи [c] — в пределах длины массива (тесты закона нового тела, договор ABI 17). */
+    fun setConGrowAge(c: Int, value: Int) { call(163, c, value) }
+    fun setConFiber(c: Int, value: Float) { call(164, c, a = value.toDouble()) }
+    /** Переполнение номера прохода поиска пар (сверка RustQueryStampRenewTest, договор ABI 17): пометки и номер мира и воркеров. */
+    fun dbgSetQueryStamp(markValue: Int, stampValue: Int) { call(165, markValue, stampValue) }
+    /** (номер, наибольшая пометка) мира, затем каждого воркера параллельного поиска. */
+    fun dbgQueryStamps(): List<IntArray> {
+        val out = ArrayList<IntArray>()
+        var k = 0
+        while (true) {
+            val s = call(166, k, 0)
+            if (s < 0) break
+            out.add(intArrayOf(s.toInt(), call(166, k, 1).toInt()))
+            k++
+        }
+        return out
+    }
 
     /** Наносекунды части [k] последнего дописывания тела (части — DBG_APPEND_PARTS; PhysicsWorld.appendPartNs). */
     fun appendPartNs(k: Int): Long = call(156, k).toLong()
@@ -255,6 +274,11 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
 
     /** Части последнего переноса блоков при уплотнении (DBG_BLOCK_TRANSFER_PARTS; PhysicsWorld.blockTransferPartNs). */
     fun blockTransferPartNs(k: Int): Long = call(161, k).toLong()
+
+    /** Стадии последнего тика (0–7) и время раскраски с начала процесса (8) — стенд цены событий, только Rust. */
+    fun stepPartNs(k: Int): Long = call(162, k).toLong()
+    /** Время подшага [k] последнего тика (договор ABI 18; PhysicsWorld.substepNs). */
+    fun substepNs(k: Int): Long = call(167, k).toLong()
 
     companion object {
         /**

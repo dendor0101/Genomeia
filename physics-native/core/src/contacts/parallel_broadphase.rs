@@ -21,6 +21,9 @@ use crate::solver::pool::{SharedMut, Workers};
 pub(crate) const PARALLEL_QUERY_MIN: usize = 64;
 /// Шаг номера прохода воркера в [ParallelCandidates::stamps]: 32 × 4 байта = 128, у каждого воркера своя пара линий.
 const STAMP_STRIDE: usize = 32;
+/// Номер прохода поиска пар выше этого — пометки с нуля в начале тика (`STAMP_RENEW_AT` Kotlin, 3bcfb151;
+/// BoundaryContacts::renew_query_marks).
+pub(crate) const STAMP_RENEW_AT: i32 = i32::MAX / 2;
 
 /// Буфер ключей куска в своих 128 байтах: счётчики соседних кусков не делят кэш-линий.
 #[repr(align(128))]
@@ -82,6 +85,47 @@ impl ParallelCandidates {
         }
     }
 
+    /// Пометки воркеров — под нынешнее число частиц, без нового помощника (Kotlin `growMarks`, 3b257b7e; 01.12.2026: прежде
+    /// помощник заводился заново при каждой смене числа частиц, то есть в первом шаге после каждого нового тела, — пометки
+    /// по воркерам на весь мир и заново растущие буферы кусков; A21s: широкая фаза этого шага +3 мс к тишине). Пометка
+    /// сравнивается с номером прохода своего воркера, который только растёт, поэтому прежние значения и нули на новых
+    /// местах одинаково безвредны: пары те же.
+    fn fit_particles(&mut self, n: usize) {
+        for m in self.marks.iter_mut() {
+            crate::capacity::fit_scratch(m, n, 0);
+        }
+        self.n = n;
+    }
+
+    /// `renewMarks`: номер воркера за [STAMP_RENEW_AT] — его пометки с нуля (BoundaryContacts::renew_query_marks, главный
+    /// поток, вне поиска).
+    pub(crate) fn renew_marks(&mut self) {
+        for w in 0..self.marks.len() {
+            let s = w * STAMP_STRIDE;
+            if self.stamps[s] > STAMP_RENEW_AT {
+                self.marks[w].fill(0);
+                self.stamps[s] = 0;
+            }
+        }
+    }
+
+    /// Для сверки переполнения (RustQueryStampRenewTest): пометки и номера всех воркеров.
+    pub(crate) fn dbg_set_stamps(&mut self, mark: i32, stamp: i32) {
+        for w in 0..self.marks.len() {
+            self.marks[w].fill(mark);
+            self.stamps[w * STAMP_STRIDE] = stamp;
+        }
+    }
+
+    /// Для сверки переполнения: (номер, наибольшая пометка) воркера [w].
+    pub(crate) fn dbg_stamp(&self, w: usize) -> (i32, i32) {
+        (self.stamps[w * STAMP_STRIDE], self.marks[w].iter().copied().max().unwrap_or(0))
+    }
+
+    pub(crate) fn worker_count(&self) -> usize {
+        self.workers
+    }
+
     /// `split`: части [0, n) поровну на 4·воркеров; возвращает их число.
     fn split(&mut self, n: usize) -> usize {
         let parts = 4 * self.workers;
@@ -105,7 +149,12 @@ impl ParallelCandidates {
 impl BoundaryContacts {
     fn take_parallel_candidates(&mut self, workers: usize) -> Box<ParallelCandidates> {
         match self.parallel_candidates.take() {
-            Some(p) if p.workers == workers && p.n == self.n => p,
+            Some(mut p) if p.workers == workers => {
+                if p.n != self.n {
+                    p.fit_particles(self.n);
+                }
+                p
+            }
             _ => Box::new(ParallelCandidates::new(workers, self.n)),
         }
     }

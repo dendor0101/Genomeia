@@ -43,14 +43,15 @@ object RustDigest {
             sec("cellDead") { writeBooleans(cellDead, n) }
             sec("cellUnborn") { writeBooleans(cellUnborn, n) }
             sec("inContact") { writeBooleans(inContact, n) }
-            sec("crushedCell") { writeBooleans(crushedCell, crushedCell.size) }
-            sec("contactPressure") { writeDoubles(contactPressure, contactPressure.size) }
-            sec("contactPressureN") { writeInts(contactPressureN, contactPressureN.size) }
-            sec("sleepAnchorX") { writeDoubles(sleepAnchorX, sleepAnchorX.size) }
-            sec("sleepAnchorY") { writeDoubles(sleepAnchorY, sleepAnchorY.size) }
-            sec("orgSleepDrift2") { writeDoubles(orgSleepDrift2, orgSleepDrift2.size) }
-            sec("tickJitterX") { writeDoubles(tickJitterX, tickJitterX.size) }
-            sec("tickJitterY") { writeDoubles(tickJitterY, tickJitterY.size) }
+            // Необязательные — с запасом ёмкости при новом теле (01.12.2026): живая длина, как была у них прежде (n или 0).
+            sec("crushedCell") { writeBooleans(crushedCell, minOf(crushedCell.size, n)) }
+            sec("contactPressure") { writeDoubles(contactPressure, minOf(contactPressure.size, n)) }
+            sec("contactPressureN") { writeInts(contactPressureN, minOf(contactPressureN.size, n)) }
+            sec("sleepAnchorX") { writeDoubles(sleepAnchorX, minOf(sleepAnchorX.size, n)) }
+            sec("sleepAnchorY") { writeDoubles(sleepAnchorY, minOf(sleepAnchorY.size, n)) }
+            sec("orgSleepDrift2") { writeDoubles(orgSleepDrift2, minOf(orgSleepDrift2.size, n)) }
+            sec("tickJitterX") { writeDoubles(tickJitterX, tickJitterN) }
+            sec("tickJitterY") { writeDoubles(tickJitterY, tickJitterN) }
             sec("cellScale") {
                 writeFloats(cellScale, minOf(n, cellScale.size)); writeFloats(cellScaleTarget, minOf(n, cellScaleTarget.size))
                 writeFloats(cellScaleEff, cellScaleEff.size); writeInts(cellScaleSrc, cellScaleSrc.size)
@@ -100,7 +101,7 @@ object RustDigest {
                 writeBooleans(conBoundary, cc); writeBooleans(conTendon, cc)
                 writeFloats(conCellScale, cc); writeFloats(conSoftness, cc)
                 writeBytes(conHold, minOf(conHold.size, cc)); writeDoubles(conGrowTarget, minOf(conGrowTarget.size, cc))
-                writeBytes(conGrowAge, minOf(conGrowAge.size, cc)); writeInts(conOfEdge, conOfEdge.size)
+                writeBytes(conGrowAge, minOf(conGrowAge.size, cc)); writeInts(conOfEdge, minOf(conOfEdge.size, baked.edgeCount))
             }
             sec("triangles") {
                 val tc = triCount
@@ -145,7 +146,7 @@ object RustDigest {
                 writeInts(jointA, s); writeInts(jointB, s); writeDoubles(jointRest, s); writeDoubles(jointCompliance, s)
                 writeBooleans(jointLive, s); writeInts(jointFree, jointFreeN); writeDoubles(jointWakeStrain, s)
             }
-            sec("growth") { writeFloats(contactRamp, contactRamp.size); writeInts(rampCells, rampN); writeInt(growStampNow) }
+            sec("growth") { writeFloats(contactRamp, contactRampN); writeInts(rampCells, rampN); writeInt(growStampNow) }
             sec("temp") {
                 writeInts(tempRetireStart, tempRetireStart.size); writeInts(tempRetireEdge, tempRetireEdge.size)
                 writeInts(tempRetireOther, tempRetireOther.size); writeBooleans(tempEdge, tempEdge.size)

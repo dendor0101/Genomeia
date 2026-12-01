@@ -5,15 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * УПАКОВКА ПО МЕСТУ = ПОЛНАЯ (задача «без пересборок мира», 28.11.2026), с тем, что новое тело наследует из хвоста
- * списков. Два одинаковых мира: в одном каждая упаковка полная (forceFullPacking — как до 28.11), в другом по месту.
+ * УПАКОВКА ПО МЕСТУ = ПОЛНАЯ (задача «без пересборок мира», 28.11.2026), и новое тело — со значениями по умолчанию.
+ * Два одинаковых мира: в одном каждая упаковка полная (forceFullPacking — как до 28.11), в другом по месту — её мёртвые
+ * записи доживают до полной упаковки по доле и переживают новые тела (закон нового тела 01.12.2026: перенумерации перед
+ * телом нет, DeferredPacking.kt).
  *
- * Полная упаковка оставляла за новой длиной значения записей на тик разрыва, и новое тело брало их себе: выдержку
- * пластики (conHold, triHold) и возраст дорастания. Чтобы эти значения что-то значили, между разрывом и новым телом
- * выдержка живых связей и треугольников переписывается — одинаково в обоих мирах, по ребру и номеру треугольника: у
- * упаковки по месту записи на местах будущего хвоста ещё живые и получают новые значения, у полной хвост уже отстал.
- * Сверяются выдержки всех живых записей по ребру и номеру треугольника сразу после нового тела и положения частиц
- * после шагов. Ошибка в хвосте (restoreTailCons, restoreTailTris) этот тест роняет.
+ * За новой длиной списков полная упаковка оставляет значения прежних хозяев мест, упаковка по месту — свои; до закона
+ * 01.12.2026 новое тело их наследовало (выдержку пластики conHold/triHold, возраст и цель дорастания, волокно). Чтобы
+ * остатки были ненулевыми и разными, между разрывом и новым телом выдержка живых записей переписывается — одинаково в
+ * обоих мирах, по ребру и номеру треугольника. Сверяются: значения по умолчанию у всех записей нового тела в обоих мирах,
+ * выдержки живых записей по ребру и номеру треугольника, положения частиц после шагов. Новое тело, взявшее остатки мест
+ * (мутант «без умолчаний в appendBody»), этот тест роняет.
  */
 class PackingTailOracleTest {
     private fun body(x0: Float, y0: Float, cols: Int, rows: Int): BodyDefinition = RustScenes.lattice(cols, rows, x0, y0)
@@ -50,7 +52,32 @@ class PackingTailOracleTest {
         }
     }
 
-    @Test fun tailInheritedByNewBodyMatchesFullPacking() {
+    /**
+     * Места за концом списков — заметным «мусором», одинаково в обоих мирах: так выглядят остатки прежних хозяев мест (сдвиг
+     * упаковки их не чистит). Сами по себе остатки там чаще нули — за шаг пластичность сбрасывает выдержку, — и тело, взявшее
+     * их вместо умолчаний, проверка бы не заметила.
+     */
+    private fun poisonTail(st: BodyState) {
+        if (st.conHold.size > st.conCount) java.util.Arrays.fill(st.conHold, st.conCount, st.conHold.size, 77.toByte())
+        if (st.conGrowAge.size > st.conCount) java.util.Arrays.fill(st.conGrowAge, st.conCount, st.conGrowAge.size, 77.toByte())
+        if (st.conGrowTarget.size > st.conCount) java.util.Arrays.fill(st.conGrowTarget, st.conCount, st.conGrowTarget.size, 9.9f)
+        if (st.conFiberC2.size > st.conCount) java.util.Arrays.fill(st.conFiberC2, st.conCount, st.conFiberC2.size, 0.37f)
+        if (st.triHold.size > st.triCount) java.util.Arrays.fill(st.triHold, st.triCount, st.triHold.size, 77.toByte())
+    }
+
+    /** Записи нового тела — места [con0, conCount) и [tri0, triCount) — со значениями по умолчанию (закон 01.12.2026). */
+    private fun assertDefaults(label: String, st: BodyState, con0: Int, tri0: Int) {
+        for (c in con0 until st.conCount) {
+            if (c < st.conHold.size) assertEquals("$label: выдержка связи $c", 0, st.conHold[c].toInt())
+            if (c < st.conGrowAge.size) assertEquals("$label: возраст дорастания связи $c", 0, st.conGrowAge[c].toInt())
+            if (c < st.conGrowTarget.size) assertEquals("$label: цель дорастания связи $c", 0f, st.conGrowTarget[c], 0f)
+            if (c < st.conFiberC2.size) assertEquals("$label: волокно связи $c", 1f, st.conFiberC2[c], 0f)
+        }
+        for (t in tri0 until st.triCount)
+            if (t < st.triHold.size) assertEquals("$label: выдержка треугольника $t", 0, st.triHold[t].toInt())
+    }
+
+    @Test fun newBodyStartsWithDefaultsUnderBothPackings() {
         val worlds = listOf(world(full = true), world(full = false))
         // Растущее тело (половина клеток не рождена): пока оно есть, упаковка идёт на каждом тике с разрывом, как в игре
         // (compactionDue считает нерождённые треугольники мёртвыми). Разрывы и гибель — в целом теле A.
@@ -87,7 +114,13 @@ class PackingTailOracleTest {
             }
             if (worlds[1].state.deferredDeadCons > 0) deferredSeen++
             assertEquals("круг $round: до нового тела", holds(worlds[0].state), holds(worlds[1].state))
-            for (w in worlds) w.addBody(body(4.4f + round * 1.2f, 0f, 7 + round % 3, 6))
+            for ((k, w) in worlds.withIndex()) {
+                val st = w.state
+                val con0 = st.conCount; val tri0 = st.triCount
+                poisonTail(st)
+                w.addBody(body(4.4f + round * 1.2f, 0f, 7 + round % 3, 6))
+                assertDefaults("круг $round, ${if (k == 0) "полная" else "по месту"}", st, con0, tri0)
+            }
             assertEquals("круг $round: выдержка после нового тела", holds(worlds[0].state), holds(worlds[1].state))
             repeat(2) { for (w in worlds) w.step() }
             val a = worlds[0].state; val b = worlds[1].state
@@ -169,12 +202,12 @@ class PackingTailOracleTest {
     }
 
     /**
-     * ПЕРЕНУМЕРАЦИЯ В ОКНЕ КОРОТКИХ МАССИВОВ (новый закон 29.11.2026; сцена — как shortArraysShiftedByRenumberingMatch у
-     * Rust, нашёл пробел его мутант). Массив цели дорастания кончается ровно перед связями тела N. Разрывы в теле A: у
-     * полной упаковки записи N сразу сдвигаются внутрь массива, у упаковки по месту остаются мёртвые записи A, и сдвигает
-     * их перенумерация перед следующим телом M. Запись из-за длины массива обязана получить значение по умолчанию у
-     * обеих — иначе связь N берёт цель дорастания связи G, стоявшей там прежде (мутант moveShortRun без заполнения этот
-     * тест роняет; прежняя сцена окна его не проходила: перенумерации в окне там нет).
+     * СДВИГ В ОКНЕ КОРОТКИХ МАССИВОВ (закон 29.11.2026; сцена — как shortArraysShiftedByRenumberingMatch у Rust, нашёл
+     * пробел его мутант). Массив цели дорастания кончается ровно перед связями тела N. Разрывы в теле A: у полной упаковки
+     * записи N сразу сдвигаются внутрь массива, у упаковки по месту мёртвые записи A остаются и переживают следующее тело M
+     * (закон нового тела 01.12.2026: перенумерации перед телом нет), а сдвигает их полная упаковка по доле. Запись из-за
+     * длины массива обязана получить значение по умолчанию у обеих — иначе связь N берёт цель дорастания связи G,
+     * стоявшей там прежде (мутант «сдвиг без значения по умолчанию» в packWorkingLists этот тест роняет).
      */
     @Test fun shortArraysShiftedByRenumberingMatch() {
         val worlds = listOf(world(full = true), world(full = false))
@@ -210,7 +243,7 @@ class PackingTailOracleTest {
                 }
                 w.step()
                 if (w === worlds[1] && st.deferredDeadCons > 0 && st.conGrowTarget.size < st.conCount) shifted++
-                // Тело M: у упаковки по месту перенумерация сдвигает записи N внутрь массива.
+                // Тело M: у упаковки по месту дописывается за мёртвыми записями A, записи N остаются за длиной массива.
                 w.addBody(body(3.0f + round * 1.2f, 1.0f, 5, 4))
             }
             assertEquals("круг $round: цели дорастания", growth(worlds[0].state), growth(worlds[1].state))
@@ -221,15 +254,15 @@ class PackingTailOracleTest {
                 assertEquals("круг $round: y частицы $i", x.py[i].toRawBits(), y.py[i].toRawBits())
             }
         }
-        assertTrue("перенумерация в окне коротких массивов ни разу не шла ($shifted)", shifted >= 3)
+        assertTrue("мёртвые записи в окне коротких массивов ни разу не дожили до нового тела ($shifted)", shifted >= 3)
     }
 
     /**
      * ДОПИСАННОЕ РАСТУЩЕЕ ТЕЛО (зигота, почти все клетки не рождены) и упаковка по месту. markUnborn гасит рёбра
      * нерождённых клеток нового тела, и их треугольники умирают как нерождённые — из рабочего списка они не выбывают
      * (родятся клетки — оживут). До 29.11.2026 они попадали в выбывшие: упаковка по месту отмечала их выброшенными, а
-     * перенумерация перед следующим телом выбросила бы их из списка; повтор записи игры падал в хвосте упаковки
-     * (recordTailTris), как только упаковка после нового тела перестала быть полной. Здесь — разрывы в соседнем теле,
+     * перенумерация перед следующим телом (её нет с 01.12.2026) выбросила бы их из списка; повтор записи игры падал в
+     * хвосте упаковки, как только упаковка после нового тела перестала быть полной. Здесь — разрывы в соседнем теле,
      * рождения в растущем и новые тела, сверка с миром, где каждая упаковка полная.
      */
     @Test fun appendedGrowingBodyKeepsUnbornTriangles() {

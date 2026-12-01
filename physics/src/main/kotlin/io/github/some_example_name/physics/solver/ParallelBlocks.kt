@@ -35,7 +35,18 @@ import kotlin.math.sqrt
  * требуют одного потока (parallelBlocksAllowed).
  */
 internal class ParallelPhysics(private val state: BodyState, workers: Int) {
-    private val scratch = Array(workers) { WorkerScratch(state) }
+    private var scratch = Array(workers) { WorkerScratch(state) }
+
+    /**
+     * Черновики воркеров вмещают кости мира: новое тело дописывает кости (01.12.2026). Прежде новое тело сбрасывало весь
+     * объект, и шаг после заводил заново и буферы мышц (ParallelMuscles) — около мегабайта мусора на тело. Счётчики
+     * черновиков сливаются и обнуляются в каждом прогоне (mergeCounters), так что новые черновики — то же, что прежние.
+     */
+    fun fitScratch() {
+        val s = scratch[0]
+        if (s.boneDx.size >= state.boneDx.size && s.wallHits.capacity >= state.rigidBones.size) return
+        scratch = Array(scratch.size) { WorkerScratch(state) }
+    }
     val muscles = ParallelMuscles(state)
     private var blocks = IntArray(16)
     /** Точка остановки по номеру блока или набора швов; -1 — дорабатывать нечего. */
@@ -52,31 +63,36 @@ internal class ParallelPhysics(private val state: BodyState, workers: Int) {
         if (blocks.size < layout.buckets) { blocks = IntArray(layout.buckets); aborts = LongArray(layout.buckets) { -1L } }
     }
 
-    /** Дорабатывает блок, остановленный перед событием топологии. См. начало файла. */
-    private fun finishBlock(block: Int) {
+    /** Дорабатывает блок, остановленный перед событием топологии. См. начало файла. true — было что доработать. */
+    private fun finishBlock(block: Int): Boolean {
         val a = aborts[block]
-        if (a < 0) return
+        if (a < 0) return false
         aborts[block] = -1L
         state.solveConstraintBlockFrom(h, block, layout, (a ushr 32).toInt(), a.toInt())
+        return true
     }
 
     fun solveBlocks(h: Float, integrate: Boolean, layout: ConstraintBlocks) {
         this.h = h; this.integrate = integrate; this.layout = layout
         val w = state.activeWorkers!!
         ensureBlocks(layout)
+        val dbg = state.dbgTimeOn
         for (parity in 0..1) {
             var count = 0
             // Спящий блок: все частицы заморожены сном, двигать нечего. См. BodySleep.
             for (block in layout.dispatchOrder[parity]) if (layout.active(block) && !layout.serialBlock[block]) blocks[count++] = block
+            val t0 = if (dbg) System.nanoTime() else 0L
             if (count > 0) { w.run(count, job); mergeCounters() }
+            val t1 = if (dbg) System.nanoTime() else 0L
             // Раздача — от тяжёлых к лёгким, доработка и блоки тел без параллельного обхода —
             // по порядку блоков: порядок событий тот же, что в одном потоке.
             var block = parity
             while (block < layout.blockCount) {
-                if (!layout.serialBlock[block]) finishBlock(block)
-                else if (layout.active(block)) state.solveBlockSerial(h, block, layout, integrate)
+                if (!layout.serialBlock[block]) { if (finishBlock(block) && dbg) state.dbgLinksCount[0]++ }
+                else if (layout.active(block)) { state.solveBlockSerial(h, block, layout, integrate); if (dbg) state.dbgLinksCount[1]++ }
                 block += 2
             }
+            if (dbg) { val t2 = System.nanoTime(); state.dbgLinksNs[0] += t1 - t0; state.dbgLinksNs[1] += t2 - t1 }
         }
         if (integrate && state.boundsOn) {
             for (s in scratch) if (s.wallHits.size != 0) s.wallHits.drain { state.wallHits.add(it) }
@@ -93,9 +109,13 @@ internal class ParallelPhysics(private val state: BodyState, workers: Int) {
         ensureBlocks(layout)
         var count = 0
         for (bucket in layout.seam until layout.buckets) if (layout.active(bucket)) blocks[count++] = bucket
+        val dbg = state.dbgTimeOn
+        val t0 = if (dbg) System.nanoTime() else 0L
         state.activeWorkers!!.run(count, job)
         mergeCounters()
-        for (bucket in layout.seam until layout.buckets) finishBlock(bucket)
+        val t1 = if (dbg) System.nanoTime() else 0L
+        for (bucket in layout.seam until layout.buckets) if (finishBlock(bucket) && dbg) state.dbgLinksCount[2]++
+        if (dbg) { val t2 = System.nanoTime(); state.dbgLinksNs[2] += t1 - t0; state.dbgLinksNs[3] += t2 - t1 }
     }
 
     // --- поштучные проходы по скоростям (FusedPasses) ---
@@ -254,7 +274,12 @@ internal class ParallelPhysics(private val state: BodyState, workers: Int) {
     private fun sumChunks(): Int {
         val pc = state.passChunks()
         sumChunks = pc
-        if (groupSums.size < pc.count) groupSums = Array(pc.count) { TickMomentum.GroupSums() }
+        // Прежние таблицы остаются, дописываются только новые (01.12.2026): прежде при росте числа кусков (новое тело)
+        // заводились заново все. Таблица чистится перед каждым куском, обход — в порядке добавления, а не по ёмкости.
+        if (groupSums.size < pc.count) {
+            val old = groupSums
+            groupSums = Array(grownCapacity(old.size, pc.count)) { if (it < old.size) old[it] else TickMomentum.GroupSums() }
+        }
         return pc.count
     }
 
@@ -672,7 +697,7 @@ internal fun BodyState.comSumsSerial() {
 
 internal fun BodyState.parallelPhysics(w: PhysicsWorkers): ParallelPhysics {
     val p = parallelPhysicsState
-    if (p != null && parallelPhysicsWorkers == w.count) return p
+    if (p != null && parallelPhysicsWorkers == w.count) { p.fitScratch(); return p }
     return ParallelPhysics(this, w.count).also { parallelPhysicsState = it; parallelPhysicsWorkers = w.count }
 }
 

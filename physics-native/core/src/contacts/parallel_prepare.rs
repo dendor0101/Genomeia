@@ -116,8 +116,7 @@ impl BoundaryContacts {
         self.last_toi_clamps = 0;
         self.start_deep.clear();
         if self.pierce_reach.len() < self.n {
-            self.pierce_reach = vec![0.0; self.n];
-            self.pierce_move = vec![0.0; self.n];
+            self.reset_pierce_bounds();
         }
         let mut p = self.take_parallel_prepare(w.count);
         let pairs = self.pair_n;

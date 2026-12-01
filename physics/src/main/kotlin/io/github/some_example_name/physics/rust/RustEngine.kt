@@ -72,11 +72,13 @@ object RustEngine {
  * шагом они уходят в Rust ([pushInputs]).
  *
  * ЦЕНА: после шага — 13 копий по n чисел (на 20 тыс. частиц около 0.9 МБ), перед шагом — одна; правка клетки — один
- * вызов JNI. Ссылки на массивы меняются, только когда меняется число частиц (мост берёт их заново после шага и после
- * подсадки — WorldPhysics.publish).
+ * вызов JNI; новое тело — копия только его частиц ([pullAppended]). Массивы — с запасом ёмкости, как у массивов частиц
+ * Kotlin (Capacity.kt): живая длина — st.n, ссылки меняются, только когда запас кончился (мост берёт их заново после
+ * шага и после подсадки — WorldPhysics.publish). Прежде — новые массивы точно по n при каждой смене числа частиц.
  */
 internal class RustMirror(private val st: BodyState, private val rust: RustWorld) {
-    private var allocated = -1
+    /** Длина массивов зеркала (не меньше числа частиц), −1 — ещё не заведены. */
+    private var capacity = -1
 
     /** «Организм частицы спит» (PhysicsWorld.isAsleep): игра спрашивает из потока рисования — только зеркало. */
     var asleep = BooleanArray(0)
@@ -85,17 +87,34 @@ internal class RustMirror(private val st: BodyState, private val rust: RustWorld
     private val cellF = FloatArray(9)
     private val cellI = IntArray(6)
 
-    /** Всё зеркало из мира Rust: после шага и после правок, которые меняют число частиц или многие частицы. */
+    /** Всё зеркало из мира Rust: после шага и после правок, которые меняют многие частицы. */
     fun pullAll() {
         val n = rust.particleCount
-        if (allocated != n) allocate(n)
+        ensureCapacity(n, keep = false)
         st.n = n
-        rust.read(0, st.px); rust.read(1, st.py); rust.read(2, st.vx); rust.read(3, st.vy)
-        rust.read(4, st.cellScale); rust.read(5, st.cellScaleTarget); rust.read(6, st.cellSoftness)
-        rust.read(7, st.cellGrip); rust.read(8, st.radius)
-        rust.readBools(0, st.cellDead); rust.readBools(1, st.cellUnborn); rust.readBools(2, st.cellNoContact)
-        rust.readBools(3, asleep)
-        rust.readInts(0, st.boneOf)
+        pullFrom(0)
+    }
+
+    /**
+     * После нового тела (и подсадки пула частиц): прежние частицы мира новое тело не трогает — оно пишет только свои, а
+     * перенумерация упаковки меняет списки связей, не частицы, — поэтому из мира читается только его место [n0, n).
+     * Прежде — pullAll: новые массивы по n и копия всего мира на каждое тело (A21s 100k — ~7.5 мс вызова, 01.12.2026).
+     */
+    fun pullAppended(n0: Int) {
+        val n = rust.particleCount
+        if (n0 != st.n || n0 > n) { pullAll(); return }
+        ensureCapacity(n, keep = true)
+        st.n = n
+        pullFrom(n0)
+    }
+
+    private fun pullFrom(from: Int) {
+        rust.read(0, st.px, from); rust.read(1, st.py, from); rust.read(2, st.vx, from); rust.read(3, st.vy, from)
+        rust.read(4, st.cellScale, from); rust.read(5, st.cellScaleTarget, from); rust.read(6, st.cellSoftness, from)
+        rust.read(7, st.cellGrip, from); rust.read(8, st.radius, from)
+        rust.readBools(0, st.cellDead, from); rust.readBools(1, st.cellUnborn, from); rust.readBools(2, st.cellNoContact, from)
+        rust.readBools(3, asleep, from)
+        rust.readInts(0, st.boneOf, from)
         st.cellScalesOn = rust.cellScalesOn; st.cellScalesMoving = rust.cellScalesMoving
     }
 
@@ -117,13 +136,26 @@ internal class RustMirror(private val st: BodyState, private val rust: RustWorld
         rust.setCellScaleFlags(st.cellScalesOn, st.cellScalesMoving)
     }
 
-    private fun allocate(n: Int) {
-        st.px = FloatArray(n); st.py = FloatArray(n); st.vx = FloatArray(n); st.vy = FloatArray(n)
-        st.cellScale = FloatArray(n); st.cellScaleTarget = FloatArray(n); st.cellSoftness = FloatArray(n)
-        st.cellGrip = FloatArray(n); st.radius = FloatArray(n)
-        st.cellDead = BooleanArray(n); st.cellUnborn = BooleanArray(n); st.cellNoContact = BooleanArray(n)
-        st.boneOf = IntArray(n)
-        asleep = BooleanArray(n)
-        allocated = n
+    /** Массивы на [n] частиц: те же, если запаса хватает; иначе — с запасом ([keep] — с прежними значениями). */
+    private fun ensureCapacity(n: Int, keep: Boolean) {
+        if (capacity >= n) return
+        val cap = particleCapacity(maxOf(capacity, 0), n)
+        if (keep) {
+            st.px = st.px.copyOf(cap); st.py = st.py.copyOf(cap); st.vx = st.vx.copyOf(cap); st.vy = st.vy.copyOf(cap)
+            st.cellScale = st.cellScale.copyOf(cap); st.cellScaleTarget = st.cellScaleTarget.copyOf(cap)
+            st.cellSoftness = st.cellSoftness.copyOf(cap); st.cellGrip = st.cellGrip.copyOf(cap); st.radius = st.radius.copyOf(cap)
+            st.cellDead = st.cellDead.copyOf(cap); st.cellUnborn = st.cellUnborn.copyOf(cap)
+            st.cellNoContact = st.cellNoContact.copyOf(cap)
+            st.boneOf = st.boneOf.copyOf(cap)
+            asleep = asleep.copyOf(cap)
+        } else {
+            st.px = FloatArray(cap); st.py = FloatArray(cap); st.vx = FloatArray(cap); st.vy = FloatArray(cap)
+            st.cellScale = FloatArray(cap); st.cellScaleTarget = FloatArray(cap); st.cellSoftness = FloatArray(cap)
+            st.cellGrip = FloatArray(cap); st.radius = FloatArray(cap)
+            st.cellDead = BooleanArray(cap); st.cellUnborn = BooleanArray(cap); st.cellNoContact = BooleanArray(cap)
+            st.boneOf = IntArray(cap)
+            asleep = BooleanArray(cap)
+        }
+        capacity = cap
     }
 }

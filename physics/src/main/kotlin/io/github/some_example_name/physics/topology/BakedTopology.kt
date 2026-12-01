@@ -206,8 +206,8 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     internal fun append(combined: BodyDefinition, n0: Int, l0: Int, t0: Int) {
         body = combined
         val n = combined.count; val lc = combined.linkCount; val tc = combined.triCount
-        val keys = LongArray(lc - l0) { key(combined.linkA[l0 + it], combined.linkB[l0 + it]) }
-        val uniq = keys.copyOf()
+        // Ключи — только ради нумерации рёбер (по возрастанию ключа): номер ребра у связи берётся из смежности ниже.
+        val uniq = LongArray(lc - l0) { key(combined.linkA[l0 + it], combined.linkB[l0 + it]) }
         uniq.sort()
         var m1 = 0
         for (k in uniq.indices) if (k == 0 || uniq[k] != uniq[k - 1]) uniq[m1++] = uniq[k]
@@ -223,29 +223,11 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         fun cap(have: Int, need: Int) = grownCapacity(have, need)
         edgeKeys = edgeKeys.atLeast(cap(edgeKeys.size, m)); System.arraycopy(uniq, 0, edgeKeys, m0, m1)
         edgeCount = m
-        linkEdge = linkEdge.atLeast(cap(linkEdge.size, lc))
-        for (k in l0 until lc) linkEdge[k] = m0 + java.util.Arrays.binarySearch(uniq, 0, m1, keys[k - l0])
 
-        triEdge = triEdge.atLeast(cap(triEdge.size, tc * 3))
-        for (t in t0 until tc) {
-            val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
-            triEdge[3 * t] = edgeIndex(edgeKeys, m, a, b)
-            triEdge[3 * t + 1] = edgeIndex(edgeKeys, m, b, c)
-            triEdge[3 * t + 2] = edgeIndex(edgeKeys, m, c, a)
-        }
-        useInit = useInit.atLeast(cap(useInit.size, m)); java.util.Arrays.fill(useInit, m0, m, 0)
-        for (q in 3 * t0 until 3 * tc) { val e = triEdge[q]; if (e >= 0) useInit[e]++ }
-        edgeTriStart = edgeTriStart.atLeast(cap(edgeTriStart.size, m + 1))
-        for (e in m0 until m) edgeTriStart[e + 1] = edgeTriStart[e] + useInit[e]
-        edgeTris = edgeTris.atLeast(cap(edgeTris.size, edgeTriStart[m]))
-        run {
-            val fill = edgeTriStart.copyOfRange(m0, m + 1)
-            for (q in 3 * t0 until 3 * tc) {
-                val e = triEdge[q]
-                if (e >= 0) edgeTris[fill[e - m0]++] = q / 3
-            }
-        }
-
+        // СМЕЖНОСТЬ НОВЫХ ВЕРШИН — ДО НОМЕРОВ РЁБЕР У СВЯЗЕЙ И ТРЕУГОЛЬНИКОВ (01.12.2026): номер ребра пары (a, b) нового
+        // тела ищется в строке смежности a (степень ~6), а не двоичным поиском по его ключам; номер тот же — ребро у пары
+        // одно (ключи без повторов), а строки новых вершин держат только рёбра нового тела. ПК, тела ~950 клеток:
+        // «рёбра: топология» 0.50 мс из 2.3 вызова — поиски и сортировка ключей.
         val deg = IntArray(n - n0)
         for (e in m0 until m) { deg[(edgeKeys[e] ushr 32).toInt() - n0]++; deg[edgeKeys[e].toInt() - n0]++ }
         vertStart = vertStart.atLeast(cap(vertStart.size, n + 1))
@@ -257,6 +239,37 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
                 val u = (edgeKeys[e] ushr 32).toInt(); val v = edgeKeys[e].toInt()
                 vertOther[fill[u - n0]] = v; vertEdge[fill[u - n0]++] = e
                 vertOther[fill[v - n0]] = u; vertEdge[fill[v - n0]++] = e
+            }
+        }
+
+        linkEdge = linkEdge.atLeast(cap(linkEdge.size, lc))
+        triEdge = triEdge.atLeast(cap(triEdge.size, tc * 3))
+        run {
+            val start = vertStart; val other = vertOther; val edge = vertEdge
+            val la = combined.linkA; val lb = combined.linkB; val le = linkEdge
+            val ta = combined.triA; val tb = combined.triB; val tcc = combined.triC; val te = triEdge
+            lengthsBeforeLoop(start.size or other.size or edge.size or la.size or lb.size or le.size or ta.size or tb.size or
+                tcc.size or te.size)
+            // У связи ребро есть всегда (ключи — из этих же связей).
+            for (k in l0 until lc) le[k] = rowEdge(start, other, edge, la[k], lb[k])
+            // Вершины треугольников нового тела — только его частицы, значит, и рёбра — только его.
+            for (t in t0 until tc) {
+                val a = ta[t]; val b = tb[t]; val c = tcc[t]
+                te[3 * t] = if (a == b) -1 else rowEdge(start, other, edge, a, b)
+                te[3 * t + 1] = if (b == c) -1 else rowEdge(start, other, edge, b, c)
+                te[3 * t + 2] = if (c == a) -1 else rowEdge(start, other, edge, c, a)
+            }
+        }
+        useInit = useInit.atLeast(cap(useInit.size, m)); java.util.Arrays.fill(useInit, m0, m, 0)
+        for (q in 3 * t0 until 3 * tc) { val e = triEdge[q]; if (e >= 0) useInit[e]++ }
+        edgeTriStart = edgeTriStart.atLeast(cap(edgeTriStart.size, m + 1))
+        for (e in m0 until m) edgeTriStart[e + 1] = edgeTriStart[e] + useInit[e]
+        edgeTris = edgeTris.atLeast(cap(edgeTris.size, edgeTriStart[m]))
+        run {
+            val fill = edgeTriStart.copyOfRange(m0, m + 1)
+            for (q in 3 * t0 until 3 * tc) {
+                val e = triEdge[q]
+                if (e >= 0) edgeTris[fill[e - m0]++] = q / 3
             }
         }
 
@@ -277,15 +290,25 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
                 vertexTriangles[fillTri[a - n0]++] = 3 * t
                 vertexTriangles[fillTri[b - n0]++] = 3 * t + 1
                 vertexTriangles[fillTri[c - n0]++] = 3 * t + 2
-                restAngles[3 * t] = angle(a, b, c)
-                restAngles[3 * t + 1] = angle(b, a, c)
-                restAngles[3 * t + 2] = angle(c, a, b)
             }
         }
+        // Углы покоя — своим проходом (тот же угол на тот же угол треугольника): разбор цены нового тела меряет их
+        // отдельно (dbgAnglesNs, 01.12.2026) — три StrictMath.acos на треугольник.
+        val ta = System.nanoTime()
+        for (t in t0 until tc) {
+            val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
+            restAngles[3 * t] = angle(a, b, c)
+            restAngles[3 * t + 1] = angle(b, a, c)
+            restAngles[3 * t + 2] = angle(c, a, b)
+        }
+        dbgAnglesNs = System.nanoTime() - ta
 
         edgeDead = edgeDead.atLeast(cap(edgeDead.size, m)); java.util.Arrays.fill(edgeDead, m0, m, false)
-        edgeUnborn = edgeUnborn.copyOf(m)
-        triUnborn = triUnborn.copyOf(tc)
+        // Признаки нерождённого: прежде — точная копия по живой длине на каждое новое тело (их размер — признак «заведён»:
+        // после первого нового тела заведены всегда). С 01.12.2026 — с запасом, как всё здесь: «заведён» — «не короче
+        // живой длины» (isUnborn, markUnborn), снимок пишет живую длину; место нового тела — «рождено».
+        edgeUnborn = edgeUnborn.atLeast(cap(edgeUnborn.size, m)); java.util.Arrays.fill(edgeUnborn, m0, m, false)
+        triUnborn = triUnborn.atLeast(cap(triUnborn.size, tc)); java.util.Arrays.fill(triUnborn, t0, tc, false)
         triAlive = triAlive.atLeast(cap(triAlive.size, tc)); java.util.Arrays.fill(triAlive, t0, tc, true)
         invertedTicks = invertedTicks.atLeast(cap(invertedTicks.size, tc)); java.util.Arrays.fill(invertedTicks, t0, tc, 0)
         liveTriangleCount += tc - t0
@@ -412,9 +435,10 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     /** Изменяемое состояние в снимок мира (WorldSnapshot): структура выводится из описания. */
     internal fun writeState(out: java.io.DataOutput) {
         out.writeBooleans(edgeDead, edgeCount); out.writeInts(triUse, edgeCount)
-        out.writeBooleans(edgeUnborn, edgeUnborn.size)
+        // Признаки нерождённого — живой длиной (с 01.12.2026 у них запас ёмкости, как у прочих массивов топологии).
+        out.writeBooleans(edgeUnborn, liveLength(edgeUnborn.size, edgeCount))
         out.writeBooleans(triAlive, body.triCount); out.writeBytes(invertedTicks, body.triCount)
-        out.writeBooleans(triUnborn, triUnborn.size)
+        out.writeBooleans(triUnborn, liveLength(triUnborn.size, body.triCount))
     }
 
     /** Состояние из снимка поверх топологии, построенной по тому же описанию. */
@@ -555,6 +579,15 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         return -1
     }
 
+    /**
+     * Угол покоя угла [corner] (3 · треугольник описания + вершина: 0 — A, 1 — B, 2 — C). Та же формула и те же входы, что
+     * у BodyState.angleAt, — побитово тот же угол (зонды нового тела берут его отсюда, а не считают acos второй раз).
+     */
+    internal fun restAngle(corner: Int): Float = restAngles[corner]
+
+    /** Разбор нового тела: наносекунды углов покоя последнего [append] (стенд событий). */
+    internal var dbgAnglesNs = 0L
+
     private fun angle(v: Int, p: Int, q: Int): Float {
         val ax = (body.x[p] - body.x[v]).toFloat(); val ay = (body.y[p] - body.y[v]).toFloat()
         val bx = (body.x[q] - body.x[v]).toFloat(); val by = (body.y[q] - body.y[v]).toFloat()
@@ -565,6 +598,13 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
 
     private companion object {
         fun key(a: Int, b: Int): Long = (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
+
+        /** Ребро к [b] в строке смежности [a] (start/other/edge — vertStart/vertOther/vertEdge); −1 — нет такого. */
+        @Suppress("NOTHING_TO_INLINE")
+        inline fun rowEdge(start: IntArray, other: IntArray, edge: IntArray, a: Int, b: Int): Int {
+            for (s in start[a] until start[a + 1]) if (other[s] == b) return edge[s]
+            return -1
+        }
 
         /** Ребро пары ([a], [b]) среди первых [count] ключей (массив ключей — с запасом ёмкости), −1 — нет такого. */
         fun edgeIndex(edgeKeys: LongArray, count: Int, a: Int, b: Int): Int {

@@ -7,13 +7,16 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * ХВОСТ СПИСКОВ И ОКНО КОРОТКИХ МАССИВОВ В RUST (починка упаковки по месту 29.11.2026, коммит eaf60b63 основной сессии):
- * обе сцены `PackingTailOracleTest` — на паре миров Kotlin и Rust, со сверкой отпечатков на каждом тике. Отпечаток
- * сравнивает выдержку пластики (conHold, triHold), возраст и цель дорастания и волокно по позициям живых списков, так
- * что значения, которые новое тело наследует из хвоста, сверяются сразу после дописывания. Выдержка и цели дорастания
- * переписываются одинаково в обоих мирах (в Rust — тестовыми операциями RustWorld). Kotlin сверяет «по месту = полная»
- * в PackingTailOracleTest — вместе это «Rust по месту = Kotlin по месту = полная упаковка». Третья проверка — обе
- * стороны с полной упаковкой на каждом тике (forceFullPacking): крючок Rust повторяет прежний путь Kotlin.
+ * ОТЛОЖЕННЫЕ ЗАПИСИ, НОВОЕ ТЕЛО И ОКНО КОРОТКИХ МАССИВОВ В RUST: сцены `PackingTailOracleTest` — на паре миров Kotlin и
+ * Rust, со сверкой отпечатков на каждом тике. Отпечаток сравнивает выдержку пластики (conHold, triHold), возраст и цель
+ * дорастания и волокно по позициям живых списков, так что значения записей нового тела сверяются сразу после
+ * дописывания. Выдержка и цели дорастания переписываются одинаково в обоих мирах (в Rust — тестовыми операциями
+ * RustWorld). Вторая проверка — обе стороны с полной упаковкой на каждом тике (forceFullPacking).
+ *
+ * С закона нового тела (01.12.2026, Kotlin 3327ab22) тело дописывается за всеми записями, в том числе отложенными
+ * мёртвыми, и начинает со значений по умолчанию (выдержка 0, возраст и цель дорастания 0, волокно 1); прежде (29.11–01.12)
+ * перед ним шла перенумерация, и оно наследовало значения прежних хозяев мест (хвост списков). Сцены те же — сверяют
+ * теперь умолчания.
  */
 class RustPackingTailParityTest {
     @Before
@@ -41,6 +44,22 @@ class RustPackingTailParityTest {
             }
         }
         p.check("выдержка переписана ($salt)")
+    }
+
+    /**
+     * ОТРАВИТЬ ХВОСТЫ перед новым телом (закон нового тела 01.12.2026, как в PackingTailOracleTest Kotlin): места за живой
+     * длиной списков — выдержка 77, цель дорастания 9.9 — одинаково в обоих мирах (в Rust — тестовыми операциями, в
+     * пределах его длины массивов). Новое тело встаёт на эти места и обязано написать свои значения по умолчанию; без
+     * отравления там и так нули, и пропуск записи умолчаний сверка не видела (мутант 01.12: 0 упавших из 39).
+     */
+    private fun poisonTails(p: RustScenes.Pair) {
+        val st = p.k.state
+        for (c in st.conCount until st.conHold.size) { st.conHold[c] = 77; p.r.setConHold(c, 77) }
+        for (t in st.triCount until st.triHold.size) { st.triHold[t] = 77; p.r.setTriHold(t, 77) }
+        val size = st.conGrowTarget.size
+        for (c in st.conCount until size) { st.conGrowTarget[c] = 9.9f; p.r.setConGrowTarget(c, size, 9.9f) }
+        for (c in st.conCount until st.conGrowAge.size) { st.conGrowAge[c] = 77; p.r.setConGrowAge(c, 77) }
+        for (c in st.conCount until st.conFiberC2.size) { st.conFiberC2[c] = 0.37f; p.r.setConFiber(c, 0.37f) }
     }
 
     /** Разрыв ребра тела [body] (первое живое от [from] с шагом [step]) — в обоих мирах. */
@@ -71,9 +90,14 @@ class RustPackingTailParityTest {
         val a = p.k.addBody(bodyA); p.r.addBody(bodyA)
         val third = body(3.0f, 0f, 9, 7)
         p.k.addBody(third); p.r.addBody(third)
+        // Волокно у части клеток тела A — массив волокна связей заведён, и новое тело обязано писать в него умолчание 1.
+        val fa = p.k.bodyFirst(a)
+        for (k in 0 until 12) { p.k.setCellFiber(fa + k, 1f, 0f); p.r.setCellFiber(fa + k, 1f, 0f) }
         p.check("начало")
         repeat(3) { p.step("начало") }
         assertTrue("выдержка пластики не заведена — тесту нечего сверять", st.conHold.isNotEmpty())
+        // Массив волокна заводит шаг мышц (ensureFiberSize), а не задание волокна.
+        assertTrue("волокно связей не заведено — умолчанию волокна нечего сверять", st.conFiberC2.isNotEmpty())
         var deferredSeen = 0
         for (round in 0 until 8) {
             val first = p.k.bodyFirst(a); val count = p.k.bodyCount(a)
@@ -86,6 +110,7 @@ class RustPackingTailParityTest {
             stamp(p, round + 11)
             if (st.deferredDeadCons > 0) deferredSeen++
             val def = body(4.4f + round * 1.2f, 0f, 7 + round % 3, 6)
+            poisonTails(p)
             p.k.addBody(def); p.r.addBody(def)
             p.check("круг $round: после нового тела")
             repeat(2) { p.step("круг $round, после нового тела") }
@@ -94,7 +119,7 @@ class RustPackingTailParityTest {
         else assertTrue("упаковка по месту ни разу не отложила записи ($deferredSeen)", deferredSeen >= 4)
     }
 
-    @Test fun tailInheritedByNewBodyMatches() {
+    @Test fun newBodyAfterInPlacePackingMatches() {
         RustScenes.Pair(contacts = true).use { tailScene(it, full = false) }
     }
 
@@ -131,7 +156,9 @@ class RustPackingTailParityTest {
                 }
                 p.check("круг $round: цели дорастания")
                 val def = body(4.6f + round * 1.2f, 0f, 7, 6)
+                poisonTails(p)
                 p.k.addBody(def); p.r.addBody(def)
+                p.check("круг $round: после нового тела")
                 if (st.auxListsShort()) shortSeen++
                 // Разрывов хватает на порог упаковки (1/64 списка) — она идёт на этом же тике.
                 var killed = 0
@@ -145,13 +172,13 @@ class RustPackingTailParityTest {
     }
 
     /**
-     * СДВИГ ЗАПИСЕЙ ИЗ-ЗА ДЛИНЫ КОРОТКОГО МАССИВА ПЕРЕНУМЕРАЦИЕЙ (новый закон, Kotlin 91491437, `moveShortRun`): после
-     * нового тела N массив целей дорастания короче списка (окно), разрывы в теле A — перед N в списке — оставляют
-     * погибших (упаковка по месту: в окне она больше не обязана быть полной), и перенумерация перед следующим телом
-     * сдвигает записи N из-за длины массива внутрь неё. Такие места получают значение по умолчанию (0 — «не дорастает»),
-     * а не цель дорастания прежних хозяев мест; отпечаток сверяет цели по позициям живых списков сразу после тела.
+     * НОВОЕ ТЕЛО ЗА ОТЛОЖЕННЫМИ ЗАПИСЯМИ В ОКНЕ КОРОТКИХ МАССИВОВ: после нового тела N массив целей дорастания короче
+     * списка (окно), разрывы в теле A — перед N в списке — оставляют погибших (упаковка по месту), и следующее тело M
+     * дописывается за ними. До закона 01.12.2026 перед M шла перенумерация и сдвигала записи N из-за длины массива внутрь
+     * неё (`moveShortRun`, Kotlin 91491437); теперь записи стоят на местах, а M пишет свои значения по умолчанию в пределах
+     * длины массивов. Отпечаток сверяет цели по позициям живых списков сразу после тела.
      */
-    @Test fun shortArraysShiftedByRenumberingMatch() {
+    @Test fun newBodyAfterDeferredInShortWindowMatches() {
         RustScenes.Pair(contacts = true).use { p ->
             val st = p.k.state
             val defA = body(0f, 0f, 14, 10)
@@ -178,20 +205,23 @@ class RustPackingTailParityTest {
                 p.check("круг $round: цели дорастания")
                 // Новое тело N: его записи — за длиной массива.
                 val defN = body(3.2f + round * 1.4f, 0f, 7, 6)
+                poisonTails(p)
                 p.k.addBody(defN); p.r.addBody(defN)
+                p.check("круг $round: тело N")
                 // Разрывы в A — упаковка по месту, погибшие остаются в списках перед N.
                 var killed = 0
                 var from = round * 104729
                 while (killed < 6 && tearIn(p, a, from, 7)) { killed++; from += 7 }
                 p.step("круг $round, разрывы")
                 if (st.deferredDeadCons > 0 && st.conGrowTarget.size < st.conCount) shifted++
-                // Следующее тело: перенумерация сдвигает записи N внутрь массива.
+                // Следующее тело — за отложенными записями.
                 val defM = body(3.2f + round * 1.4f, 1.2f, 6, 5)
+                poisonTails(p)
                 p.k.addBody(defM); p.r.addBody(defM)
-                p.check("круг $round: после перенумерации")
+                p.check("круг $round: после нового тела за отложенными")
                 repeat(2) { p.step("круг $round") }
             }
-            assertTrue("перенумерация в окне коротких массивов ни разу не прошла ($shifted)", shifted >= 2)
+            assertTrue("новое тело ни разу не встало за отложенными записями в окне коротких массивов ($shifted)", shifted >= 2)
         }
     }
 
@@ -199,7 +229,8 @@ class RustPackingTailParityTest {
      * ДОПИСАННОЕ РАСТУЩЕЕ ТЕЛО (сцена `PackingTailOracleTest.appendedGrowingBodyKeepsUnbornTriangles`, Kotlin 91491437):
      * зигота, почти все клетки не рождены; разрывы в соседнем теле, рождения в растущем и новые тела — на паре миров.
      * Треугольники нерождённых клеток умирают как нерождённые и из рабочего списка не выбывают; до починки они попадали
-     * в выбывшие, упаковка по месту отмечала их выброшенными, и повтор падал в хвосте упаковки (`record_tail_tris`).
+     * в выбывшие, упаковка по месту отмечала их выброшенными, и повтор падал в хвосте упаковки (`record_tail_tris`, с
+     * закона нового тела 01.12.2026 его нет).
      */
     @Test fun appendedGrowingBodyKeepsUnbornTriangles() {
         RustScenes.Pair(contacts = true).use { p ->
@@ -243,6 +274,7 @@ class RustPackingTailParityTest {
                 p.step("круг $round")
                 if (round % 2 == 1) {
                     val def = body(4.0f + round * 0.8f, 0f, 6, 5)
+                    poisonTails(p)
                     p.k.addBody(def); p.r.addBody(def)
                     p.check("круг $round: новое тело")
                 }

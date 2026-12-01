@@ -672,8 +672,6 @@ impl BodyState {
             self.tri_inverted_any = false;
         }
         let gone = self.baked.triangles_gone;
-        // Хвост прежней раскладки на этот тик — до отметки погибших (topology/deferred.rs).
-        self.record_tail_tris(gone);
         if gone > 0 {
             let tc = self.body.tri_count();
             if self.tri_settled.len() < tc {
@@ -695,8 +693,6 @@ impl BodyState {
             self.edge_settled.resize(ec, false);
         }
         let gone = self.queued_dead_cons(nd);
-        // Хвост прежней раскладки на этот тик — до отметки погибших (topology/deferred.rs).
-        self.record_tail_cons(gone);
         for k in 0..nd {
             let e = self.tear_queue[k] as usize;
             self.con_of_edge[e] = -1;
@@ -729,15 +725,7 @@ impl BodyState {
         self.tear_queue_n = 0;
         if nd == 0 {
             if self.tri_count as i32 != self.baked.live_triangle_count {
-                // Отложенные записи упаковки по месту: хвост — как у прежней раскладки (topology/deferred.rs).
-                let tail = self.deferred_dead_tris > 0;
-                if tail {
-                    self.record_tail_tris(self.baked.triangles_gone);
-                }
                 self.compact_triangles();
-                if tail {
-                    self.restore_tail_tris();
-                }
                 self.deferred_dead_tris = 0;
                 self.baked.triangles_gone = 0;
                 self.tri_inverted_any = false;
@@ -770,20 +758,9 @@ impl BodyState {
             self.lnk_count = m;
         }
 
-        // Умершие треугольники; с отложенными записями упаковки по месту хвост — как у прежней раскладки.
-        let tail_tris = self.deferred_dead_tris > 0;
-        if tail_tris {
-            self.record_tail_tris(self.baked.triangles_gone);
-        }
+        // Умершие при разрыве ребра или долгой инверсии треугольники.
         self.compact_triangles();
-        if tail_tris {
-            self.restore_tail_tris();
-        }
 
-        let tail_cons = self.deferred_dead_cons > 0;
-        if tail_cons {
-            self.record_tail_cons(self.queued_dead_cons(nd));
-        }
         {
             let kept = |st: &BodyState, e: i32| {
                 let e = e as usize;
@@ -827,16 +804,9 @@ impl BodyState {
                 }
                 c += 1;
             }
-            if self.con_grow_target.len() > m {
-                let end = self.con_count.min(self.con_grow_target.len());
-                if end > m {
-                    self.con_grow_target[m..end].fill(0.0);
-                }
-            }
+            // Хвост за уплотнённым списком — свободные места; новое тело пишет на них свои значения по умолчанию само
+            // (закон нового тела 01.12.2026, Kotlin 3327ab22; append.rs), поэтому остатки там никто не читает.
             self.con_count = m;
-            if tail_cons {
-                self.restore_tail_cons();
-            }
             if let Some(cb) = self.constraint_blocks.as_mut() {
                 cb.links.pack_dirty();
             }

@@ -22,7 +22,6 @@ pub mod parallel_prepare;
 pub mod parallel_solve;
 mod solve;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::config::ContactConfig;
@@ -276,6 +275,14 @@ pub struct BoundaryContacts {
     pub(crate) solving_fixed: bool,
     pub(crate) fixed_sweep_now: i32,
 
+    /// Гибель делает устаревшими касания только своих организмов (`markStaleOrganisms` Kotlin, 01.12.2026): номер
+    /// подшага с гибелью по организму, организмы от [stale_fresh_from] — родившиеся делением при ней.
+    pub(crate) stale_org: Vec<i32>,
+    pub(crate) stale_stamp: i32,
+    pub(crate) stale_fresh_from: usize,
+    pub(crate) stale_all: bool,
+    pub(crate) stale_on: bool,
+
     pub(crate) bt_keys: Vec<i64>,
     pub(crate) bt_vals: Vec<i32>,
     pub(crate) bt_stamp: Vec<i32>,
@@ -301,6 +308,9 @@ pub struct BoundaryContacts {
     /// Копия касаний острова: только свои кости (их массы и центры пишет остров; чужие — их остров или мир).
     pub(crate) island_bones_on: bool,
     pub(crate) island_bones: Vec<i32>,
+    /// Время широкой фазы (update_candidates) с начала жизни касаний, наносекунды: разбор подшага касаний в стенде
+    /// событий (dbg_step_ns 10, 01.12.2026). Только время, на логику не влияет.
+    pub dbg_bp_ns: u64,
 }
 
 /// Входы `build`/`reconfigure`: рабочие связи, контур, поза покоя и признаки клеток.
@@ -443,6 +453,7 @@ impl BoundaryContacts {
             rest_valid: false,
             dirty_buf: vec![0; 64],
             cfg_deg: vec![0; n + 1],
+            dbg_bp_ns: 0,
             movers: Vec::new(),
             mover_count: 0,
             moved: Vec::new(),
@@ -486,6 +497,11 @@ impl BoundaryContacts {
             fixed_n: 0,
             solving_fixed: false,
             fixed_sweep_now: 0,
+            stale_org: Vec::new(),
+            stale_stamp: 0,
+            stale_fresh_from: usize::MAX,
+            stale_all: false,
+            stale_on: false,
             bt_keys: vec![0; 256],
             bt_vals: vec![0; 256],
             bt_stamp: vec![0; 256],
@@ -544,6 +560,52 @@ impl BoundaryContacts {
     #[inline]
     pub fn kill_list(&self) -> &[i32] {
         &self.damage.ids
+    }
+
+    /// `clearStale`: начало стадии касаний после решения — устаревших касаний нет.
+    #[inline]
+    pub fn clear_stale(&mut self) {
+        self.stale_on = false;
+    }
+
+    /// `markStaleOrganisms`: до гибели подшага (`apply_kills`) — организмы заявок на гибель; [organism_count] — число
+    /// организмов до неё (родившиеся делением получат номера не меньше).
+    pub fn mark_stale_organisms(&mut self, organism_of: &[i32], organism_count: usize) {
+        self.stale_on = true;
+        if organism_of.is_empty() {
+            self.stale_all = true;
+            return;
+        }
+        self.stale_all = false;
+        if self.stale_org.len() < organism_count {
+            let cap = crate::capacity::grown(self.stale_org.len()).max(organism_count);
+            self.stale_org.resize(cap, 0);
+        }
+        if self.stale_stamp == i32::MAX {
+            self.stale_org.fill(0);
+            self.stale_stamp = 0;
+        }
+        self.stale_stamp += 1;
+        let s = self.stale_stamp;
+        for k in 0..self.damage.count {
+            let v = self.damage.ids[k] as usize;
+            self.stale_org[organism_of[v] as usize] = s;
+        }
+        self.stale_fresh_from = organism_count;
+    }
+
+    /// `staleContact`: касание [c] устарело гибелью этого подшага — у одной из его клеток организм задет.
+    #[inline]
+    pub fn stale_contact(&self, c: usize, organism_of: &[i32]) -> bool {
+        if self.stale_all {
+            return true;
+        }
+        self.stale_organism(organism_of[self.c_i[c] as usize]) || self.stale_organism(organism_of[self.c_j[c] as usize])
+    }
+
+    #[inline]
+    fn stale_organism(&self, o: i32) -> bool {
+        o as usize >= self.stale_fresh_from || self.stale_org[o as usize] == self.stale_stamp
     }
     #[inline]
     pub fn min_contact_radius(&self) -> f32 {
@@ -800,7 +862,8 @@ impl BoundaryContacts {
             self.bp_valid = false;
         }
         if self.rest_state.len() != rp.other.len() {
-            self.rest_state = vec![0; rp.other.len()];
+            // С запасом ёмкости: пары нового тела дописываются (append_rest_pairs) без копии состояний всех пар.
+            self.rest_state = crate::capacity::cap_vec(0, rp.other.len());
             self.rest_valid = false;
         }
         let n = self.n;
@@ -1243,13 +1306,21 @@ impl BoundaryContacts {
     /// массивы LocalSurface; здесь копия, и [update_surface] переносит строки задетых вершин (поверхность пишет только
     /// строку своей вершины, и все её пересчёты идут вместе с updateSurface). [start] — vertStart запечённой топологии.
     pub fn attach_surface(&mut self, surface: &LocalSurface, start: &[i32]) {
-        self.adj_start = start.to_vec();
-        self.adj = surface.adj.clone();
-        self.adj_end = surface.adj_end.clone();
-        self.bnd_start = start.to_vec();
-        self.bnd_other = surface.boundary.clone();
-        self.bnd_opp = surface.opposite.clone();
-        self.bnd_end = surface.boundary_end.clone();
+        // Копии — с запасом ёмкости (crate::capacity): новое тело дописывает свои строки ([attach_surface_grow]) без нового
+        // выделения и копии строк всего мира. Прежде clone() давал ёмкость ровно по длине, и первое тело после
+        // уплотнения копировало их все (01.12.2026, A21s 100k: часть «контакты» вызова нового тела — 10.5 мс).
+        fn padded<T: Copy>(a: &[T]) -> Vec<T> {
+            let mut v = Vec::with_capacity(crate::capacity::grown(a.len()));
+            v.extend_from_slice(a);
+            v
+        }
+        self.adj_start = padded(start);
+        self.adj = padded(&surface.adj);
+        self.adj_end = padded(&surface.adj_end);
+        self.bnd_start = padded(start);
+        self.bnd_other = padded(&surface.boundary);
+        self.bnd_opp = padded(&surface.opposite);
+        self.bnd_end = padded(&surface.boundary_end);
         self.surface_attached = true;
     }
 
@@ -1439,16 +1510,39 @@ pub fn bake_rest_pairs(n: usize, max_r: &[f32], rest_x: &[f32], rest_y: &[f32], 
     }
     let cs = 2.0f32 * gmax;
     let ck = |x: i32, y: i32| -> i64 { ((x as i64) << 32) ^ (y as i64 & 0xffff_ffff) };
-    let mut cells: HashMap<i64, Vec<i32>> = HashMap::with_capacity(n * 2);
+    // ЯЧЕЙКИ — ТАБЛИЦА НА МАССИВАХ (Kotlin 3b257b7e, 01.12.2026): прежде HashMap<i64, Vec<i32>> — свой вектор на ячейку и
+    // хэш SipHash на каждый запрос, заметный кусок вызова нового тела («пары покоя»). Теперь открытая адресация по ключу
+    // ячейки и списки ячеек через [next]. Набор пар тот же (те же девять ячеек вокруг и та же проверка расстояния), а
+    // порядок их обхода неважен: ниже пары сортируются.
     let mut cell_x = vec![0i32; n];
     let mut cell_y = vec![0i32; n];
+    let active = (0..n).filter(|&i| max_r[i] > 0.0).count();
+    let mask = (2 * active).max(4).next_power_of_two() - 1;
+    let mut t_key = vec![0i64; mask + 1];
+    let mut t_head = vec![-1i32; mask + 1];
+    let mut t_used = vec![false; mask + 1];
+    let mut next = vec![-1i32; n];
+    let slot = |t_used: &[bool], t_key: &[i64], key: i64| -> usize {
+        let mut h = ((key.wrapping_mul(-7046029254386353131i64) as u64) >> 32) as usize & mask;
+        while t_used[h] && t_key[h] != key {
+            h = (h + 1) & mask;
+        }
+        h
+    };
     for i in 0..n {
         if max_r[i] <= 0.0 {
             continue;
         }
         cell_x[i] = (rest_x[i] / cs).floor() as i32;
         cell_y[i] = (rest_y[i] / cs).floor() as i32;
-        cells.entry(ck(cell_x[i], cell_y[i])).or_default().push(i as i32);
+        let key = ck(cell_x[i], cell_y[i]);
+        let s = slot(&t_used, &t_key, key);
+        if !t_used[s] {
+            t_used[s] = true;
+            t_key[s] = key;
+        }
+        next[i] = t_head[s];
+        t_head[s] = i as i32;
     }
     let mut pa: Vec<i32> = Vec::with_capacity(1024);
     let mut pb: Vec<i32> = Vec::with_capacity(1024);
@@ -1458,11 +1552,14 @@ pub fn bake_rest_pairs(n: usize, max_r: &[f32], rest_x: &[f32], rest_y: &[f32], 
         }
         for ox in -1..=1 {
             for oy in -1..=1 {
-                let bucket = match cells.get(&ck(cell_x[i].wrapping_add(ox), cell_y[i].wrapping_add(oy))) {
-                    Some(b) => b,
-                    None => continue,
-                };
-                for &j in bucket {
+                let s = slot(&t_used, &t_key, ck(cell_x[i].wrapping_add(ox), cell_y[i].wrapping_add(oy)));
+                if !t_used[s] {
+                    continue;
+                }
+                let mut q = t_head[s];
+                while q >= 0 {
+                    let j = q;
+                    q = next[j as usize];
                     if j <= i as i32 {
                         continue;
                     }

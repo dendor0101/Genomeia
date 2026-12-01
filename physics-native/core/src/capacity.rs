@@ -58,6 +58,20 @@ pub fn grow_particles<T: Clone>(v: &mut Vec<T>, n: usize, x: T) {
     v.resize(n, x);
 }
 
+/// Черновик не короче [n]: прежнее содержимое не нужно (его пишут до чтения). Хватает ёмкости — та же память (новые места —
+/// [x]); нет — новый вектор с запасом [grown] (нули — у calloc), без копии прежнего (01.12.2026: рост черновиков на каждое
+/// новое тело точно по размеру или с копией стоил и выделения, и копии).
+pub fn fit_scratch<T: Elem>(v: &mut Vec<T>, n: usize, x: T) {
+    if v.len() >= n {
+        return;
+    }
+    if v.capacity() >= n {
+        v.resize(n, x);
+    } else {
+        *v = cap_vec(x, n);
+    }
+}
+
 /// Элемент массива мира: число или признак; [zero_bits] — все биты нулевые (тогда `vec!` берёт память у calloc).
 pub trait Elem: Copy {
     fn zero_bits(&self) -> bool;

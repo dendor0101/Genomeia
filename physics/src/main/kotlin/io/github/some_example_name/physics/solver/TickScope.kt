@@ -186,8 +186,9 @@ private fun BodyState.prepareSharedForIslands() {
         canon.build(s.allSpanCount, s.allSpanStart, s.allSpanEnd, organismOf, s.last)
         canon.markBuilt(structureVersion, s.version, n)
     }
-    if (velTouchStamp.size < n) { velTouchStamp = IntArray(n); velTouchList = IntArray(n) }
-    if (velBoneStamp.size < rigidBones.size) velBoneStamp = IntArray(rigidBones.size)
+    // С запасом, как в markVelocityTouched (01.12.2026).
+    if (velTouchStamp.size < n) { val cap = particleCapacity(velTouchStamp.size, n); velTouchStamp = IntArray(cap); velTouchList = IntArray(cap) }
+    if (velBoneStamp.size < rigidBones.size) velBoneStamp = IntArray(grownCapacity(velBoneStamp.size, rigidBones.size))
     if (orgSleepDrift2.size < n) { orgSleepDrift2 = FloatArray(n); sleepAnchorX = FloatArray(n); sleepAnchorY = FloatArray(n) }
     if (muscleScaleOf.size != muscleActivation.size) muscleScaleOf = FloatArray(muscleActivation.size)
     if (muscleActivationPrev.size != muscleActivation.size) muscleActivationPrev = FloatArray(muscleActivation.size)

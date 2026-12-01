@@ -482,8 +482,11 @@ impl BodyState {
     /// `markGrowingCells`: метки неуязвимости делящихся — концы дорастающих рёбер; затем мягкий старт касаний.
     pub fn mark_growing_cells(&mut self) {
         self.grow_stamp_now = self.grow_stamp_now.wrapping_add(1);
-        if self.grow_stamp.len() != self.n {
-            self.grow_stamp = vec![0; self.n];
+        // С запасом (Kotlin 3b257b7e, 01.12.2026; прежде точно по n — новый массив на первом шаге после каждого нового
+        // тела). Метки сравниваются с номером шага, который только растёт: прежние значения у новых частиц и за n
+        // безвредны.
+        if self.grow_stamp.len() < self.n {
+            crate::capacity::grow_particles(&mut self.grow_stamp, self.n, 0);
         }
         let now = self.grow_stamp_now;
         for k in 0..self.grow_edge_n {
@@ -500,8 +503,16 @@ impl BodyState {
 
     /// `rampNewbornContacts`: расстояние упора касаний новорождённой — доля age/BIRTH_GROW_TICKS.
     fn ramp_newborn_contacts(&mut self) {
+        // Длина — как прежде, когда массив заводился заново единицами при каждой смене n, но в прежнем выделении с запасом
+        // (Kotlin 3b257b7e, `contactRampN`, 01.12.2026). Все места, кроме записанных в ramp_cells, и так равны 1 (их
+        // сбрасывает цикл ниже), поэтому при росте достаточно поставить 1 на новые места; при уплотнении — укоротить.
         if self.contact_ramp.len() != self.n {
-            self.contact_ramp = vec![1.0; self.n];
+            let n = self.n;
+            if n > self.contact_ramp.len() {
+                crate::capacity::grow_particles(&mut self.contact_ramp, n, 1.0);
+            } else {
+                self.contact_ramp.truncate(n);
+            }
         }
         for k in 0..self.ramp_n {
             let v = self.ramp_cells[k] as usize;

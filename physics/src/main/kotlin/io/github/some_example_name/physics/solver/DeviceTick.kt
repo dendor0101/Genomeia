@@ -338,6 +338,7 @@ fun BodyState.finishDeviceTick(backwards: Boolean, broadphaseStale: Boolean = fa
         // Стадия касаний каждого подшага сверяет контур и снимает «касания устарели» (prepareContactStage, finishContactStage).
         contactsVersion = structureVersion
         contactsStale = false
+        contacts!!.clearStale()
         // Широкую фазу этого тика вела карта: она годна там, а данные Kotlin — до переноса (importDeviceBroadphase, кусок
         // 29). Прежде здесь был полный сброс — и биты на тиках после событий расходились с Kotlin без карты (CUDA_PORT.md).
         // Отметки неподвижной сетки и массы для решений между тиками — как после тика здесь (кусок 30).

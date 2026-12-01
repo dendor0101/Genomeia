@@ -64,24 +64,6 @@ impl BodyState {
         true
     }
 
-    /// [permanent_linked_pairs] с готовым признаком временного ребра (`temp_edge`, если [masked]).
-    pub fn permanent_linked_pairs_masked(&self, from: usize, to: usize, masked: bool) -> LinkedPairs {
-        if !masked {
-            return LinkedPairs::from(&self.con_a[from..to], &self.con_b[from..to], to - from);
-        }
-        let mask = &self.temp_edge;
-        let mut a = Vec::with_capacity(to - from);
-        let mut b = Vec::with_capacity(to - from);
-        for c in from..to {
-            if !mask[self.con_edge[c] as usize] {
-                a.push(self.con_a[c]);
-                b.push(self.con_b[c]);
-            }
-        }
-        let m = a.len();
-        LinkedPairs::from(&a, &b, m)
-    }
-
     /// `permanentLinkedPairs`: пары связей решателя [from, to) без временных.
     pub fn permanent_linked_pairs(&self, from: usize, to: usize) -> LinkedPairs {
         match self.temp_edge_mask() {

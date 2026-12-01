@@ -32,9 +32,10 @@ impl BodyState {
                 lap_t = now;
             }};
         }
-        // Мёртвые записи, оставленные упаковкой по месту, — вон: списки и номера те же, что в прежней раскладке, где
-        // полная упаковка выбросила их на своём тике (topology/deferred.rs).
-        self.relabel_pack_deferred();
+        // ЗАКОН НОВОГО ТЕЛА (01.12.2026, Kotlin 3327ab22; topology/deferred.rs): перенумерации перед новым телом нет —
+        // мёртвые записи, отложенные упаковкой по месту, остаются на местах, тело дописывается за ними и пишет свои
+        // значения по умолчанию (ниже). Часть разбора «перенумерация» (dbg_append_ns[0]) оставлена ради одинаковых номеров
+        // частей у Kotlin и Rust — теперь она ~0.
         lap!(0);
         let n0 = self.n;
         let l0 = self.body.link_count();
@@ -190,6 +191,11 @@ impl BodyState {
             self.tri_muscle[t] = self.muscle_of_tri(self.tri_a[t], self.tri_b[t], self.tri_c[t]);
         }
         self.tri_count = tri0 + add_tris;
+        // Выдержка пластики треугольников нового тела — 0 (закон нового тела 01.12.2026; прежде — от прежних хозяев мест).
+        if self.tri_hold.len() > tri0 {
+            let end = self.tri_count.min(self.tri_hold.len());
+            self.tri_hold[tri0..end].fill(0);
+        }
 
         // --- рабочие связи ---
         let con_cap = self.con_a.len() + add_links;
@@ -228,6 +234,20 @@ impl BodyState {
             let cap = self.con_hold.len().max(con_cap);
             self.con_hold.resize(cap, 0);
         }
+        // ЗНАЧЕНИЯ ПО УМОЛЧАНИЮ (закон нового тела 01.12.2026, Kotlin 3327ab22): выдержка пластики 0, возраст и цель
+        // дорастания 0, волокно 1 («не посчитано», как у места, заведённого ensure_fiber_size). Короткие массивы (окно — по
+        // числу связей описания) — в пределах своей длины: за ней запись и так читается со значением по умолчанию.
+        fn fill_live<T: Copy>(a: &mut [T], from: usize, to: usize, v: T) {
+            if a.len() > from {
+                let end = to.min(a.len());
+                a[from..end].fill(v);
+            }
+        }
+        let cc = self.con_count;
+        fill_live(&mut self.con_hold, con0, cc, 0);
+        fill_live(&mut self.con_grow_age, con0, cc, 0);
+        fill_live(&mut self.con_grow_target, con0, cc, 0.0);
+        fill_live(&mut self.con_fiber_c2, con0, cc, 1.0);
         // copyOf(edgeCount) с -1 в новых: прежняя длина не больше edgeCount (рёбра только дописываются).
         self.con_of_edge.resize(self.baked.edge_count, -1);
         self.con_next_for_edge.resize(con_cap, 0);
@@ -264,16 +284,16 @@ impl BodyState {
         }
         // Kotlin: `2.0f * Math.PI - PROBE_ANGLE_EPS` — double, сравнение во double (как build_probes).
         let full = 2.0f64 * std::f64::consts::PI - PROBE_ANGLE_EPS as f64;
+        // Углы — из топологии нового тела (rest_angles: 3 · номер треугольника описания + вершина), а не acos второй раз
+        // (Kotlin 541f2639, 01.12.2026): та же формула и те же входы, что у angle_at, порядок сложения прежний — биты те же.
         for t in tri0..self.tri_count {
-            let a = self.tri_a[t];
-            let b = self.tri_b[t];
-            let cc = self.tri_c[t];
-            let aa = self.angle_at(a, b, cc);
-            self.probe_angle[a as usize] += aa;
-            let ab = self.angle_at(b, a, cc);
-            self.probe_angle[b as usize] += ab;
-            let ac = self.angle_at(cc, a, b);
-            self.probe_angle[cc as usize] += ac;
+            let a = self.tri_a[t] as usize;
+            let b = self.tri_b[t] as usize;
+            let cc = self.tri_c[t] as usize;
+            let corner = 3 * self.tri_id[t] as usize;
+            self.probe_angle[a] += self.baked.rest_angle(corner);
+            self.probe_angle[b] += self.baked.rest_angle(corner + 1);
+            self.probe_angle[cc] += self.baked.rest_angle(corner + 2);
         }
         for i in n0..n {
             self.probe[i] = self.is_free[i] || (self.probe_angle[i] as f64) < full;
@@ -329,10 +349,10 @@ impl BodyState {
             self.cfg.contacts.contact_seal,
         );
         let add_pairs = bake_rest_pairs(add_n, &max_r, &local_x, &local_y, &local_linked);
-        if self.ever_linked.is_some() {
-            let add = self.permanent_linked_pairs_masked(con0, self.con_count, masked);
-            self.ever_linked.as_mut().unwrap().append(&add);
-        }
+        // Пары когда-либо связанных — сброс, как при уплотнении-переносе (шаг 3е; при новом теле — Kotlin 3b257b7e,
+        // 01.12.2026): нужны только для запекания пар покоя, когда их нет (сборка касаний с нуля), а после первой сборки
+        // касаний пары покоя есть всегда — новое тело запекает свои выше. Каноническая точка считает их заново.
+        self.ever_linked = None;
         lap!(7);
 
         // --- поверхность и контур: только новые вершины ---
@@ -373,11 +393,14 @@ impl BodyState {
             ct.update_surface(&self.local_surface, &fresh, add_n, &ctx);
         }
         lap!(10);
+        // Нули на всю длину, как у новых массивов прежде, но в прежнем выделении с запасом (без свежих страниц на весь мир).
         if self.contact_pressure.len() != n {
-            self.contact_pressure = vec![0.0; n];
+            self.contact_pressure.clear();
+            grow_particles(&mut self.contact_pressure, n, 0.0);
         }
         if self.contact_pressure_n.len() != n {
-            self.contact_pressure_n = vec![0; n];
+            self.contact_pressure_n.clear();
+            grow_particles(&mut self.contact_pressure_n, n, 0);
         }
         lap!(11);
 
@@ -453,7 +476,9 @@ impl BodyState {
             grow_particles(&mut self.org_sleep_drift2, n, 0.0);
         }
         grow_particles(&mut self.organism_of, n, 0);
-        self.org_queue = vec![0; n];
+        // Очередь обхода — черновик (пишется до чтения): с запасом и без копии прежней (01.12.2026: рост с копией после
+        // уплотнения — A21s 100k +0.3 мс к вызову).
+        crate::capacity::fit_scratch(&mut self.org_queue, n, 0);
         if self.org_prev.len() >= n0 {
             grow_particles(&mut self.org_prev, n, 0);
             grow_particles(&mut self.org_seed, n, 0);

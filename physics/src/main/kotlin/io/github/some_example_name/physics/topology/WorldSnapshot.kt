@@ -74,7 +74,8 @@ internal fun DataOutput.writeDefinition(d: BodyDefinition) {
         writeInt(clusters.size); for (c in clusters) writeInts(c, c.size)
     }
     writeInt(java.lang.Float.floatToRawIntBits(d.scale))
-    writeInts(d.linkRetireStart, d.linkRetireStart.size); writeInts(d.linkRetireCells, d.linkRetireCells.size)
+    // Живые длины: у описания мира массивы с запасом ёмкости (BodyDefinition.appended).
+    writeInts(d.linkRetireStart, if (d.hasTempLinks) d.linkCount + 1 else 0); writeInts(d.linkRetireCells, d.retireCellCount)
 }
 
 internal fun DataInput.readDefinition(version: Int = SNAPSHOT_VERSION): BodyDefinition {
@@ -101,9 +102,14 @@ internal fun BodyState.writeCore(out: DataOutput) {
     // (точно n, или 0 у незаведённого); необязательные — точно по своему размеру, как прежде.
     fun live(size: Int) = liveLength(size, n)
     for (a in listOf(px, py, prevX, prevY, vx, vy, invMass, restInvMass, matchWeight, radius)) out.writeDoubles(a, live(a.size))
-    for (a in listOf(sleepAnchorX, sleepAnchorY, tickJitterX, tickJitterY, contactPressure)) out.writeDoubles(a, a.size)
+    // Необязательные по частицам с запасом ёмкости (01.12.2026: якоря сна, давление касаний, раздавленные, ловушки) —
+    // живой длиной, как была у них прежде (n или 0); рывки тика — по своему размеру.
+    fun opt(size: Int) = minOf(size, n)
+    for (a in listOf(sleepAnchorX, sleepAnchorY)) out.writeDoubles(a, opt(a.size))
+    for (a in listOf(tickJitterX, tickJitterY)) out.writeDoubles(a, tickJitterN)
+    out.writeDoubles(contactPressure, opt(contactPressure.size))
     for (a in listOf(cellDead, cellUnborn, inContact)) out.writeBooleans(a, live(a.size))
-    out.writeBooleans(crushedCell, crushedCell.size)
+    out.writeBooleans(crushedCell, opt(crushedCell.size))
     out.writeFloats(cellScale, live(cellScale.size)); out.writeBoolean(cellScalesOn)
     out.writeFloats(cellScaleTarget, live(cellScaleTarget.size)); out.writeBoolean(cellScalesMoving)
     out.writeDoubles(dragScale, live(dragScale.size))
@@ -115,7 +121,7 @@ internal fun BodyState.writeCore(out: DataOutput) {
     for (a in listOf(cellHomeCompliance, cellHomeX, cellHomeY)) out.writeDoubles(a, live(a.size))
     out.writeBoolean(boundsOn)
     for (b in floatArrayOf(boundsMinX, boundsMinY, boundsMaxX, boundsMaxY)) out.writeLong(java.lang.Double.doubleToRawLongBits(b.toDouble()))
-    for (a in listOf(trapTicks, trapOrg, foldTicks, contactPressureN)) out.writeInts(a, a.size)
+    for (a in listOf(trapTicks, trapOrg, foldTicks, contactPressureN)) out.writeInts(a, opt(a.size))
     for (a in listOf(boneOf, muscleOf, organismOf)) out.writeInts(a, live(a.size))
     // Организмы.
     out.writeInts(organismSize, organismCount)
@@ -175,7 +181,7 @@ internal fun BodyState.readCore(input: DataInput, version: Int = SNAPSHOT_VERSIO
     vx = input.readDoubles(0); vy = input.readDoubles(0); invMass = input.readDoubles(0); restInvMass = input.readDoubles(0)
     matchWeight = input.readDoubles(0); radius = input.readDoubles(0)
     sleepAnchorX = input.readDoubles(0); sleepAnchorY = input.readDoubles(0)
-    tickJitterX = input.readDoubles(0); tickJitterY = input.readDoubles(0); contactPressure = input.readDoubles(0)
+    tickJitterX = input.readDoubles(0); tickJitterY = input.readDoubles(0); tickJitterN = tickJitterX.size; contactPressure = input.readDoubles(0)
     // Память удара клина (версии 6 и 7): клина больше нет, массив читается и отбрасывается.
     if (version in 6..7) input.readDoubles(0)
     cellDead = input.readBooleans(0); cellUnborn = input.readBooleans(0); inContact = input.readBooleans(0)

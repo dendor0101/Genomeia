@@ -43,12 +43,16 @@ pub struct BlockIndex {
 
 impl BlockIndex {
     pub fn new(capacity: usize, blocks: usize) -> BlockIndex {
+        // Массивы по номеру записи — с запасом ёмкости (crate::capacity): новое тело после уплотнения или полной сборки
+        // растит их без нового выделения и копии всех записей мира (01.12.2026, A21s 100k: часть «блоки» вызова нового
+        // тела — 11 мс, почти всё — такие копии).
+        use crate::capacity::cap_vec;
         BlockIndex {
             head: vec![-1; blocks],
             tail: vec![-1; blocks],
-            next: vec![-1; capacity],
-            prev: vec![-1; capacity],
-            owner: vec![-1; capacity],
+            next: cap_vec(-1, capacity),
+            prev: cap_vec(-1, capacity),
+            owner: cap_vec(-1, capacity),
             dense_items: vec![Vec::new(); blocks],
             dense_dirty: vec![true; blocks],
             dense_count: vec![0; blocks],
@@ -167,6 +171,7 @@ impl BlockIndex {
     /// `coloredBends`/`coloredFlaps`: раскрасить плотный список блока ([particles] — частицы ограничения). Место —
     /// `colorTarget`: растёт вдвое против нужного, старые записи затираются.
     pub fn color_block(&mut self, block: usize, mask: &mut [u64], particles: impl Fn(i32, &mut [i32; 4]) -> usize) {
+        let t0 = crate::lap::now_ns();
         self.dense(block);
         let m = self.dense_count[block] as usize;
         if self.color_items[block].len() < m {
@@ -176,6 +181,7 @@ impl BlockIndex {
             crate::solver::color_order::color_order(&self.dense_items[block], 0, m, &mut self.color_items[block], 0, mask, particles);
         self.color_count[block] = live;
         self.color_stale[block] = false;
+        crate::solver::color_order::note_color_time(t0);
     }
 
     /// Плотная копия блока: пересобирается, только если список менялся.
@@ -286,6 +292,12 @@ impl BlockIndex {
         }
         self.remove(to);
         let (fu, tu) = (from as usize, to as usize);
+        // Номер за длиной массива в индекс не добавляли (как в remove): переносить нечего. Перенумерация зовёт перенос для
+        // всех связей подряд, а индекс пределов растёт, только когда в него кладут номер больше длины (01.12.2026: с
+        // ростом в полтора раза вместо двух это стало видно на малом мире — RustPackingTailParityTest).
+        if fu >= self.owner.len() {
+            return;
+        }
         let block = self.owner[fu];
         if block < 0 {
             return;
@@ -318,7 +330,8 @@ impl BlockIndex {
 
     fn grow(&mut self, need: usize) {
         let old = self.owner.len();
-        let size = need.max(16.max(old * 2));
+        // Длина — в полтора раза (crate::capacity::grown), как запас ёмкости массивов: рост укладывается в выделенное.
+        let size = need.max(crate::capacity::grown(old));
         self.owner.resize(size, -1);
         self.next.resize(size, 0);
         self.prev.resize(size, 0);
@@ -358,13 +371,15 @@ pub struct DenseBlockIndex {
 
 impl DenseBlockIndex {
     pub fn new(capacity: usize, blocks: usize) -> DenseBlockIndex {
+        // По номеру записи — с запасом ёмкости, как у BlockIndex::new.
+        use crate::capacity::cap_vec;
         DenseBlockIndex {
             start: vec![0; blocks],
             count: vec![0; blocks],
             live_count: vec![0; blocks],
-            items: vec![0; capacity],
-            owner: vec![-1; capacity],
-            position: vec![-1; capacity],
+            items: cap_vec(0, capacity),
+            owner: cap_vec(-1, capacity),
+            position: cap_vec(-1, capacity),
             dirty: vec![false; blocks],
             dirty_blocks: vec![0; blocks],
             dirty_count: 0,
@@ -458,7 +473,7 @@ impl DenseBlockIndex {
             self.count[b] = 0;
         }
         if offset as usize > self.items.len() {
-            let cap = (offset as usize).max(self.items.len() * 2);
+            let cap = (offset as usize).max(crate::capacity::grown(self.items.len()));
             self.items.resize(cap, 0);
         }
         if self.colors_on && self.color_items.len() < self.items.len() {
@@ -486,7 +501,7 @@ impl DenseBlockIndex {
     pub fn enable_colors(&mut self) {
         self.colors_on = true;
         if self.color_items.len() != self.items.len() {
-            self.color_items = vec![0; self.items.len()];
+            self.color_items = crate::capacity::cap_vec(0, self.items.len());
         }
         self.color_stale.fill(true);
     }
@@ -513,11 +528,13 @@ impl DenseBlockIndex {
 
     /// `coloredLinks`/`coloredAreas`: раскрасить сегмент блока ([particles] — частицы ограничения).
     pub fn color_block(&mut self, block: usize, mask: &mut [u64], particles: impl Fn(i32, &mut [i32; 4]) -> usize) {
+        let t0 = crate::lap::now_ns();
         let from = self.start[block] as usize;
         let m = self.count[block] as usize;
         let live = crate::solver::color_order::color_order(&self.items, from, m, &mut self.color_items, from, mask, particles);
         self.color_count[block] = live;
         self.color_stale[block] = false;
+        crate::solver::color_order::note_color_time(t0);
     }
 
     pub fn clear(&mut self) {
@@ -778,7 +795,7 @@ impl ConstraintBlocks {
     /// `enableColors`: порядок по цветам на мире из [n] частиц. Только при сборке раскладки, в одном потоке.
     pub fn enable_colors(&mut self, n: usize) {
         if self.color_mask.len() != n {
-            self.color_mask = vec![0; n];
+            self.color_mask = crate::capacity::cap_vec(0, n);
         }
         self.links.enable_colors();
         self.areas.enable_colors();
@@ -840,7 +857,8 @@ impl ConstraintBlocks {
         triangle_capacity: usize,
         bone_count: usize,
     ) -> ConstraintBlocks {
-        let mut particle_block = vec![0i32; n];
+        // По частице и по треугольнику — с запасом ёмкости (crate::capacity): новое тело растит их без копии всех.
+        let mut particle_block = crate::capacity::cap_vec(0i32, n);
         let mut max_body = -1;
         for i in 0..n {
             if body_of[i] > max_body {
@@ -925,7 +943,7 @@ impl ConstraintBlocks {
             bends: BlockIndex::new(n.max(16), buckets),
             flaps: BlockIndex::new(n.max(16), buckets),
             edges: BlockIndex::new(n.max(16), buckets),
-            triangle_slot: vec![-1; triangle_capacity],
+            triangle_slot: crate::capacity::cap_vec(-1, triangle_capacity),
             limit_queue: vec![0; link_capacity],
             active_limit_block: -1,
             queue_size: 0,
@@ -967,7 +985,7 @@ impl ConstraintBlocks {
             body_size[(body_of[i - n0] - base) as usize] += 1;
         }
         if self.particle_block.len() < n {
-            let cap = n.max(self.particle_block.len() * 2);
+            let cap = n.max(crate::capacity::grown(self.particle_block.len()));
             self.particle_block.resize(cap, 0);
         }
         let (old_blocks, old_seam, old_buckets) = (self.block_count, self.seam, self.buckets);

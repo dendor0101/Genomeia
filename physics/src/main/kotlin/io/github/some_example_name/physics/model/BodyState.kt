@@ -220,6 +220,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var rampCells = IntArray(16)
     var rampN = 0
 
+    /** Живая длина [contactRamp] (массив — с запасом ёмкости; 01.12.2026): так же, как прежде длина массива. */
+    var contactRampN = 0
+
     /** Максимальная длина каждой связи: LINK_MAX_STRETCH * длина покоя. */
     /**
      * ПРЕДЕЛА ДЛИНЫ КАК МАССИВА БОЛЬШЕ НЕТ.
@@ -400,6 +403,14 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var tickJitterX = FloatArray(0)
     var tickJitterY = FloatArray(0)
+
+    /**
+     * Живая длина дрожи (01.12.2026): массивы — с запасом ёмкости, а прежде их длина была признаком «снимок для этого
+     * числа частиц» (начало тика заводило их заново нулями при каждой смене n — на первом шаге после каждого нового тела
+     * 1 МБ на 130k). Эта длина ведётся ровно так же, как прежде длина массива (начало тика, уплотнение, снимок), и при
+     * смене n начало тика обнуляет массивы на месте — значения те же, что у новых.
+     */
+    var tickJitterN = 0
 
     /**
      * Место, где началась серия покоя организма, и наибольшее удаление его клеток от
@@ -1039,26 +1050,8 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var edgeSettled = BooleanArray(0)
     var triSettled = BooleanArray(0)
 
-    /**
-     * ХВОСТ СПИСКОВ ПРЕЖНЕЙ РАСКЛАДКИ (DeferredPacking.kt, recordTail*). Полная упаковка сдвигала записи на тике
-     * разрыва, и места за новой длиной хранили значения записей с того тика; новое тело наследует их (выдержку пластики,
-     * возраст дорастания, волокно). Упаковка по месту сдвигает позже, поэтому значения будущего хвоста запоминаются на
-     * тике, где сдвинула бы полная, и кладутся на место при сдвиге. Мест хвоста [top − n, top): top — длина списка на
-     * прошлой сверке раскладок, n — сколько мест записано (буферы — от верхнего места вниз); end — номер в нашем
-     * списке, за которым одни погибшие с прошлой упаковки (их обход пропускает один раз).
-     */
-    internal var tailConTop = 0
-    internal var tailConN = 0
-    internal var tailConEnd = 0
-    internal var tailConHold = ByteArray(0)
-    internal var tailConGrowAge = ByteArray(0)
-    internal var tailConFiber = FloatArray(0)
-    internal var tailTriTop = 0
-    internal var tailTriN = 0
-    internal var tailTriEnd = 0
-    internal var tailTriHold = ByteArray(0)
-    /** Черновик перенумерации связей (relabelPackDeferred): новый номер записи; с запасом ёмкости, не состояние мира. */
-    internal var relabelIndex = IntArray(0)
+    // Хвоста списков прежней раскладки (наследование новым телом, recordTail*) и перенумерации перед новым телом больше
+    // нет: закон нового тела 01.12.2026 — тело начинает со значений по умолчанию (DeferredPacking.kt).
     /** Только для оракула упаковки (PackingTailOracleTest): каждая упаковка — полная, как до 28.11.2026. */
     internal var forceFullPacking = false
 
@@ -1126,6 +1119,23 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).
      */
     val dbgAppendNs = LongArray(DBG_APPEND_PARTS.size)
+
+    /**
+     * Счётчик выделенных потоком байт (ставит стенд событий на ПК — ThreadMXBean; null — не мерить) и байты частей
+     * последнего дописывания тела по [DBG_APPEND_PARTS] (01.12.2026: мусор вызова будит сборщик на телефоне).
+     */
+    var dbgAllocProbe: AllocProbe? = null
+    val dbgAppendBytes = LongArray(DBG_APPEND_PARTS.size)
+
+    /**
+     * Мельче внутри частей дописывания (01.12.2026, A21s 30k: вызов 4.6 мс на тело ~400 клеток — куда уходит): наносекунды
+     * последнего вызова по [DBG_APPEND_SUBPARTS]; отсчёт — от прошлой метки внутри части (appendSubLap) или её начала.
+     */
+    val dbgAppendSubNs = LongArray(DBG_APPEND_SUBPARTS.size)
+    internal var dbgAppendSubT = 0L
+
+    /** Свой интерфейс, а не java.util.function: на Android до API 24 его нет (игра — с API 21). */
+    fun interface AllocProbe { fun bytes(): Long }
 
     var dbgRebuildCount = 0L
 
@@ -1263,6 +1273,16 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
         "команды мышц", "плавность мышц", "острова", "разбиение на острова")
 
     var dbgTimeT0 = 0L
+
+    /**
+     * Разбор стадии «связи» (при [dbgTimeOn], 01.12.2026): на S24 100k шаг после нового тела дорожал в обходе блоков на
+     * ~0.4 мс за подшаг. Время: 0 — блоки воркерами, 1 — доработка блоков в главном потоке (остановленные и блоки тел без
+     * параллельного обхода), 2 — швы воркерами, 3 — доработка швов, 4 — обход целиком в одном потоке (parallelBlocksAllowed
+     * ложно). Счёт: 0 — доработанных блоков, 1 — блоков тел без параллельного обхода, 2 — доработанных швов, 3 — подшагов в
+     * одном потоке.
+     */
+    val dbgLinksNs = LongArray(5)
+    val dbgLinksCount = LongArray(4)
 
     var dbgTimeSurface0 = 0L
 

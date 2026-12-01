@@ -8,8 +8,13 @@ impl BodyState {
     /// `beginTickMotion`: положения бодрствующих частиц в начале тика.
     pub fn begin_tick_motion(&mut self) {
         if self.tick_jitter_x.len() != self.n {
-            self.tick_jitter_x = vec![0.0; self.n];
-            self.tick_jitter_y = vec![0.0; self.n];
+            // Нули на всю новую длину, как у новых массивов, но в прежнем выделении (новое тело: без свежих страниц на весь
+            // мир; 01.12.2026).
+            let n = self.n;
+            for a in [&mut self.tick_jitter_x, &mut self.tick_jitter_y] {
+                a.clear();
+                crate::capacity::grow_particles(a, n, 0.0);
+            }
         }
         self.prepare_awake_spans();
         for k in 0..self.sleep.span_count {

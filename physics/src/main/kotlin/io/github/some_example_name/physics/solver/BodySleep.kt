@@ -82,6 +82,8 @@ class BodySleep(var on: Boolean) : Cloneable {
     var spanEnd = IntArray(1); private set
     var spanCount = 0; private set
     private var spansDirty = true
+    /** Число частиц, по которому собраны диапазоны (дописывание нового тела продолжает их только от него). */
+    private var spansN = -1
 
     fun isAsleep(organism: Int): Boolean = asleepCount > 0 && asleep[organism]
 
@@ -177,10 +179,14 @@ class BodySleep(var on: Boolean) : Cloneable {
      * Новые бодрствуют; сон прежних не трогается. Ёмкость — по числу частиц, как в reset.
      */
     internal fun append(n: Int, organismOf: IntArray, fromParticle: Int, fromOrganism: Int, organismCount: Int) {
+        val versionBefore = version
         version++
+        // С запасом, как массивы частиц (01.12.2026): прежде точная копия пяти массивов на каждое новое тело (S24 Ultra
+        // 100k — ~1.4 МБ мусора на тело). Длина здесь не признак: всё читается до числа организмов.
         if (asleep.size < n) {
-            asleep = asleep.copyOf(n); calmTicks = calmTicks.copyOf(n); busy = busy.copyOf(n)
-            first = first.copyOf(n); last = last.copyOf(n)
+            val cap = particleCapacity(asleep.size, n)
+            asleep = asleep.copyOf(cap); calmTicks = calmTicks.copyOf(cap); busy = busy.copyOf(cap)
+            first = first.copyOf(cap); last = last.copyOf(cap)
         }
         java.util.Arrays.fill(asleep, fromOrganism, organismCount, false)
         java.util.Arrays.fill(calmTicks, fromOrganism, organismCount, 0)
@@ -192,7 +198,19 @@ class BodySleep(var on: Boolean) : Cloneable {
             if (i < first[o]) first[o] = i
             last[o] = i
         }
-        spansDirty = true
+        // ДИАПАЗОНЫ — ДОПИСАТЬ, А НЕ ПЕРЕСОБРАТЬ (01.12.2026): новые частицы бодрствуют и идут после всех прежних, сон прежних
+        // не менялся. Если диапазоны собраны по прежнему числу частиц, пересборка дала бы их же и ещё [fromParticle, n) —
+        // продолжением последнего, если тот кончается на fromParticle. Прежде здесь была пометка «пересобрать», и первый
+        // поштучный проход шага после шёл по всем частицам мира (на стенде событий спит половина организмов).
+        if (!spansDirty && spansN == fromParticle && (orgScope == null || scope == SCOPE_ALL)) {
+            if (spanCount > 0 && spanEnd[spanCount - 1] == fromParticle) spanEnd[spanCount - 1] = n else addSpan(fromParticle, n)
+            spansN = n
+        } else spansDirty = true
+        if (allSpansVersion == versionBefore && allSpansN == fromParticle) {
+            if (allSpanCount > 0 && allSpanEnd[allSpanCount - 1] == fromParticle) allSpanEnd[allSpanCount - 1] = n
+            else addAllSpan(fromParticle, n)
+            allSpansVersion = version; allSpansN = n
+        }
     }
 
     /**
@@ -260,7 +278,7 @@ class BodySleep(var on: Boolean) : Cloneable {
     internal fun islandView(prev: BodySleep?): BodySleep {
         val v = clone() as BodySleep
         v.spanStart = prev?.spanStart ?: IntArray(16); v.spanEnd = prev?.spanEnd ?: IntArray(16)
-        v.spanCount = 0; v.spansDirty = false
+        v.spanCount = 0; v.spansDirty = false; v.spansN = -1
         return v
     }
 
@@ -270,7 +288,7 @@ class BodySleep(var on: Boolean) : Cloneable {
      * прохода по всем частицам мира. Номер области растёт: по нему куски области (PassChunks) пересобираются.
      */
     internal fun setIslandSpans(k: Int, from: IntArray, to: IntArray, a: Int, b: Int) {
-        scope = k; scopeVersion++; spansDirty = false; spanCount = 0
+        scope = k; scopeVersion++; spansDirty = false; spanCount = 0; spansN = -1
         for (x in a until b) addSpan(from[x], to[x])
     }
 
@@ -289,6 +307,7 @@ class BodySleep(var on: Boolean) : Cloneable {
     internal fun rebuildSpansIfNeeded(n: Int, organismOf: IntArray) {
         if (!spansDirty) return
         spansDirty = false
+        spansN = n
         spanCount = 0
         val os = orgScope; val sc = scope
         if (os == null || sc == SCOPE_ALL) {
@@ -403,7 +422,7 @@ internal fun BodyState.applyWakeRequests() {
  */
 internal fun BodyState.noteSleepContacts(ct: BoundaryContacts): Boolean {
     val s = sleep
-    if (s.asleepCount == 0 || tickJitterX.size != n) return false
+    if (s.asleepCount == 0 || tickJitterN != n) return false
     val wake = WAKE_DRIFT_CELLS * linkScale
     val wake2 = wake * wake
     val ground = GROUND_WAKE_DRIFT_CELLS * linkScale
@@ -473,7 +492,7 @@ private fun BodyState.wakeOrganism(o: Int) {
         if (organismOf[i] != o) continue
         invMass[i] = if (cellDead[i]) 0.0f else restInvMass[i]
         // Средняя скорость за остаток тика — от места пробуждения. См. TickMotion.
-        if (tickJitterX.size == n) { tickJitterX[i] = px[i]; tickJitterY[i] = py[i] }
+        if (tickJitterN == n) { tickJitterX[i] = px[i]; tickJitterY[i] = py[i] }
         if (cancelSpinOn) tickMomentum.admitFrozen(i)
         if (awake != null) awake[block!![i]]++
         // Пар проснувшегося со спящими соседями в списке кандидатов нет: он ищет их сам (BoundaryContacts.pending).

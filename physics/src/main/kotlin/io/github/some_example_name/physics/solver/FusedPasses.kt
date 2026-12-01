@@ -112,13 +112,20 @@ internal fun BodyState.velocityFastAllowed(): Boolean = dragId < 0 && gripCountN
 
 /** Пометить частицы, чью скорость изменит отскок этого подшага: контакты и целиком их кости. */
 internal fun BodyState.markVelocityTouched() {
-    if (velTouchStamp.size < n) { velTouchStamp = IntArray(n); velTouchList = IntArray(n) }
-    if (velBoneStamp.size < rigidBones.size) velBoneStamp = IntArray(rigidBones.size)
+    // С запасом (01.12.2026): прежде точно по n — новый массив на первом шаге после каждого нового тела (1 МБ на 130k).
+    // Отметки сравниваются с номером прохода, который только растёт, поэтому прежние значения в запасе безвредны.
+    if (velTouchStamp.size < n) { val cap = particleCapacity(velTouchStamp.size, n); velTouchStamp = IntArray(cap); velTouchList = IntArray(cap) }
+    if (velBoneStamp.size < rigidBones.size) velBoneStamp = IntArray(grownCapacity(velBoneStamp.size, rigidBones.size))
     velTouchPass++
     velTouchN = 0
     val ct = contacts
-    if (ct == null || !contactsOn || contactsStale) return
-    for (k in 0 until ct.contactCount) { markTouched(ct.contactI(k)); markTouched(ct.contactJ(k)) }
+    if (ct == null || !contactsOn) return
+    // После гибели в этом подшаге касания задетых организмов отскок пропускает — и отмечать их частицы незачем.
+    val stale = ct.staleOn
+    for (k in 0 until ct.contactCount) {
+        if (stale && ct.staleContact(k)) continue
+        markTouched(ct.contactI(k)); markTouched(ct.contactJ(k))
+    }
 }
 
 private fun BodyState.markTouched(i: Int) {

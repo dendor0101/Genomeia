@@ -340,7 +340,8 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
     })
 }
 
-/// Скопировать массив частиц мира в `out`: 0 — x, 1 — y, 2 — vx, 3 — vy.
+/// Скопировать массив частиц мира в `out`: 0 — x, 1 — y, 2 — vx, 3 — vy. Частицы с [from] — на свои места в `out`
+/// (зеркало после нового тела читает только его частицы; договор ABI 16).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysics_worldRead(
     mut env: JNIEnv,
@@ -348,10 +349,12 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
     handle: jlong,
     which: jint,
     out: JFloatArray,
+    from: jint,
 ) {
     guard(&mut env, (), |env| {
         // SAFETY: handle — живой мир.
         let st = &unsafe { world(handle) }.state;
+        let f = (from.max(0) as usize).min(st.n);
         let src = match which {
             0 => &st.px,
             1 => &st.py,
@@ -365,12 +368,13 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
             8 => &st.radius,
             _ => panic!("worldRead: неизвестный массив {which}"),
         };
-        env.set_float_array_region(&out, 0, &src[..st.n]).expect("set float[]");
+        env.set_float_array_region(&out, f as i32, &src[f..st.n]).expect("set float[]");
     })
 }
 
 /// Зеркало для игры: признаки частиц — 0 cellDead, 1 cellUnborn, 2 cellNoContact, 3 «организм частицы спит»
-/// (PhysicsWorld.isAsleep; игра спрашивает его из потока рисования — зеркало, а не вызов в мир) (первые n).
+/// (PhysicsWorld.isAsleep; игра спрашивает его из потока рисования — зеркало, а не вызов в мир) (частицы с [from] до n
+/// — на свои места). Топология (4 и дальше) — массив целиком, [from] не читается.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysics_worldReadBools(
     mut env: JNIEnv,
@@ -378,23 +382,25 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
     handle: jlong,
     which: jint,
     out: JBooleanArray,
+    from: jint,
 ) {
     guard(&mut env, (), |env| {
         // SAFETY: handle — живой мир.
         let st = &unsafe { world(handle) }.state;
-        let bytes: Vec<jboolean> = match which {
-            0 => st.cell_dead[..st.n].iter().map(|&v| v as jboolean).collect(),
-            1 => st.cell_unborn[..st.n].iter().map(|&v| v as jboolean).collect(),
-            2 => st.cell_no_contact[..st.n].iter().map(|&v| v as jboolean).collect(),
-            3 => (0..st.n).map(|i| st.sleep.is_asleep(st.organism_of[i]) as jboolean).collect(),
+        let f = (from.max(0) as usize).min(st.n);
+        let (at, bytes): (usize, Vec<jboolean>) = match which {
+            0 => (f, st.cell_dead[f..st.n].iter().map(|&v| v as jboolean).collect()),
+            1 => (f, st.cell_unborn[f..st.n].iter().map(|&v| v as jboolean).collect()),
+            2 => (f, st.cell_no_contact[f..st.n].iter().map(|&v| v as jboolean).collect()),
+            3 => (f, (f..st.n).map(|i| st.sleep.is_asleep(st.organism_of[i]) as jboolean).collect()),
             // Топология для отладочной отрисовки — массив целиком (длина — операция 145 worldCall).
-            _ => topo_bools(st, which).iter().map(|&v| v as jboolean).collect(),
+            _ => (0, topo_bools(st, which).iter().map(|&v| v as jboolean).collect()),
         };
-        env.set_boolean_array_region(&out, 0, &bytes).expect("set boolean[]");
+        env.set_boolean_array_region(&out, at as i32, &bytes).expect("set boolean[]");
     })
 }
 
-/// Зеркало для игры: 0 boneOf (первые n).
+/// Зеркало для игры: 0 boneOf (частицы с [from] до n — на свои места). Топология — массив целиком.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysics_worldReadInts(
     mut env: JNIEnv,
@@ -402,16 +408,18 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
     handle: jlong,
     which: jint,
     out: JIntArray,
+    from: jint,
 ) {
     guard(&mut env, (), |env| {
         // SAFETY: handle — живой мир.
         let st = &unsafe { world(handle) }.state;
-        let src: &[i32] = match which {
-            0 => &st.bone_of[..st.n],
+        let f = (from.max(0) as usize).min(st.n);
+        let (at, src): (usize, &[i32]) = match which {
+            0 => (f, &st.bone_of[f..st.n]),
             // Топология для отладочной отрисовки — массив целиком (длина — операция 144 worldCall).
-            _ => topo_ints(st, which),
+            _ => (0, topo_ints(st, which)),
         };
-        env.set_int_array_region(&out, 0, src).expect("set int[]");
+        env.set_int_array_region(&out, at as i32, src).expect("set int[]");
     })
 }
 
@@ -688,6 +696,34 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
             }
             g[iu] = af;
         }
+        // Отравление хвостов в сверке закона нового тела (RustPackingTailParityTest, договор ABI 17): возраст дорастания и
+        // волокно записи i — в пределах длины массива (сама длина — поведение: окно коротких массивов).
+        163 => {
+            if iu < w.state.con_grow_age.len() {
+                w.state.con_grow_age[iu] = j as i8;
+            }
+        }
+        164 => {
+            if iu < w.state.con_fiber_c2.len() {
+                w.state.con_fiber_c2[iu] = af;
+            }
+        }
+        // Сверка переполнения номера прохода поиска пар (RustQueryStampRenewTest, договор ABI 17): 165 — пометки i и номер
+        // j у мира и воркеров; 166 — номер (j = 0) или наибольшая пометка (j = 1) участника i (0 — мир, 1.. — воркеры),
+        // -1 — нет такого.
+        165 => {
+            if let Some(ct) = w.state.contacts.as_mut() {
+                ct.dbg_set_query_stamp(i, j);
+            }
+        }
+        166 => {
+            return match w.state.contacts.as_ref().and_then(|ct| ct.dbg_query_stamp(iu)) {
+                Some((s, m)) => (if j == 0 { s } else { m }) as f64,
+                None => -1.0,
+            };
+        }
+        // Время подшага i последнего тика (PhysicsWorld.substepNs, стенд цены событий; договор ABI 18), наносекунды.
+        167 => return w.state.dbg_substep_ns[iu.min(31)] as f64,
         // Разбор дописывания тела по частям (PhysicsWorld.appendPartNs, стенд цены событий): наносекунды части i
         // последнего вызова — те же 14 частей, что DBG_APPEND_PARTS Kotlin.
         156 => return w.state.dbg_append_ns[iu] as f64,
@@ -702,6 +738,15 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
         // Разбор переноса блоков при уплотнении (PhysicsWorld.blockTransferPartNs, договор ABI 15): наносекунды части i
         // последнего переноса — те же 8 частей, что DBG_BLOCK_TRANSFER_PARTS Kotlin.
         161 => return w.state.dbg_block_transfer_ns[iu] as f64,
+        // Разбор тика (PhysicsWorld.stepPartNs, договор ABI 16): наносекунды стадии i последнего тика (0–7, dbg_step_ns),
+        // 8 — время раскраски наборов с начала процесса (счётчик, стенд берёт разность), 9–15 — части касаний подшагов.
+        162 => {
+            return if iu == 8 {
+                genomeia_physics::solver::color_order::COLOR_NS.load(std::sync::atomic::Ordering::Relaxed) as f64
+            } else {
+                w.state.dbg_step_ns[iu] as f64
+            };
+        }
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0
