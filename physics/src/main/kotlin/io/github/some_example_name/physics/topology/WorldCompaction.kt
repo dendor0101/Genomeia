@@ -133,7 +133,13 @@ internal fun BodyState.compactWorld(removed: BooleanArray, canonical: Boolean = 
     boneOf = q(boneOf, bNew); boneClusterOf = q(boneClusterOf, bNew); muscleOf = q(muscleOf, mNew); organismOf = q(organismOf, oNew)
     trapTicks = p(trapTicks); trapOrg = p(trapOrg, oNew); foldTicks = p(foldTicks)
     sleepAnchorX = p(sleepAnchorX); sleepAnchorY = p(sleepAnchorY)
-    tickJitterX = p(tickJitterX); tickJitterY = p(tickJitterY)
+    // Дрожь — по живой длине (BodyState.tickJitterN), ровно как прежде по длине массива: годная для n — переносом точно
+    // по новому n, иначе (новое тело после последнего тика) — как есть.
+    if (tickJitterN >= nOld) {
+        val nx = FloatArray(nNew); pr.copyWithin(tickJitterX, tickJitterN, nx)
+        val ny = FloatArray(nNew); pr.copyWithin(tickJitterY, tickJitterN, ny)
+        tickJitterX = nx; tickJitterY = ny; tickJitterN = nNew
+    }
     contactPressure = p(contactPressure); contactPressureN = p(contactPressureN)
     dbgOnly = dbgOnly?.let { p(it) }
     // Снимки разбора берутся заново в начале тика; сетка ловушек — черновик.

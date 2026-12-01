@@ -34,7 +34,9 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     fun addBody(definition: BodyDefinition, born: BooleanArray? = null, boneOn: BooleanArray? = null): Int =
         send(1, definition, born, boneOn)
 
-    private fun send(mode: Int, d: BodyDefinition, born: BooleanArray?, boneOn: BooleanArray?): Int {
+    private fun send(mode: Int, def: BodyDefinition, born: BooleanArray?, boneOn: BooleanArray?): Int {
+        // Rust берёт длины массивов: описание мира с запасом ёмкости (BodyDefinition.appended) — точной копией.
+        val d = def.exact()
         fun flat(c: Array<IntArray>) = IntArray(c.sumOf { it.size }).also { out ->
             var at = 0; for (cl in c) { cl.copyInto(out, at); at += cl.size }
         }

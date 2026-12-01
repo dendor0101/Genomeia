@@ -227,11 +227,13 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         for (k in l0 until lc) linkEdge[k] = m0 + java.util.Arrays.binarySearch(uniq, 0, m1, keys[k - l0])
 
         triEdge = triEdge.atLeast(cap(triEdge.size, tc * 3))
+        // Вершины треугольников нового тела — только его частицы, значит, и рёбра — только его: поиск в его ключах
+        // [m0, m), а не по всем рёбрам мира (01.12.2026; ответ тот же — ключи прежних рёбер меньше).
         for (t in t0 until tc) {
             val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
-            triEdge[3 * t] = edgeIndex(edgeKeys, m, a, b)
-            triEdge[3 * t + 1] = edgeIndex(edgeKeys, m, b, c)
-            triEdge[3 * t + 2] = edgeIndex(edgeKeys, m, c, a)
+            triEdge[3 * t] = edgeIndex(edgeKeys, m, a, b, m0)
+            triEdge[3 * t + 1] = edgeIndex(edgeKeys, m, b, c, m0)
+            triEdge[3 * t + 2] = edgeIndex(edgeKeys, m, c, a, m0)
         }
         useInit = useInit.atLeast(cap(useInit.size, m)); java.util.Arrays.fill(useInit, m0, m, 0)
         for (q in 3 * t0 until 3 * tc) { val e = triEdge[q]; if (e >= 0) useInit[e]++ }
@@ -284,8 +286,11 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         }
 
         edgeDead = edgeDead.atLeast(cap(edgeDead.size, m)); java.util.Arrays.fill(edgeDead, m0, m, false)
-        edgeUnborn = edgeUnborn.copyOf(m)
-        triUnborn = triUnborn.copyOf(tc)
+        // Признаки нерождённого: прежде — точная копия по живой длине на каждое новое тело (их размер — признак «заведён»:
+        // после первого нового тела заведены всегда). С 01.12.2026 — с запасом, как всё здесь: «заведён» — «не короче
+        // живой длины» (isUnborn, markUnborn), снимок пишет живую длину; место нового тела — «рождено».
+        edgeUnborn = edgeUnborn.atLeast(cap(edgeUnborn.size, m)); java.util.Arrays.fill(edgeUnborn, m0, m, false)
+        triUnborn = triUnborn.atLeast(cap(triUnborn.size, tc)); java.util.Arrays.fill(triUnborn, t0, tc, false)
         triAlive = triAlive.atLeast(cap(triAlive.size, tc)); java.util.Arrays.fill(triAlive, t0, tc, true)
         invertedTicks = invertedTicks.atLeast(cap(invertedTicks.size, tc)); java.util.Arrays.fill(invertedTicks, t0, tc, 0)
         liveTriangleCount += tc - t0
@@ -412,9 +417,10 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
     /** Изменяемое состояние в снимок мира (WorldSnapshot): структура выводится из описания. */
     internal fun writeState(out: java.io.DataOutput) {
         out.writeBooleans(edgeDead, edgeCount); out.writeInts(triUse, edgeCount)
-        out.writeBooleans(edgeUnborn, edgeUnborn.size)
+        // Признаки нерождённого — живой длиной (с 01.12.2026 у них запас ёмкости, как у прочих массивов топологии).
+        out.writeBooleans(edgeUnborn, liveLength(edgeUnborn.size, edgeCount))
         out.writeBooleans(triAlive, body.triCount); out.writeBytes(invertedTicks, body.triCount)
-        out.writeBooleans(triUnborn, triUnborn.size)
+        out.writeBooleans(triUnborn, liveLength(triUnborn.size, body.triCount))
     }
 
     /** Состояние из снимка поверх топологии, построенной по тому же описанию. */
@@ -567,9 +573,9 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         fun key(a: Int, b: Int): Long = (minOf(a, b).toLong() shl 32) or maxOf(a, b).toLong()
 
         /** Ребро пары ([a], [b]) среди первых [count] ключей (массив ключей — с запасом ёмкости), −1 — нет такого. */
-        fun edgeIndex(edgeKeys: LongArray, count: Int, a: Int, b: Int): Int {
+        fun edgeIndex(edgeKeys: LongArray, count: Int, a: Int, b: Int, from: Int = 0): Int {
             if (a == b) return -1
-            val i = java.util.Arrays.binarySearch(edgeKeys, 0, count, key(a, b))
+            val i = java.util.Arrays.binarySearch(edgeKeys, from, count, key(a, b))
             return if (i >= 0) i else -1
         }
     }

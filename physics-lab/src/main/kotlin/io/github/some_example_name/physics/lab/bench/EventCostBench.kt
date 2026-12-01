@@ -35,7 +35,11 @@ fun main(args: Array<String>) {
     val rounds = args.getOrNull(1)?.toIntOrNull() ?: 20
     val workers = args.getOrNull(2)?.toIntOrNull() ?: 1
     require(bodies.size >= 3) { "нужно хотя бы три тела: растущее, удаляемое и прочие" }
-    val world = PhysicsWorld(PhysicsConfig(DemoSettings.fromEnvironment().snapshot()),
+    // Режим островов (01.12): ISLANDS=0/1/auto из окружения (или -Dislands=…). Без ключа — режим мира по умолчанию,
+    // который выбирается по замеру времени; для сверки цены событий его закрепляют (см. stands-islands-fixed).
+    val config = DemoSettings.fromEnvironment().snapshot().toMutableMap()
+    (System.getenv("ISLANDS") ?: System.getProperty("islands"))?.let { config["ISLANDS"] = it }
+    val world = PhysicsWorld(PhysicsConfig(config),
         workers = if (workers > 1) PhysicsWorkers.shared(workers) else null, scale = WorldScale.of(bodies[0]))
     val st = world.state
     st.quiet = true
@@ -58,6 +62,12 @@ fun main(args: Array<String>) {
     // не бывает. EVENT_NEW_AT=side: копия ставится в зеркальную сцену справа, а следующая копия того же тела — обратно на
     // своё место; прежний экземпляр копию не задевает. Ход мира другой — отпечатки сверять только между прогонами с этим ключом.
     val sideways = (System.getenv("EVENT_NEW_AT") ?: System.getProperty("event.newAt")) == "side"
+    // Уплотнение (01.12). По умолчанию стенд уплотняет мир явно на каждом круге — тогда новое тело всегда идёт сразу после
+    // уплотнения, а оно заводит описание мира и часть массивов точно по длине, и запас ёмкости новому телу не достаётся.
+    // EVENT_COMPACT=auto: мир уплотняется сам по доле удалённых (removeBody, 1/4), как в игре, где уплотнение редкое.
+    val autoCompact = (System.getenv("EVENT_COMPACT") ?: System.getProperty("event.compact")) == "auto"
+    val idleMs = (System.getenv("EVENT_IDLE_MS") ?: System.getProperty("event.idleMs"))?.toIntOrNull() ?: 0
+    val idleNs = LongArray(rounds)
     val sideShift = (maxX - minX) + 8 * freeRadius
     val atSide = BooleanArray(bodies.size)
     fun shifted(def: BodyDefinition, dx: Float): BodyDefinition = BodyDefinition(
@@ -70,6 +80,15 @@ fun main(args: Array<String>) {
     val callNs = Array(names.size) { LongArray(rounds) }
     val afterNs = Array(names.size) { LongArray(rounds) }
     val quietNs = LongArray(rounds)
+    // Сборки мусора на вызове нового тела, на шаге после него и на шаге без событий (01.12): на телефоне (ART) выделение
+    // больших массивов будит сборщик, и платит за него не только сам вызов.
+    val gcQuiet = GcTally(); val gcAppend = GcTally(); val gcAfterAppend = GcTally()
+    // Выделенные байты (только ПК, JMX): по частям вызова нового тела (BodyState.dbgAppendBytes) и всеми потоками на шаге
+    // без событий и шаге после нового тела.
+    // По кругам — медиана отделяет мусор каждого нового тела от редкого роста ёмкости в растущем мире.
+    AllocProbe.install(st)
+    val appendBytes = Array(DBG_APPEND_PARTS.size) { LongArray(rounds) }
+    val bytesQuiet = LongArray(rounds); val bytesAfterAppend = LongArray(rounds)
     // Первая четверть кругов — прогрев JIT, в итог не идёт.
     val from = rounds / 4
     // Стадии шага (BodyState.dbgTimeNs): что именно дорожает на шаге после события — сумма по кругам после прогрева.
@@ -97,9 +116,10 @@ fun main(args: Array<String>) {
     // Разбор расхождения двух сборок: -Devent.trace=1 печатает отпечаток мира после каждого шага (EVENT_TRACE круг шаг).
     val trace = System.getProperty("event.trace") != null
     var traceStep = 0
-    fun stepInto(acc: LongArray): Long {
+    fun stepInto(acc: LongArray, afterAppend: Boolean = false): Long {
         val before = st.dbgTimeNs.copyOf()
-        val t = timeStep(world)
+        // Шаг после нового тела — своим методом: в профиле (JFR) его выборки отделяются от прочих шагов (01.12).
+        val t = if (afterAppend) timeStepAfterAppend(world) else timeStep(world)
         if (round >= from) for (s in 0 until stages) acc[s] += st.dbgTimeNs[s] - before[s]
         if (trace) println("EVENT_TRACE %d %d %016x %016x".format(round, traceStep++,
             CrowdScene.hash(CrowdScene.HASH_SEED, st.n, st.px, st.py, st.vx, st.vy), deepHash(CrowdScene.HASH_SEED, st)))
@@ -125,7 +145,12 @@ fun main(args: Array<String>) {
         round = r
         // Шаг без событий — второй подряд: первый ещё доделывает ленивое после события прошлого круга.
         world.step()
+        val gq = GcProbe.read(); val bq = AllocProbe.allThreads()
         quietNs[r] = stepInto(quietStage)
+        if (r >= from) { gcQuiet.add(gq, GcProbe.read()); bytesQuiet[r] = AllocProbe.allThreads() - bq }
+        // Простой главного потока без события (EVENT_IDLE_MS, 01.12): шаг после паузы той же длины, что вызов нового тела, —
+        // сколько стоит само пробуждение воркеров (на телефоне они паркуются), а не физика события.
+        if (idleMs > 0) { Thread.sleep(idleMs.toLong()); idleNs[r] = stepInto(LongArray(stages)) }
 
         val kd = pick(r, 0, grow, bodies.size)
         val first = world.bodyFirst(ids[kd]); val count = world.bodyCount(ids[kd])
@@ -157,8 +182,12 @@ fun main(args: Array<String>) {
         var fresh = -1
         val def = if (!sideways) bodies[kr] else shifted(bodies[kr], if (atSide[kr]) 0f else sideShift)
         if (sideways) atSide[kr] = !atSide[kr]
+        val g0 = GcProbe.read()
         callNs[7][r] = time { fresh = world.addBody(def) }
+        val g1 = GcProbe.read()
+        if (r >= from) gcAppend.add(g0, g1)
         if (r >= from && partsOn) for (k in appendParts.indices) appendParts[k] += st.dbgAppendNs[k]
+        if (r >= from) for (k in appendBytes.indices) appendBytes[k][r] = st.dbgAppendBytes[k]
         // Скрытое состояние сразу после дописывания: новое тело наследует хвост списков (выдержку пластики и др.).
         deep = deepHash(deep, st)
         if (trace) {
@@ -183,10 +212,12 @@ fun main(args: Array<String>) {
                 java.io.File(dir, "r$r-counts.txt").writeText("n=${st.n} conCount=${st.conCount} triCount=${st.triCount} edges=${st.baked.edgeCount}\n")
             }
         }
-        afterNs[7][r] = stepInto(afterStage[7])
+        val g2 = GcProbe.read(); val b2 = AllocProbe.allThreads()
+        afterNs[7][r] = stepInto(afterStage[7], afterAppend = true)
+        if (r >= from) { gcAfterAppend.add(g2, GcProbe.read()); bytesAfterAppend[r] = AllocProbe.allThreads() - b2 }
         callNs[5][r] = time { world.removeBody(ids[kr]) }; afterNs[5][r] = stepInto(afterStage[5])
         ids[kr] = fresh
-        callNs[6][r] = time { if (world.removedParticles > 0) world.compact() }
+        callNs[6][r] = time { if (!autoCompact && world.removedParticles > 0) world.compact() }
         // Части уплотнения есть и у сборок до 28.11 (dbgCompactNs) — их печатают обе стороны пары.
         if (r >= from) for (k in compactParts.indices) compactParts[k] += st.dbgCompactNs[k]
         if (r >= from && subOn) for (k in compactSub.indices) compactSub[k] += st.dbgCompactSubNs[k]
@@ -205,6 +236,7 @@ fun main(args: Array<String>) {
     val measured = rounds - from
     val quiet = med(quietNs)
     println("EVENT мир: частиц=${st.n} тел=${bodies.size} воркеров=$workers кругов=$rounds шаг без событий: медиана %.2f мс".format(quiet))
+    if (idleMs > 0) println("EVENT простой %d мс   шаг после: медиана %.2f, прибавка %.2f мс".format(idleMs, med(idleNs), med(idleNs) - quiet))
     for (k in names.indices) {
         println("EVENT %-18s вызов: медиана %.3f худшее %.3f мс | шаг после: медиана %.2f, прибавка %.2f мс".format(
             names[k], med(callNs[k]), worst(callNs[k]), med(afterNs[k]), med(afterNs[k]) - quiet))
@@ -233,6 +265,16 @@ fun main(args: Array<String>) {
         listOf("art.gc.gc-count", "art.gc.gc-time", "art.gc.blocking-gc-count", "art.gc.blocking-gc-time")
             .joinToString(" ") { k -> "${k.removePrefix("art.gc.")}=${m.invoke(null, k)}" }
     } catch (_: Throwable) { "" }
+    println("EVENT_GC за %d кругов: шаг без событий %s; новое тело: вызов %s, шаг после %s".format(
+        rounds - rounds / 4, gcQuiet, gcAppend, gcAfterAppend))
+    if (AllocProbe.on) {
+        fun kb(a: LongArray) = med(a) * 1e6 / 1024.0
+        fun meanKb(a: LongArray) = mean(a) * 1e6 / 1024.0
+        val callTotal = LongArray(rounds) { r -> appendBytes.sumOf { it[r] } }
+        println("EVENT_ALLOC КБ, медиана (среднее): шаг без событий %.0f (%.0f); новое тело: вызов %.0f (%.0f), шаг после %.0f (%.0f)".format(
+            kb(bytesQuiet), meanKb(bytesQuiet), kb(callTotal), meanKb(callTotal), kb(bytesAfterAppend), meanKb(bytesAfterAppend)))
+        println("EVENT_ALLOC_PARTS дописывание, КБ медиана " + DBG_APPEND_PARTS.indices.joinToString("; ") { "%s %.0f".format(DBG_APPEND_PARTS[it], kb(appendBytes[it])) })
+    }
     System.gc()
     val rt = Runtime.getRuntime()
     println("EVENT_MEM живое %.1f МБ куча %.1f МБ %s".format((rt.totalMemory() - rt.freeMemory()) / 1048576.0, rt.totalMemory() / 1048576.0, gcStats))
@@ -280,6 +322,59 @@ private inline fun time(block: () -> Unit): Long {
 }
 
 private fun timeStep(world: PhysicsWorld): Long = time { world.step() }
+
+private fun timeStepAfterAppend(world: PhysicsWorld): Long = time { world.step() }
+
+/** Число и время сборок мусора: на телефоне — счётчики ART (android.os.Debug), на ПК — JMX; иначе нули. */
+private object GcProbe {
+    private val art: java.lang.reflect.Method? = try {
+        Class.forName("android.os.Debug").getMethod("getRuntimeStat", String::class.java)
+    } catch (_: Throwable) { null }
+
+    /** (число сборок shl 32) or (время, мс). */
+    fun read(): Long = try {
+        val m = art
+        if (m != null) pack((m.invoke(null, "art.gc.gc-count") as String).toLong(), (m.invoke(null, "art.gc.gc-time") as String).toLong())
+        else jmx()
+    } catch (_: Throwable) { 0L }
+
+    private fun jmx(): Long {
+        var c = 0L; var t = 0L
+        for (b in java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) { c += maxOf(0L, b.collectionCount); t += maxOf(0L, b.collectionTime) }
+        return pack(c, t)
+    }
+
+    private fun pack(count: Long, ms: Long) = (count shl 32) or (ms and 0xffffffffL)
+}
+
+/** Выделенные байты потоков (только HotSpot: com.sun.management.ThreadMXBean); на телефоне — выключено. */
+private object AllocProbe {
+    private var mx: com.sun.management.ThreadMXBean? = null
+    val on: Boolean get() = mx != null
+
+    fun install(st: io.github.some_example_name.physics.BodyState) {
+        try {
+            val b = java.lang.management.ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean ?: return
+            if (!b.isThreadAllocatedMemorySupported) return
+            b.isThreadAllocatedMemoryEnabled = true
+            mx = b
+            st.dbgAllocProbe = io.github.some_example_name.physics.BodyState.AllocProbe { b.currentThreadAllocatedBytes }
+        } catch (_: Throwable) { mx = null }
+    }
+
+    fun allThreads(): Long {
+        val b = mx ?: return 0L
+        var s = 0L
+        for (v in b.getThreadAllocatedBytes(b.allThreadIds)) if (v > 0) s += v
+        return s
+    }
+}
+
+private class GcTally {
+    private var count = 0L; private var ms = 0L
+    fun add(before: Long, after: Long) { count += (after ushr 32) - (before ushr 32); ms += (after and 0xffffffffL) - (before and 0xffffffffL) }
+    override fun toString() = "сборок $count ($ms мс)"
+}
 
 /** Клетки куска тела с клеткой 0 в порядке обхода связей в ширину; клетки других кусков сюда не входят. */
 private fun bfsFromFirst(def: BodyDefinition): IntArray {

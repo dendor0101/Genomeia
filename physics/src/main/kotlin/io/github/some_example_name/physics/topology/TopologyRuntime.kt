@@ -59,7 +59,7 @@ fun BodyState.buildOrganisms(relabel: Boolean = true) {
     var comp = organismCount
     if (relabel) {
         // Кто чем был ДО перенумерации — по этому куски унаследуют запас среды.
-        if (orgPrev.size != n) { orgPrev = IntArray(n); orgSeed = IntArray(n) }
+        if (orgPrev.size < n) { orgPrev = IntArray(n); orgSeed = IntArray(n) }
         System.arraycopy(organismOf, 0, orgPrev, 0, n)
         java.util.Arrays.fill(organismOf, -1)
         val vs = baked.vertStart; val vo = baked.vertOther; val ve = baked.vertEdge
@@ -156,7 +156,7 @@ fun BodyState.buildContacts() {
     // рёбрам. Раньше это была HashMap пар на пять тысяч записей, заново на каждой пересборке.
     // Связи на контуре (свой порог разрыва, см. MEMBRANE_TEAR_STRAIN) — рёбра не больше чем
     // с одним живым треугольником. Всё это заполняется ОДНИМ проходом по связям.
-    if (conOfEdge.size != baked.edgeCount) { conOfEdge = IntArray(baked.edgeCount); conOfEdge.fill(-1) }
+    if (conOfEdge.size < baked.edgeCount) { conOfEdge = IntArray(baked.edgeCount); conOfEdge.fill(-1) }
     conOfEdge.fill(-1)
     if (conNextForEdge.size < conA.size) conNextForEdge = IntArray(conA.size)
     val use = baked.triUse
@@ -217,14 +217,14 @@ fun BodyState.buildContacts() {
         it.killOnDeep = deepKillOn
         it.killDepth = KILL_DEPTH
         if (internalMom?.n != n) internalMom = InternalMomentum(n, SPIN_MIN_ARM * linkScale)
-        if (contactPressure.size != n) contactPressure = FloatArray(n)
+        if (contactPressure.size < n) contactPressure = FloatArray(n)
         it.pressure = contactPressure
         it.organismOf = organismOf
         it.noContact = cellNoContact
         it.group = cellGroup
-        if (contactPressureN.size != n) contactPressureN = IntArray(n)
+        if (contactPressureN.size < n) contactPressureN = IntArray(n)
         it.pressureN = contactPressureN
-        if (crushedCell.size != n) crushedCell = BooleanArray(n)
+        if (crushedCell.size < n) crushedCell = BooleanArray(n)
     }
     applyNoContact()
     if (!rebuilding && !quiet) println("[DemoSession] contact particles = ${boundCount} boundary edges, " +
@@ -635,13 +635,14 @@ fun BodyState.restoreTopology() {
     deadCount = 0
     crushedCell.fill(false)
     lnkCount = body.linkCount
-    lnkA = body.linkA.copyOf(); lnkB = body.linkB.copyOf()
+    // Точно по живым длинам: у описания мира массивы с запасом ёмкости (BodyDefinition.appended).
+    lnkA = body.linkA.copyOf(lnkCount); lnkB = body.linkB.copyOf(lnkCount)
     triCount = body.triCount
     baked.restore()
     lnkEdge = baked.linkEdge.copyOf()
     triId = IntArray(triCount) { it }
-    triA = body.triA.copyOf(); triB = body.triB.copyOf(); triC = body.triC.copyOf()
-    triRestArea2 = body.triRestArea2.copyOf()
+    triA = body.triA.copyOf(triCount); triB = body.triB.copyOf(triCount); triC = body.triC.copyOf(triCount)
+    triRestArea2 = body.triRestArea2.copyOf(triCount)
     triMuscle = IntArray(triCount) { t -> muscleOfTri(triA[t], triB[t], triC[t]) }
     triInverted = BooleanArray(triCount)
 

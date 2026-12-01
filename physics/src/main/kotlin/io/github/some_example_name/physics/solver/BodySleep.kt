@@ -178,9 +178,12 @@ class BodySleep(var on: Boolean) : Cloneable {
      */
     internal fun append(n: Int, organismOf: IntArray, fromParticle: Int, fromOrganism: Int, organismCount: Int) {
         version++
+        // С запасом, как массивы частиц (01.12.2026): прежде точная копия пяти массивов на каждое новое тело (S24 Ultra
+        // 100k — ~1.4 МБ мусора на тело). Длина здесь не признак: всё читается до числа организмов.
         if (asleep.size < n) {
-            asleep = asleep.copyOf(n); calmTicks = calmTicks.copyOf(n); busy = busy.copyOf(n)
-            first = first.copyOf(n); last = last.copyOf(n)
+            val cap = particleCapacity(asleep.size, n)
+            asleep = asleep.copyOf(cap); calmTicks = calmTicks.copyOf(cap); busy = busy.copyOf(cap)
+            first = first.copyOf(cap); last = last.copyOf(cap)
         }
         java.util.Arrays.fill(asleep, fromOrganism, organismCount, false)
         java.util.Arrays.fill(calmTicks, fromOrganism, organismCount, 0)
@@ -403,7 +406,7 @@ internal fun BodyState.applyWakeRequests() {
  */
 internal fun BodyState.noteSleepContacts(ct: BoundaryContacts): Boolean {
     val s = sleep
-    if (s.asleepCount == 0 || tickJitterX.size != n) return false
+    if (s.asleepCount == 0 || tickJitterN != n) return false
     val wake = WAKE_DRIFT_CELLS * linkScale
     val wake2 = wake * wake
     val ground = GROUND_WAKE_DRIFT_CELLS * linkScale
@@ -473,7 +476,7 @@ private fun BodyState.wakeOrganism(o: Int) {
         if (organismOf[i] != o) continue
         invMass[i] = if (cellDead[i]) 0.0f else restInvMass[i]
         // Средняя скорость за остаток тика — от места пробуждения. См. TickMotion.
-        if (tickJitterX.size == n) { tickJitterX[i] = px[i]; tickJitterY[i] = py[i] }
+        if (tickJitterN == n) { tickJitterX[i] = px[i]; tickJitterY[i] = py[i] }
         if (cancelSpinOn) tickMomentum.admitFrozen(i)
         if (awake != null) awake[block!![i]]++
         // Пар проснувшегося со спящими соседями в списке кандидатов нет: он ищет их сам (BoundaryContacts.pending).

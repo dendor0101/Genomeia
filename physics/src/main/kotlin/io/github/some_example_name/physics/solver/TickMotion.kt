@@ -31,8 +31,11 @@ package io.github.some_example_name.physics
  * 16 байт на частицу, раз в тик.
  */
 internal fun BodyState.beginTickMotion() {
-    if (tickJitterX.size != n) {
-        tickJitterX = FloatArray(n); tickJitterY = FloatArray(n)
+    if (tickJitterN != n) {
+        // Прежде — новые массивы точно по n; теперь — нули на месте, если хватает ёмкости (BodyState.tickJitterN).
+        if (tickJitterX.size < n) { val cap = particleCapacity(tickJitterX.size, n); tickJitterX = FloatArray(cap); tickJitterY = FloatArray(cap) }
+        else { java.util.Arrays.fill(tickJitterX, 0, n, 0.0f); java.util.Arrays.fill(tickJitterY, 0, n, 0.0f) }
+        tickJitterN = n
     }
     prepareAwakeSpans()
     val s = sleep

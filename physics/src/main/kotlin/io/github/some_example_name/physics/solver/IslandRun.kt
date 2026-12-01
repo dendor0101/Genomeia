@@ -512,7 +512,7 @@ internal class IslandKit {
         spans(main, k, main.prevX, bufF[2], save); spans(main, k, main.prevY, bufF[3], save)
         spans(main, k, main.vx, bufF[4], save); spans(main, k, main.vy, bufF[5], save)
         spans(main, k, main.inContact, bufZ[0], save)
-        if (main.tickJitterX.size >= n) { spans(main, k, main.tickJitterX, bufF[6], save); spans(main, k, main.tickJitterY, bufF[7], save) }
+        if (main.tickJitterN >= n) { spans(main, k, main.tickJitterX, bufF[6], save); spans(main, k, main.tickJitterY, bufF[7], save) }
         if (main.sleepAnchorX.size >= n) { spans(main, k, main.sleepAnchorX, bufF[8], save); spans(main, k, main.sleepAnchorY, bufF[9], save) }
         if (main.contactPressure.size >= n) spans(main, k, main.contactPressure, bufF[10], save)
         if (main.contactPressureN.size >= n) spans(main, k, main.contactPressureN, bufI[0], save)

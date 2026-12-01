@@ -206,6 +206,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var rampCells = IntArray(16)
     var rampN = 0
 
+    /** Живая длина [contactRamp] (массив — с запасом ёмкости; 01.12.2026): так же, как прежде длина массива. */
+    var contactRampN = 0
+
     /** Максимальная длина каждой связи: LINK_MAX_STRETCH * длина покоя. */
     /**
      * ПРЕДЕЛА ДЛИНЫ КАК МАССИВА БОЛЬШЕ НЕТ.
@@ -386,6 +389,14 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     var tickJitterX = FloatArray(0)
     var tickJitterY = FloatArray(0)
+
+    /**
+     * Живая длина дрожи (01.12.2026): массивы — с запасом ёмкости, а прежде их длина была признаком «снимок для этого
+     * числа частиц» (начало тика заводило их заново нулями при каждой смене n — на первом шаге после каждого нового тела
+     * 1 МБ на 130k). Эта длина ведётся ровно так же, как прежде длина массива (начало тика, уплотнение, снимок), и при
+     * смене n начало тика обнуляет массивы на месте — значения те же, что у новых.
+     */
+    var tickJitterN = 0
 
     /**
      * Место, где началась серия покоя организма, и наибольшее удаление его клеток от
@@ -1109,6 +1120,16 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      * пересборок мира» (28.11): видно, какой проход по миру ещё стоит на рождении организма (EventCostBench).
      */
     val dbgAppendNs = LongArray(DBG_APPEND_PARTS.size)
+
+    /**
+     * Счётчик выделенных потоком байт (ставит стенд событий на ПК — ThreadMXBean; null — не мерить) и байты частей
+     * последнего дописывания тела по [DBG_APPEND_PARTS] (01.12.2026: мусор вызова будит сборщик на телефоне).
+     */
+    var dbgAllocProbe: AllocProbe? = null
+    val dbgAppendBytes = LongArray(DBG_APPEND_PARTS.size)
+
+    /** Свой интерфейс, а не java.util.function: на Android до API 24 его нет (игра — с API 21). */
+    fun interface AllocProbe { fun bytes(): Long }
 
     var dbgRebuildCount = 0L
 
