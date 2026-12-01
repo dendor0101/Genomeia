@@ -890,6 +890,8 @@ fun BodyState.refreshSurface() {
     }
     structureVersion++
     val changed = baked.dirtyVertices
+    // Устройство тика заливает заново тела задетых вершин (DeviceJournal): любая смена топологии проходит здесь.
+    deviceJournal?.cells(changed, count)
     for (k in 0 until count) {
         val v = changed[k]
         localSurface.update(v)

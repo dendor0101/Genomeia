@@ -310,6 +310,9 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
         serialBlock = serialBlock.copyOf(newBlocks)
         val newBuckets = newSeam + maxOf(1, seamSets)
         blockCount = newBlocks; seam = newSeam; buckets = newBuckets
+        val v = layoutVersion - 1
+        if (shiftLog.size < 4 * v + 4) shiftLog = shiftLog.copyOf(maxOf(4 * v + 4, 2 * shiftLog.size))
+        shiftLog[4 * v] = oldSeam; shiftLog[4 * v + 1] = oldBuckets; shiftLog[4 * v + 2] = delta; shiftLog[4 * v + 3] = newBuckets
         links.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
         areas.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
         for (index in arrayOf(limits, bones, bends, flaps, edges)) index.shiftBuckets(oldSeam, oldBuckets, delta, newBuckets)
@@ -342,6 +345,19 @@ class ConstraintBlocks(n: Int, bodyOf: IntArray, private val blockSize: Int,
      * заводит новый объект. Для выгрузки на карту (CUDA); на счёт не влияет.
      */
     var layoutVersion = 0; private set
+
+    /**
+     * Сдвиги наборов по дописываниям тел (appendParticles) — для кэшей выгрузки на карту по номеру набора (StepsCache, планы
+     * наборов на карте; задание автора 29.11 «новое тело на карте — по кускам»): запись версии v — (oldSeam, oldBuckets,
+     * delta, newBuckets) того дописывания, после которого версия стала v + 1. Наборы швов [oldSeam, oldBuckets) уехали на
+     * delta номеров дальше, и при delta > 0 их версия (bucketVersion) выросла ровно на 1 (shiftBuckets); новые наборы — с
+     * новыми версиями. Кэш переносит план набора вместе с ним, а не считает заново. 16 байт на дописанное тело; на счёт не
+     * влияет.
+     */
+    private var shiftLog = IntArray(32)
+
+    /** Сдвиги наборов от версии раскладки [from] до нынешней — по четыре числа на дописывание; null — такой версии не было. */
+    fun shiftsSince(from: Int): IntArray? = if (from in 0..layoutVersion) shiftLog.copyOfRange(4 * from, 4 * layoutVersion) else null
 
     /** Порядок по цветам: маска частиц на мир из [n] частиц (дописывание; раскраска прежних наборов остаётся). */
     fun growColorMask(n: Int) {

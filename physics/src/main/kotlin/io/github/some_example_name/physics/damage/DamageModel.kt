@@ -99,6 +99,9 @@ fun BodyState.killCell(v: Int) {
 fun BodyState.killIncidentEdges(v: Int) {
     if (cellDeathN == cellDeathLog.size) cellDeathLog = cellDeathLog.copyOf(cellDeathN * 2)
     cellDeathLog[cellDeathN++] = v
+    // Устройство тика заливает заново тело погибшей (DeviceJournal): у свободной клетки рёбер нет, и контур её не отмечает,
+    // а её масса и радиус касания сменились (гибель игрой, глубоким касанием, лопанием — все три пути идут сюда).
+    deviceJournal?.cell(v)
     localComponents.removeCell(v)
     // Клетка кости: она выйдет из кости, а кость проверят на связность между тиками. См. BoneSplit.kt.
     if (boneClusterOf[v] >= 0) markBoneDirty(boneClusterOf[v])

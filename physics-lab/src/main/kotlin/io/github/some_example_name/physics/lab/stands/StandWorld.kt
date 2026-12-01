@@ -125,9 +125,11 @@ class StandWorld(workers: PhysicsWorkers? = null, forceParallel: Boolean = false
                   * собирается и ведётся теми же вызовами, меняется только шаг мира (PhysicsWorld.stepReference),
                   * а сон выключен: эталон его не знает. См. Reference.kt.
                   */
-                 val reference: Int = 0) {
+                 val reference: Int = 0,
+                 /** Ключи исполнения поверх постоянных стенда (PhysicsConfig.EXECUTION_KEYS: ISLANDS, RB_WORKERS…). */
+                 execution: Map<String, String> = emptyMap()) {
     val world = PhysicsWorld(
-        PhysicsConfig(STAND_WORLD_CONFIG + if (forceParallel) mapOf("RB_PARALLEL_MIN" to "0") else emptyMap()),
+        PhysicsConfig(STAND_WORLD_CONFIG + (if (forceParallel) mapOf("RB_PARALLEL_MIN" to "0") else emptyMap()) + execution),
         workers = workers, scale = STAND_WORLD_SCALE,
     ).apply { state.quiet = true }
 
@@ -798,6 +800,21 @@ class StandWorld(workers: PhysicsWorkers? = null, forceParallel: Boolean = false
             if (strain > worst) worst = strain
         }
         return worst
+    }
+
+    /**
+     * Тик без шага решателя: действия сценария, рост, мышь и входы тика мира (PhysicsWorld.stepInputs); подшаги вызывающий
+     * ведёт сам. Для сверки решателя на карте (опыт с CUDA, CUDA_PORT.md); стендам нужен [step]. Проб касаний и замера
+     * времени здесь нет.
+     */
+    fun stepInputs() {
+        births.clear()
+        for (s in script) s(tick)
+        advanceGrowth()
+        advanceOssify()
+        applyMouse()
+        world.stepInputs()
+        tick++
     }
 
     /** Один тик: действия сценария, рост, мышь — затем шаг мира, как в тике игры. */

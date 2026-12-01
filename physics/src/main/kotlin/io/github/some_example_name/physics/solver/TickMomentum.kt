@@ -68,10 +68,31 @@ class TickMomentum(n: Int, internal val minSpinArm: Float, internal val capacity
     /** Дерево групп частиц и организмов — для отката острова (IslandRun.kt). */
     internal val parentArray: IntArray get() = parent
     internal val orgParentArray: IntArray get() = orgParent
+    /** Корни групп организмов этого тика (first) — для выгрузки на карту (SubstepExport.MomentumExport). */
+    internal val firstArray: IntArray get() = first
+
+    /**
+     * Корень группы каждой частицы, каким его сделает flattenGroups в конце тика: слияния организмов (mergeOrgGroups) —
+     * в копии дерева частиц тем же union (больший корень под меньший). Для выгрузки на карту и сверки с ней посреди тика:
+     * у карты одно дерево частиц, слияние организмов она делает в нём сразу. Состояние учёта не меняет.
+     */
+    internal fun groupRoots(): IntArray {
+        val p = parent.copyOf()
+        fun root(i: Int): Int { var r = i; while (p[r] != r) r = p[r]; return r }
+        for (x in 0 until orgLinkedN) {
+            val o = orgLinked[x]
+            var top = o
+            while (orgParent[top] != top) top = orgParent[top]
+            val a = root(first[o]); val b = root(first[top])
+            if (a != b) p[maxOf(a, b)] = minOf(a, b)
+        }
+        return IntArray(n) { root(it) }
+    }
 
     override fun clone(): Any = super.clone()
 
-    private val minArm2 = minSpinArm.toDouble() * minSpinArm
+    // internal — его читает выгрузка для карты (SubstepExport.MomentumExport).
+    internal val minArm2 = minSpinArm.toDouble() * minSpinArm
     private val parent = IntArray(capacity)
     private val first = IntArray(capacity)
     /**
@@ -186,6 +207,23 @@ class TickMomentum(n: Int, internal val minSpinArm: Float, internal val capacity
             targetX[i] = m * vx[i]; targetY[i] = m * vy[i]
             targetL[i] = m * (x[i].toDouble() * vy[i] - y[i].toDouble() * vx[i])
             blocked[i] = invMass[i] <= 0.0f
+        }
+    }
+
+    /**
+     * Учёт посреди тика с устройства (DeviceTick.kt: тик дальше подшага события считает Kotlin): группы — корнями частиц
+     * [root] (корень — наименьшая частица группы, как у union и у карты), цели и признак опоры частиц. Слияния прошлых
+     * подшагов уже в корнях, поэтому уровень организмов — пустой (orgParent — сам себе, orgLinked пуст): следующие слияния
+     * пойдут поверх, и разбиение на группы выйдет то же.
+     */
+    internal fun importMidTick(root: IntArray, tx: DoubleArray, ty: DoubleArray, tl: DoubleArray, blk: BooleanArray,
+                               org: IntArray, sleep: BodySleep?, outside: BooleanArray?) {
+        beginGroups(org, sleep, outside)
+        spans(sleep) { from, to ->
+            for (i in from until to) {
+                parent[i] = root[i]
+                targetX[i] = tx[i]; targetY[i] = ty[i]; targetL[i] = tl[i]; blocked[i] = blk[i]
+            }
         }
     }
 

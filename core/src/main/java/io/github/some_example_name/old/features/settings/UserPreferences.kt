@@ -5,6 +5,7 @@ import io.github.some_example_name.render.RenderMode
 import com.badlogic.gdx.Gdx
 import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.core.DIGameGlobalContainer
+import io.github.some_example_name.old.core.PhysicsDevice
 import java.util.Locale
 
 /**
@@ -28,6 +29,7 @@ object UserPreferences {
     private const val RENDER_MODE = "render_mode"
     private const val SHOW_HINTS = "show_hints"
     private const val SHOW_DEBUG_INFO = "show_debug_info"
+    private const val GPU_PHYSICS = "gpu_physics"
 
     private val prefs by lazy { Gdx.app.getPreferences(NAME) }
 
@@ -66,6 +68,8 @@ object UserPreferences {
         GlobalSettings.SHOW_HINTS = prefs.getBoolean(SHOW_HINTS, GlobalSettings.SHOW_HINTS)
         GlobalSettings.AUTO_SEND_CRASH = prefs.getBoolean(AUTO_SEND_CRASH, true)
         GlobalSettings.SHOW_DEBUG_INFO = prefs.getBoolean(SHOW_DEBUG_INFO, GlobalSettings.SHOW_DEBUG_INFO)
+        GlobalSettings.GPU_PHYSICS = prefs.getBoolean(GPU_PHYSICS, GlobalSettings.GPU_PHYSICS)
+        PhysicsDevice.settingOn = GlobalSettings.GPU_PHYSICS
 
         val tag = prefs.getString(LANGUAGE, "")
         if (tag.isNotBlank()) {
@@ -85,6 +89,7 @@ object UserPreferences {
         prefs.putBoolean(SHOW_HINTS, GlobalSettings.SHOW_HINTS)
         prefs.putBoolean(AUTO_SEND_CRASH, GlobalSettings.AUTO_SEND_CRASH)
         prefs.putBoolean(SHOW_DEBUG_INFO, GlobalSettings.SHOW_DEBUG_INFO)
+        prefs.putBoolean(GPU_PHYSICS, GlobalSettings.GPU_PHYSICS)
         prefs.flush()
     }
 }

@@ -44,6 +44,8 @@ object BugMeta {
                 str("java", manifest["java"])
                 // Движок физики (rust/kotlin); у отчётов до 27.11 поля нет — str его пропускает.
                 str("physics", manifest["physics.engine"])
+                // Устройство физики мира (карта и драйвер или процессор); у отчётов до 30.11 поля нет.
+                str("physicsDevice", manifest["physics.device"])
             }
 
             obj("device") {

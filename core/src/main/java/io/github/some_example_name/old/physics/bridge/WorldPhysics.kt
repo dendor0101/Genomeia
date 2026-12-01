@@ -3,6 +3,8 @@ package io.github.some_example_name.old.physics.bridge
 import io.github.some_example_name.old.commands.WorldCommandType
 import io.github.some_example_name.old.commands.WorldCommandsManager
 import io.github.some_example_name.old.core.DEBUG_CHECKS
+import io.github.some_example_name.old.core.PhysicsDevice
+import io.github.some_example_name.physics.TickDevice
 import io.github.some_example_name.old.entities.CellEntity
 import io.github.some_example_name.old.entities.LinkEntity
 import io.github.some_example_name.old.entities.OrganEntity
@@ -185,6 +187,7 @@ class WorldPhysics(
         syncSubstances()
         sticks.sync(bridge.world)
         pushEnvironment()
+        syncDevice()
         val t1 = System.nanoTime()
         bridge.step()
         val t2 = System.nanoTime()
@@ -194,6 +197,51 @@ class WorldPhysics(
         updateGrid()
         val t3 = System.nanoTime()
         syncInNanos += t1 - t0; stepNanos += t2 - t1; syncOutNanos += t3 - t2
+    }
+
+    /** Устройство тика на карте (PhysicsDevice): одно на мир игры, переживает [reset] (новый мир физики). */
+    private var device: TickDevice? = null
+    /** Устройство не завелось (драйвер, память карты): больше не пробовать до перезапуска. */
+    private var deviceFailed = false
+
+    /**
+     * Выбор устройства на этот тик, сделанный в начале тика ([chooseDevice], SimulationSystem.latchPhysicsDevice — он пишет
+     * его в журнал). null — выбора не было (редактор генома, гайд): по выключателю игрока, как прежде.
+     */
+    private var chosen: Boolean? = null
+
+    /**
+     * Физика мира на этот тик — на карте ([want]) или на процессоре; возвращает, на чём на деле (карта могла не завестись).
+     * Зовёт поток симуляции в однопоточном начале тика: с вариантом Б событий посреди тика биты мира на карте и на процессоре
+     * расходятся (CUDA_PORT.md), и выбор — часть журнала мира (PhysicsDeviceUsed).
+     */
+    fun chooseDevice(want: Boolean): Boolean {
+        chosen = want
+        syncDevice()
+        return bridge.world.tickDevice != null
+    }
+
+    /**
+     * Физика мира на карте — по выбору тика ([chooseDevice]) или по выключателю игрока (PhysicsDevice.wanted), раз в тик до
+     * шага (и после пересоздания мира физики: новому миру устройство ставится здесь же).
+     */
+    private fun syncDevice() {
+        val w = bridge.world
+        if ((chosen ?: PhysicsDevice.wanted) && PhysicsDevice.factory != null && !deviceFailed) {
+            if (w.tickDevice != null) return
+            val d = device ?: try {
+                PhysicsDevice.factory!!.invoke().also { device = it; PhysicsDevice.last = it }
+            } catch (t: Throwable) {
+                deviceFailed = true
+                println("[WorldPhysics] физика на карте не завелась, считает процессор: $t")
+                return
+            }
+            w.tickDevice = d
+        } else if (device != null) {
+            w.tickDevice = null
+            device!!.close()
+            device = null
+        }
     }
 
     /**

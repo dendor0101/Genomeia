@@ -43,24 +43,24 @@ import kotlin.math.sqrt
 class BoundaryContacts(
     n: Int,
     /** Индексы граничных клеток. Только они участвуют в контактах. */
-    private var verts: IntArray,
+    internal var verts: IntArray,
     /** Смежность в формате CSR: adjStart[i]..adjStart[i+1] — соседи клетки i. */
-    private var adjStart: IntArray,
-    private var adj: IntArray,
+    internal var adjStart: IntArray,
+    internal var adj: IntArray,
     radius: FloatArray,
     /** Сторона ячейки сетки. Должна быть не меньше наибольшего диаметра контакта. */
-    private var cellSize: Float,
+    internal var cellSize: Float,
     private val contactScale: Float,
-    private val ccdCore: Float,
+    internal val ccdCore: Float,
     /**
      * Доля скорости сближения, возвращаемая отскоком. См. solveRestitution.
      */
     @Suppress("unused")
-    private val restitution: Float,
+    internal val restitution: Float,
     /** Трение касания; клиент меняет его на ходу (WorldEnvironment.contactFriction, PhysicsWorld.setEnvironment). */
     internal var friction: Float,
     /** Средняя длина связи — масштаб, в котором задан потолок поправки. */
-    private val meanLink: Float,
+    internal val meanLink: Float,
     /** Потолок поправки контакта за подшаг, в долях средней связи. */
     private val contactMaxStep: Float,
     /**
@@ -96,18 +96,18 @@ class BoundaryContacts(
     private var radius = radius
     private var contactRadius = contactRadius
     private val optionContactOmegaH = config.CONTACT_OMEGA_H
-    private val optionBpMargin = config.BP_MARGIN
-    private val optionCtSweepFlip = config.CT_SWEEP_FLIP
+    internal val optionBpMargin = config.BP_MARGIN
+    internal val optionCtSweepFlip = config.CT_SWEEP_FLIP
     private val optionCcdAlways = config.CCD_ALWAYS
-    private val optionCcdGate = config.CCD_GATE
-    private val optionPierceTear = config.PIERCE_TEAR
+    internal val optionCcdGate = config.CCD_GATE
+    internal val optionPierceTear = config.PIERCE_TEAR
     private val optionPierceDepth = config.PIERCE_DEPTH
     private val optionRestFull = config.REST_FULL
     private val optionBpCheck = config.BP_CHECK
-    private val optionXpbdWarmStart = config.XPBD_WARM_START
+    internal val optionXpbdWarmStart = config.XPBD_WARM_START
     private var optionAblegacy = config.abLegacy
-    private val optionContactCompliance = config.CONTACT_COMPLIANCE
-    private val optionContactOmegaPair = config.CONTACT_OMEGA_PAIR
+    internal val optionContactCompliance = config.CONTACT_COMPLIANCE
+    internal val optionContactOmegaPair = config.CONTACT_OMEGA_PAIR
     private val optionContactSeal = config.CONTACT_SEAL
     var abLegacy: Boolean
         get() = optionAblegacy
@@ -125,9 +125,9 @@ class BoundaryContacts(
     // и новая цепляется В ХВОСТ — порядок обхода ячейки прежний, а от него зависит порядок
     // пар и, через него, результат.
     // --- пары-кандидаты ---
-    private var pairA = IntArray(4096)
-    private var pairB = IntArray(4096)
-    private var pairN = 0
+    internal var pairA = IntArray(4096)
+    internal var pairB = IntArray(4096)
+    internal var pairN = 0
 
     /**
      * БЛИЖНИЕ КАНДИДАТЫ — это и есть весь список пар: nearA/nearB указывают на pairA/pairB. В список
@@ -135,14 +135,14 @@ class BoundaryContacts(
      * ни гибели от перекрытия, а поиску пробоя после отсева по расстоянию тоже не нужны. Замер 10.11,
      * 34 червя: 119 тысяч пар на 3.4 тысячи контактов, и каждый подшаг все они проходили слияние и отбор.
      */
-    private var nearA = IntArray(4096)
-    private var nearB = IntArray(4096)
+    internal var nearA = IntArray(4096)
+    internal var nearB = IntArray(4096)
     // Номер записи покоя стабилен между перестройками широкой фазы. JFR 13.10:
     // повторный поиск по строке rest занимал 5.4% CPU на записи из 5620 тиков.
     // Добавлено 4 байта на кандидата: 4096 пар = 16 КБ (часть L1), 100k пар = 0.4 МБ (часть L2).
     // Массив читается потоком вместе с nearA/B, без новой хеш-таблицы и обхода клеток.
-    private var nearRestSlot = IntArray(4096)
-    private var nearN = 0
+    internal var nearRestSlot = IntArray(4096)
+    internal var nearN = 0
 
     /**
      * СПИСОК ПАР ЖИВЁТ ДОЛЬШЕ ОДНОГО ПОДШАГА.
@@ -160,13 +160,13 @@ class BoundaryContacts(
      * До 22.10 запас был общим: одна уехавшая вершина перестраивала весь мир. См.
      * AnchoredContactGrid.
      */
-    private var bpX = FloatArray(n)
-    private var bpY = FloatArray(n)
+    internal var bpX = FloatArray(n)
+    internal var bpY = FloatArray(n)
     /** Длина пути вершины на подшаге её привязки: у быстрой вершины начало пути дальше
      * половины запаса от привязки, это надо добавить к допуску пары. См. reach. */
-    private var bpSweep = FloatArray(n)
-    private var bpValid = false
-    private var bpMargin = 0.0f
+    internal var bpSweep = FloatArray(n)
+    internal var bpValid = false
+    internal var bpMargin = 0.0f
     /** Разбор: сколько раз за прогон широкая фаза строилась заново и сколько раз звали. */
     var bpBuilds = 0L
     var bpCalls = 0L
@@ -216,12 +216,12 @@ class BoundaryContacts(
     internal var cJ = IntArray(4096)
     internal var cNx = FloatArray(4096)
     internal var cNy = FloatArray(4096)
-    private var cVn = FloatArray(4096)
+    internal var cVn = FloatArray(4096)
     internal var cLam = FloatArray(4096)
     /** Накопленный множитель контакта. См. optionXpbdWarmStart. */
     internal var cLamTot = FloatArray(4096)
     /** Перенесённая часть множителя после потолка; ниже неё множитель не опускается. -1 — ещё не считана. */
-    private var cLamInit = FloatArray(4096)
+    internal var cLamInit = FloatArray(4096)
     internal var cN = 0
 
     private var toi = FloatArray(n)
@@ -273,7 +273,7 @@ class BoundaryContacts(
     private var damage = ContactDamageCandidates(n)
     val killN: Int get() = damage.count
     val killList: IntArray get() = damage.ids
-    private var startDeep = ContactDamageCandidates(n)
+    internal var startDeep = ContactDamageCandidates(n)
 
     /**
      * ПРОБИТАЯ МЕМБРАНА: рёбра контура, сквозь которые ПРОШЁЛ центр чужой клетки.
@@ -300,10 +300,10 @@ class BoundaryContacts(
         private set
 
     /** Граничные рёбра каждой клетки: bndStart[i]..bndStart[i+1] — номера в bndOther. */
-    private var bndStart = IntArray(0)
-    private var bndOther = IntArray(0)
+    internal var bndStart = IntArray(0)
+    internal var bndOther = IntArray(0)
     /** Внутренняя вершина ребра, параллельно bndOther. -1 у голого ребра. */
-    private var bndOpp = IntArray(0)
+    internal var bndOpp = IntArray(0)
 
     /** Хозяин тела разобрал пробои — список можно чистить. */
     fun clearPierce() { pierceN = 0 }
@@ -446,8 +446,8 @@ class BoundaryContacts(
      * работы впустую. Длина ребра — настоящая, чтобы не терять редкие случаи на длинных рёбрах.
      * Цена: проход по вершинам контура за подшаг и 16 байт на частицу мира.
      */
-    private var pierceReach = FloatArray(0)
-    private var pierceMove = FloatArray(0)
+    internal var pierceReach = FloatArray(0)
+    internal var pierceMove = FloatArray(0)
 
     /**
      * Живая длина границ отсева (01.12.2026): прежде массивы заводились заново нулями точно по n, когда n вырастало (на
@@ -732,23 +732,30 @@ class BoundaryContacts(
     private var lam = ContactLambdaCache()
 
     /** Пары, которые могут касаться в позе покоя, — запечены на тело. См. RestPairs. */
-    private var rest = RestPairs.EMPTY
+    internal var rest = RestPairs.EMPTY
     /**
      * Что сейчас с каждой записью rest: REST_NONE; REST_TOUCH — перекрыта в покое и из
      * контактов исключена (см. bonded); REST_SPACING — бывшие соседи, упор на расстоянии
      * покоя вместо суммы радиусов (см. CONTACT_REST_SPACING).
      */
-    private var restState = ByteArray(0)
+    // internal — их читает выгрузка для карты (PairsExport, SubstepExport).
+    internal var restState = ByteArray(0)
     /** Мест пар, под которые заведён [restState] (массив — с запасом ёмкости, см. appendRestPairs). */
-    private var restStateN = 0
-    private var restTouchN = 0
-    private var restSpacingN = 0
+    internal var restStateN = 0
+    internal var restTouchN = 0
+    internal var restSpacingN = 0
     /** Клетка в контактах на этой топологии. */
     private var onBound = BooleanArray(n)
-    private var vertCount = verts.size
+    internal var vertCount = verts.size
     private var vertSlot = IntArray(n) { -1 }
-    private var adjEnd = IntArray(n) { adjStart[it + 1] }
-    private var bndEnd = IntArray(n)
+
+    /**
+     * Вершина ли контура частица [i] (устройство тика на карте, вариант Б: признак упоров посреди тика проверяется по задетым
+     * частицам, а не проходом по всем вершинам — у миллиона это ~1 мс на остановку).
+     */
+    fun isContourVertex(i: Int): Boolean = i in vertSlot.indices && vertSlot[i] >= 0
+    internal var adjEnd = IntArray(n) { adjStart[it + 1] }
+    internal var bndEnd = IntArray(n)
     private var maxRadius = 0.0f
     /** Наибольший радиус касания нынешнего контура — запас разбиения на острова (TickScope.kt). */
     internal val maxContactRadiusNow: Float get() = maxRadius
@@ -759,7 +766,7 @@ class BoundaryContacts(
     // поверхность включается через updateSurface до следующего прохода решателя.
 
     /** Расстояние упора каждого контакта этого подшага. */
-    private var cRR = FloatArray(4096)
+    internal var cRR = FloatArray(4096)
 
     private fun restStateOf(i: Int, j: Int): Int {
         val rp = rest
@@ -801,11 +808,11 @@ class BoundaryContacts(
     }
 
     // --- жёсткие кластеры: масса, центр, момент инерции на подшаг ---
-    private var boneOf: IntArray? = null
-    private var boneM = FloatArray(0)
-    private var boneCx = FloatArray(0)
-    private var boneCy = FloatArray(0)
-    private var boneI = FloatArray(0)
+    internal var boneOf: IntArray? = null
+    internal var boneM = FloatArray(0)
+    internal var boneCx = FloatArray(0)
+    internal var boneCy = FloatArray(0)
+    internal var boneI = FloatArray(0)
     private var boneIds: Array<IntArray> = emptyArray()
 
     // --- буфер DDA ---
@@ -1499,8 +1506,15 @@ class BoundaryContacts(
      * при полной перестройке; засыпание, пробуждение, гибель и смена контура правят его
      * поштучно (applyPending).
      */
-    private var movers = IntArray(0)
-    private var moverCount = 0
+    internal var movers = IntArray(0)
+    internal var moverCount = 0
+    /** Ближние — это весь список пар (у мира всегда; у острова свой список, IslandBroadphase). Нужно выгрузке для карты. */
+    internal val nearIsPairs: Boolean get() = nearA === pairA && nearN == pairN
+    /**
+     * Поиск пробоя идёт (условия prepare и findPierce: CT_PIERCE, рёбра контура на каждую клетку, организмы). Начала строк
+     * контура — с запасом ёмкости (29.11, ветка float-physics): «на каждую клетку» — не меньше n + 1, как у findPierce.
+     */
+    internal val pierceSearchOn: Boolean get() = optionPierceTear && bndStart.size >= n + 1 && organismOf != null
 
     /** Вершины, которые перекладываются в этом подшаге, и пометка «перекладывается». */
     internal var moved = IntArray(0); private set
@@ -1638,6 +1652,101 @@ class BoundaryContacts(
         pendingN = 0
     }
 
+    /** Есть вершины, помеченные событием ([markPending]) и ещё не разложенные обновлением кандидатов. */
+    internal val hasPending: Boolean get() = pendingN > 0
+
+    /**
+     * ЗАКОН ШИРОКОЙ ФАЗЫ КАРТЫ (CUDA, 30.11): пометок карта не разбирает — после событий её ближайшее обновление пар
+     * перестраивает обе сетки целиком (при пометках выгрузка велит ей это сама: full и staticRebuild, exportContactPairs).
+     * Полнота та же, а список пар — как у полной пересборки, не как у обновления по месту (шаг 1 нового закона Kotlin,
+     * markPending), и после событий посреди тика это меняет биты (сверка 30.11: поезд в стенку на 10 связей за тик расходится с
+     * эталоном на втором тике, у клетки касаний 28 против 32). Эталоны Kotlin в сверках карты (BodyState.deferredTears и
+     * тики карты в сверках устройства, BodyState.deviceLawBroadphase) берут этот закон отсюда: пометки есть — признаки
+     * сбрасываются, и обновление идёт целиком, как у карты. Игра не зовёт.
+     */
+    internal fun deviceLawWhole() {
+        if (pendingN == 0) return
+        clearPending()
+        bpValid = false; staticValid = false
+    }
+
+    /**
+     * Широкую фазу ведёт карта (CUDA, кусок 29): тик посчитан там, её состояние годно, а здесь данные прежние, пока их не
+     * перенесут ([importBroadphase]). Признаки годности ставятся, как поставило бы обновление пар этого тика здесь. Пометки
+     * событий (markPending, шаг 1 нового закона Kotlin) карта не разбирает: при них выгрузка велит ей перестроить обе сетки
+     * целиком (exportContactPairs), и пометки, которые она так отработала, снимаются; [keepPending] — пометки, которых карта
+     * ещё не видела (вариант Б: событие последнего подшага после последнего обновления пар), остаются: следующая заливка
+     * велит ей перестроить целиком (закон широкой фазы карты, [deviceLawWhole]).
+     *
+     * [invMass] — массив, который получил бы prepare этого тика (null — тик ещё продолжит Kotlin, prepare поставит сам).
+     * Неподвижная сетка была недействительна — карта собрала её на первом обновлении тика из вершин контура с нулевой
+     * обратной массой (контур и массы за тик на карте не меняются), и отметки ставятся по тому же правилу.
+     */
+    internal fun broadphaseOnDevice(invMass: FloatArray?, keepPending: Boolean = false) {
+        if (invMass != null) {
+            if (!staticValid) markStatic(invMass)
+            lastInvMass = invMass
+        }
+        if (!keepPending) clearPending()
+        bpValid = true; staticValid = true; heldByDevice = true
+    }
+
+    /** Отметки неподвижной сетки, как их ставит rebuildStaticGrid: все вершины контура в области (иначе на карту не берут). */
+    private fun markStatic(invMass: FloatArray) {
+        if (inStatic.size < n) inStatic = BooleanArray(maxOf(n, contactRadius.size)) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        var count = 0
+        for (a in 0 until vertCount) { val v = verts[a]; if (invMass[v] <= 0.0f) { inStatic[v] = true; count++ } }
+        staticCount = count; inStaticAny = count > 0
+    }
+
+    /** Данные широкой фазы — на карте ([broadphaseOnDevice]), здесь — прежние до [importBroadphase]. */
+    internal var heldByDevice = false; private set
+
+    /**
+     * Широкая фаза с карты (кусок 29): привязки ([count] частиц — у карты; меньше нынешнего числа — новое тело после её тика,
+     * его вершины помечены и их разложит ближайшее обновление здесь), подвижные вершины, записи подвижной и неподвижной
+     * сеток и список пар — как после обновления на карте. Порядок записей в ячейке на пары не влияет (список пар каноничен); слот
+     * записи покоя пары — «ещё не искали» (−2): ленивый поиск по той же таблице даёт тот же. Отметки подвижных (isMover) и
+     * неподвижных (inStatic) — по перенесённому, чтобы разбор пометок (applyPending) вынул из сеток именно то, что в них.
+     * [valid] — признаки годны (продолжение посреди тика: карта уже обновляла пары, и пометки до её обновления она отработала
+     * перестройкой целиком — снимаются); иначе — как есть, и пометки доживают до ближайшего обновления здесь: оно разложит их
+     * по месту поверх перенесённого (состояние карты — до событий).
+     */
+    internal fun importBroadphase(count: Int, ax: FloatArray, ay: FloatArray, sweep: FloatArray, moverList: IntArray,
+                                  gridKey: LongArray, gridV: IntArray, staticKey: LongArray, staticV: IntArray,
+                                  pa: IntArray, pb: IntArray, valid: Boolean) {
+        if (bpX.size < n) { bpX = bpX.atLeast(n); bpY = bpY.atLeast(n); bpSweep = bpSweep.atLeast(n) }
+        System.arraycopy(ax, 0, bpX, 0, count); System.arraycopy(ay, 0, bpY, 0, count); System.arraycopy(sweep, 0, bpSweep, 0, count)
+        if (isMover.size < n) isMover = isMover.atLeast(maxOf(n, contactRadius.size))
+        for (a in 0 until moverCount) { val v = movers[a]; if (v < isMover.size) isMover[v] = false }
+        if (movers.size < moverList.size) movers = IntArray(moverList.size)
+        System.arraycopy(moverList, 0, movers, 0, moverList.size); moverCount = moverList.size
+        for (a in 0 until moverCount) isMover[movers[a]] = true
+        for (g in shards) { g.clear(); g.growFeet(n) }
+        for (k in gridKey.indices) shards[shardOf(gridKey[k])].insert(gridV[k], gridKey[k])
+        // Неподвижная сетка — с поштучным удалением (AnchoredContactGrid): записи заново, отметки и число — по её вершинам.
+        if (inStatic.size < n) inStatic = BooleanArray(maxOf(n, contactRadius.size)) else if (inStaticAny) java.util.Arrays.fill(inStatic, false)
+        staticGrid.clear()
+        if (staticV.isNotEmpty()) staticGrid.growFeet(n)
+        var verts = 0
+        for (k in staticKey.indices) {
+            val v = staticV[k]
+            if (!inStatic[v]) { inStatic[v] = true; verts++ }
+            staticGrid.insert(v, staticKey[k])
+        }
+        staticCount = verts; inStaticAny = verts > 0
+        if (pairA.size < pa.size) { pairA = IntArray(pa.size); pairB = IntArray(pa.size) }
+        System.arraycopy(pa, 0, pairA, 0, pa.size); System.arraycopy(pb, 0, pairB, 0, pb.size); pairN = pa.size
+        if (nearRestSlot.size < pairN) nearRestSlot = nearRestSlot.copyOf(pairN * 2)
+        java.util.Arrays.fill(nearRestSlot, 0, pairN, -2)
+        ensureNearCapacity()
+        if (valid) { bpValid = true; staticValid = true; clearPending() }
+        heldByDevice = false
+    }
+
+    /** Данные широкой фазы карты не переносятся (здесь всё равно полная перестройка): ведёт снова Kotlin. */
+    internal fun dropDeviceBroadphase() { heldByDevice = false }
+
     /**
      * НЕПОДВИЖНАЯ СЕТКА: вершины контура с invMass = 0 (спящие тела, мёртвые клетки).
      * Сдвинуться они не могут, поэтому раскладываются по ячейкам один раз, а не при
@@ -1646,7 +1755,8 @@ class BoundaryContacts(
      * задетые вершины (pending); целиком — при полной пересборке.
      */
     private var staticGrid = AnchoredContactGrid(n)
-    private var staticValid = false
+    /** Годна ли неподвижная сетка. internal — её признак ставит и сбрасывает устройство тика на карте (DeviceTick.kt). */
+    internal var staticValid = false
     /** Сколько вершин в неподвижной сетке. Ноль — её не спрашивают. */
     private var staticCount = 0
 
@@ -2006,6 +2116,9 @@ class BoundaryContacts(
         bpValid = false; staticValid = false
     }
 
+    /** Вершина в области тика (выгрузке для карты: области островов на карту не перенесены). */
+    internal fun inScopeOf(v: Int): Boolean = inScope(v)
+
     private fun inScope(v: Int): Boolean {
         val vs = vertexScope ?: return true
         val sc = scope
@@ -2213,6 +2326,23 @@ class BoundaryContacts(
 
     /** Этот подшаг не обновляет список пар (ставит хозяин тела). */
     var skipCandidatesNow = false
+
+    /**
+     * Сверка на карте (опыт с CUDA, CUDA_PORT.md): точка подготовки после списка пар, до CCD. Ставит только сверка
+     * (BodyState.prepareContactStage при ловушке dbgContactHook); без неё — одна проверка на подшаг.
+     */
+    internal var dbgBeforeCcd: (() -> Unit)? = null
+
+    /** Сверка на карте: точка подготовки до обновления списка пар (широкая фаза, кусок 5и). Ставит только сверка. */
+    internal var dbgBeforePairs: (() -> Unit)? = null
+
+    /** Записи неподвижной сетки (ключ ячейки, вершина) — для выгрузки на карту. */
+    internal fun staticEntries(): Pair<LongArray, IntArray> {
+        val m = staticGrid.live
+        val v = IntArray(m); val k = LongArray(m)
+        val c = staticGrid.liveEntries(v, k)
+        return (if (c == m) k else k.copyOf(c)) to (if (c == m) v else v.copyOf(c))
+    }
 
     /** Текущее направление обхода контактов. См. optionCtSweepFlip. */
     internal var ctBackwards = false
@@ -2560,6 +2690,7 @@ class BoundaryContacts(
         if (!optionAblegacy) lam.clear()
         if (optionXpbdWarmStart && !optionAblegacy) for (c in 0 until cN) if (cLamTot[c] > 0.0f) lam[pairKey(cI[c], cJ[c])] = cLamTot[c]
         bpCalls++
+        dbgBeforePairs?.invoke()
         // Список пар обновляется раз в два подшага: за подшаг вершины сдвигаются намного меньше запаса
         // широкой фазы. Проверки касания, CCD и пробой идут каждый подшаг по готовому списку.
         // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
@@ -2590,6 +2721,7 @@ class BoundaryContacts(
                 }
             }
         }
+        dbgBeforeCcd?.invoke()
         if (fusedPrepareAllowed(continuing)) { prepareFused(px, py, qx, qy, vx, vy, invMass); return }
         ccdClamp(px, py, qx, qy, invMass)
         // Обновление контактов не должно повторять разрушение контура. Для
@@ -2770,7 +2902,7 @@ class BoundaryContacts(
     }
 
     /** Есть ли у контакта клетка кости (по составу костей на момент записи контакта). */
-    private var cBone = BooleanArray(4096)
+    internal var cBone = BooleanArray(4096)
 
     /**
      * КАСАНИЕ С НЕПОДВИЖНЫМ — ЖЁСТКОЕ, С ДЕЛЕНИЕМ МАССЫ И В НЕСКОЛЬКО ПРОХОДОВ (17.11.2026).
@@ -2884,7 +3016,7 @@ class BoundaryContacts(
      * толкал; 3 — пара клеток одного организма; 4 — такая пара, которую касание в этом подшаге
      * толкало. Байт на контакт, читается подряд по номеру контакта.
      */
-    private var cFixed = ByteArray(4096)
+    internal var cFixed = ByteArray(4096)
     /** Номера упоров этого подшага — по возрастанию номера контакта, и сколько их (до отскока; он список сжимает). */
     private var fixedList = IntArray(256)
     private var fixedN = 0
@@ -2975,7 +3107,7 @@ class BoundaryContacts(
 
     private var rigidBatch = RigidContactBatch(SPIN_MIN_ARM * meanLink)
     /** Квадрат наименьшего радиуса инерции кости, у которого есть поворот (SPIN_MIN_ARM). */
-    private val minBoneArm2 = (SPIN_MIN_ARM * meanLink) * (SPIN_MIN_ARM * meanLink)
+    internal val minBoneArm2 = (SPIN_MIN_ARM * meanLink) * (SPIN_MIN_ARM * meanLink)
 
     /**
      * КОНТАКТ КАК СИЛА: пружина, демпфер и трение. Один канал вместо трёх.
@@ -3799,17 +3931,17 @@ class BoundaryContacts(
         /** Вид контакта, см. cFixed: обычный; упор в неподвижное; упор, который в этом подшаге толкал; пара своего организма. */
         internal const val KIND_SOFT: Byte = 0
         internal const val KIND_FIXED: Byte = 1
-        private const val KIND_PUSHED: Byte = 2
-        private const val KIND_OWN: Byte = 3
-        private const val KIND_OWN_PUSHED: Byte = 4
-        private const val FIXED_CONTACT_OMEGA = 8.0f
+        internal const val KIND_PUSHED: Byte = 2
+        internal const val KIND_OWN: Byte = 3
+        internal const val KIND_OWN_PUSHED: Byte = 4
+        internal const val FIXED_CONTACT_OMEGA = 8.0f
 
         /**
          * Сколько раз за подшаг решаются упоры. Замер 17.11.2026 (удары о рельеф и мышцы, 1998 сцен):
          * 4 прохода — клетко-тиков в рельефе 47 тысяч из 648, 2 прохода — 124 тысячи; разрушение
          * одинаково. См. cFixed.
          */
-        private const val FIXED_CONTACT_SWEEPS = 4
+        internal const val FIXED_CONTACT_SWEEPS = 4
 
         /**
          * ПЕРЕНОСИТЬ ЛИ МНОЖИТЕЛЬ КОНТАКТА МЕЖДУ ПОДШАГАМИ. Нельзя — это клей.
@@ -4069,8 +4201,8 @@ class BoundaryContacts(
             LinkedPairs.from(conA, conB, conCount)
 
         private const val REST_NONE = 0
-        private const val REST_TOUCH = 1
-        private const val REST_SPACING = 2
+        internal const val REST_TOUCH = 1
+        internal const val REST_SPACING = 2
 
         /**
          * Наибольший контактный радиус, какой клетка может получить при ЛЮБОМ контуре:

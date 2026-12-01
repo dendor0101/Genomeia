@@ -4,6 +4,7 @@ import io.github.some_example_name.old.systems.genomics.genome.Action
 
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * Чтение параметров Synapse из полей a, b, c без симуляции. Само обучение — на живом мире
@@ -20,6 +21,30 @@ class SynapseTest {
         assertEquals(Synapse.NOT_STARTED, (synapse.createSpecialData(Action()) as SynapseState).weight)
     }
 
+    /**
+     * Отчёт genomeia-20261130-204418 (Android): вес, вписанный уже существующему синапсу, на
+     * следующем тике редактора пропадал — мутация его отбрасывала.
+     */
+    @Test
+    fun `мутация с весом ставит вес, без веса - оставляет выученный`() {
+        val synapse = Synapse(0)
+        // Редактор: синапс ещё не тикал, веса нет.
+        val fresh = SynapseState()
+        val set = synapse.mutateSpecialData(fresh, Action(special = SynapseData(initialWeight = .3f))) as SynapseState
+        assertEquals(.3f, set.weight)
+        assertEquals(.3f, (synapse.genomeDataOf(set) as SynapseData).initialWeight)
+
+        // Мир: выученный вес и следы; мутация с весом ставит вес, следы не трогает.
+        val learned = SynapseState(weight = .74f, preTrace = .5f, postTrace = .2f)
+        assertEquals(SynapseState(weight = .1f, preTrace = .5f, postTrace = .2f),
+            synapse.mutateSpecialData(learned, Action(special = SynapseData(initialWeight = .1f))))
+        // Без веса — только режим, выученный вес остаётся.
+        assertEquals(SynapseState(weight = .74f, preTrace = .5f, postTrace = .2f, inhibitory = true),
+            synapse.mutateSpecialData(learned, Action(special = SynapseData(inhibitory = true))))
+        // Ничего не меняется — нечего и писать.
+        assertNull(synapse.mutateSpecialData(learned, Action(special = SynapseData())))
+        assertNull(synapse.mutateSpecialData(learned, Action(special = SynapseData(initialWeight = .74f))))
+    }
 
     @Test
     fun `learningRate и depression - ноль и меньше значат значение по умолчанию`() {

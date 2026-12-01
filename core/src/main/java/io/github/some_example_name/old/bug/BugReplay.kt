@@ -22,6 +22,7 @@ import io.github.some_example_name.old.journal.ControllerKeys
 import io.github.some_example_name.old.journal.Fnv
 import io.github.some_example_name.old.journal.JournalEntry
 import io.github.some_example_name.old.journal.JournalFormat
+import io.github.some_example_name.old.journal.PhysicsDeviceUsed
 import io.github.some_example_name.old.journal.SessionAttachments
 import io.github.some_example_name.old.journal.SessionJournal
 import io.github.some_example_name.old.journal.SessionStarted
@@ -493,6 +494,31 @@ object BugReplay {
         return (entry.command as ControllerKeys).mask
     }
 
+    /** Физика мира у игрока с этого тика — на карте (true) или на процессоре, если в этом тике выбор менялся (PhysicsDeviceUsed). */
+    fun gpuPhysicsAt(epoch: Int, tick: Int): Boolean? {
+        val entry = epochs[epoch]?.devices?.get(tick) ?: return null
+        consume(entry)
+        return (entry.command as PhysicsDeviceUsed).gpu
+    }
+
+    private var deviceNoted = false
+
+    /**
+     * Повтор считает физику не на том, на чём она шла у игрока ([recorded] — карта или процессор, [used] — здесь): нет карты,
+     * не завелась или ключ разработчика. Закон карты после событий другой, чем у Kotlin, в любом режиме: с вариантом Б учёт
+     * событий посреди тика — в конце подшага, а с 30.11 (шаг 1 нового закона Kotlin) и широкая фаза — у карты после событий
+     * пары перестраиваются целиком, у Kotlin по месту; поэтому мир разойдётся на первом тике с событием — один раз в итог.
+     * Прежде запись по-старому (-Dcuda.eventsB=0) сходилась и на процессоре.
+     */
+    fun noteDevice(recorded: Boolean, used: Boolean) {
+        if (deviceNoted) return
+        deviceNoted = true
+        fun dev(gpu: Boolean) = if (gpu) "на видеокарте" else "на процессоре"
+        val device = manifest["physics.device"] ?: "?"
+        note("у игрока физика мира шла ${dev(recorded)} ($device), а повтор считает ${dev(used)} — мир разойдётся на первом " +
+            "тике с событием (разрыв, гибель, пробуждение, новое тело): закон карты после событий другой")
+    }
+
     /** Касания мира, применённые у игрока в этом тике, в том же порядке. */
     inline fun forEachCommandAt(epoch: Int, tick: Int, action: (PlayerCommand) -> Unit) {
         val list = commandsAt(epoch, tick) ?: return
@@ -644,6 +670,12 @@ object BugReplay {
     private fun noteBuildCommit() {
         // Движок физики отчёта: мир у Kotlin и Rust побитово один, повтор идёт на движке этого запуска.
         manifest["physics.engine"]?.let { println("[$TAG] Физика отчёта: $it, повтор: ${io.github.some_example_name.physics.RustEngine.name}") }
+        // Устройство физики отчёта (карта, драйвер, закон событий): с вариантом Б повтор считает на том же — по журналу
+        // (PhysicsDeviceUsed); здесь — что было у игрока и чем можно считать здесь.
+        manifest["physics.device"]?.let {
+            println("[$TAG] Устройство физики отчёта: $it; здесь: " +
+                if (io.github.some_example_name.old.core.PhysicsDevice.isSupported) "можно на карте" else "только процессор")
+        }
         val commit = manifest["build.commit"] ?: return
         val dirty = manifest["build.dirty"] == "true"
         println("[$TAG] Сборка отчёта: $commit (${manifest["build.branch"] ?: "?"})" +
@@ -665,6 +697,7 @@ object BugReplay {
         var stop: JournalEntry? = null
         var lastTick = -1
         val keys = HashMap<Int, JournalEntry>()
+        val devices = HashMap<Int, JournalEntry>()
         val commands = HashMap<Int, MutableList<JournalEntry>>()
         val hashes = HashMap<Int, JournalEntry>()
         private val saves = ArrayDeque<JournalEntry>()
@@ -676,6 +709,7 @@ object BugReplay {
                 is SimRestarted -> restart = entry
                 WorldStopped -> stop = entry
                 is ControllerKeys -> keys[entry.tick] = entry
+                is PhysicsDeviceUsed -> devices[entry.tick] = entry
                 is StateHashed -> hashes[entry.tick] = entry
                 is WorldSaveCommitted -> synchronized(saves) { saves.addLast(entry) }
                 is PlayerCommand -> commands.getOrPut(entry.tick) { ArrayList() } += entry

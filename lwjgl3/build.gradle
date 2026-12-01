@@ -65,6 +65,8 @@ dependencies {
   // Физика-библиотека: у core она implementation, а проверки сверяют мир игры со стендом
   // (standParityCheck) напрямую через PhysicsWorld.
   implementation project(':physics')
+  // Физика мира на видеокарте (опыт с CUDA, этап 5): устройство тика, если есть карта NVIDIA (DesktopPhysics).
+  implementation project(':physics-cuda')
 
   if(enableGraalNative == 'true') {
     implementation "io.github.berstanio:gdx-svmhelper-backend-lwjgl3:$graalHelperVersion"
@@ -462,6 +464,8 @@ tasks.register('bugReplayCheckRecord', JavaExec) {
   if (project.hasProperty('killEvery')) systemProperty 'bugReplayCheck.killEvery', project.property('killEvery')
   if (project.hasProperty('flingEvery')) systemProperty 'bugReplayCheck.flingEvery', project.property('flingEvery')
   if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
+  // -PrecordGpu=1 — запись с физикой мира на карте (CUDA), -PrecordGpu=0 — только процессор.
+  if (project.hasProperty('recordGpu')) systemProperty 'genomeia.gpuPhysics', project.property('recordGpu')
   // Мир стартует уровнем с lua (BugReplayCheck.WITH_LEVEL). Только записи: повтор берёт уровень из журнала.
   if (project.hasProperty('level')) systemProperty 'bugReplayCheck.level', 'true'
 }
@@ -488,6 +492,9 @@ tasks.register('bugReplayCheck', JavaExec) {
   if (project.hasProperty('killEvery')) systemProperty 'bugReplayCheck.killEvery', project.property('killEvery')
   if (project.hasProperty('flingEvery')) systemProperty 'bugReplayCheck.flingEvery', project.property('flingEvery')
   if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
+  // -PreplayGpu=1 / =0 — повтор принудительно на карте (CUDA) или на процессоре; без ключа — тем же, чем шла запись (журнал
+  // PhysicsDeviceUsed): с вариантом Б событий посреди тика биты мира на карте и на процессоре другие (CUDA_PORT.md).
+  if (project.hasProperty('replayGpu')) systemProperty 'genomeia.gpuPhysics', project.property('replayGpu')
 }
 
 // Физический стенд с окном: то же тело и тот же решатель, что в collisionBench,

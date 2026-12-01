@@ -32,7 +32,10 @@ class ChangeDivideCommand(
                 isSum = divide.isSum,
                 colorRecognition = divide.colorRecognition,
                 lengthDirected = divide.lengthDirected,
-                pheromoneType = divide.pheromoneType
+                pheromoneType = divide.pheromoneType,
+                // Свои данные клетки (начальный вес и торможение синапса, клавиша контроллера, задержка): до 01.12
+                // их здесь не было, и всё, что игрок менял в них через «изменить деление», молча терялось.
+                special = divide.special
             )
         )
 

@@ -44,6 +44,20 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
      */
     internal var structureVersion = 0
 
+    /**
+     * Счётчик изменений между тиками, которых не видят structureVersion и счётчик сна: материал клетки (мягкость, волокно,
+     * хватка, масса, сопротивление, группа касаний), тяга мышью, полный пересчёт множителей. По нему устройство тика
+     * (DeviceTick.kt) заливает мир заново; на биты Kotlin не влияет.
+     */
+    var deviceVersion = 0
+
+    /**
+     * Журнал устройства тика (DeviceTick.kt): какие частицы задеты между его тиками — их тела оно заливает заново. Пишут
+     * изменяющие вызовы PhysicsWorld и обновление контура (refreshSurface — через него идёт любая смена топологии). Без
+     * устройства — null: на биты и цену Kotlin не влияет.
+     */
+    var deviceJournal: DeviceJournal? = null
+
     /** Параллельные стадии и число воркеров, под которое они собраны. См. ParallelBlocks. */
     internal var parallelPhysicsState: ParallelPhysics? = null
     internal var parallelPhysicsWorkers = 0
@@ -984,6 +998,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     var tearsPending = false
 
+    /** Эталон варианта Б карты (только сверка, DeferredTears.kt): учёт событий пределов длины — в конце подшага. null — закон Kotlin. */
+    var deferredTears: DeferredTears? = null
+
     /**
      * ПЕРЕСБОРКА ОДНА НА ТИК, А НЕ НА КАЖДЫЙ РАЗРЫВ.
      *
@@ -1357,6 +1374,9 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
 
     /** Разбор: зовётся в конце каждого подшага с его номером. */
     var dbgSubstepHook: ((Int) -> Unit)? = null
+
+    /** Сверка решения касаний на карте (опыт с CUDA, CUDA_PORT.md): зовётся до и после solveContacts. Острова при ней выключены. */
+    var dbgContactHook: ContactSolveHook? = null
 
     /** Диагностика: выключить и изотропное сопротивление среды. */
     var dbgIsoDragOff = false
