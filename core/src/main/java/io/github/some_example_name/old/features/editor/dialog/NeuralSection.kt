@@ -10,7 +10,8 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.ui.StyledSelectBox
 import io.github.some_example_name.old.core.ui.dp
 import io.github.some_example_name.old.core.ui.visLabel
-import io.github.some_example_name.old.core.ui.visSelectBox
+import io.github.some_example_name.old.core.ui.fitsInDialogRow
+import io.github.some_example_name.old.core.ui.styledSelectBox
 import io.github.some_example_name.old.core.ui.visTable
 import io.github.some_example_name.old.core.ui.visTextField
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.cellPalette
@@ -38,7 +39,10 @@ object NeuralSection : CellEditorSection {
 
     override fun VisTable.compose(dialog: CellDialog) {
         val actionSystem = dialog.actionSystem
-        visLabel(bundle.get("button.inputSignals"), font = game.extraLargeFont) { left() }.hint(bundle.get("editor.hint.combineInputs"))
+        // С переносом: крупный заголовок на узком экране шире окна.
+        visLabel(bundle.get("button.inputSignals"), font = game.extraLargeFont) { left().growX() }
+            .also { it.wrap = true }
+            .hint(bundle.get("editor.hint.combineInputs"))
         row()
 
         visTable ({ left().padBottom(32.dp()) }) {
@@ -48,7 +52,7 @@ object NeuralSection : CellEditorSection {
                 text = a.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
                 onTextChange = { text -> text.toFloatOrNull()?.let { actionSystem.action = actionSystem.action.copy(a = it) } }
-            ) { padRight(16.dp()) }.hint(bundle.get("editor.hint.coefA"))
+            ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefA"))
 
             visLabel("b:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefB"))
             val b = actionSystem.action.b ?: actionSystem.clickedCell.actual?.b ?: throw Exception("b is null")
@@ -56,7 +60,7 @@ object NeuralSection : CellEditorSection {
                 text = b.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
                 onTextChange = { text -> text.toFloatOrNull()?.let { actionSystem.action = actionSystem.action.copy(b = it) } }
-            ) { padRight(16.dp()) }.hint(bundle.get("editor.hint.coefB"))
+            ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefB"))
 
             visLabel("c:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefC"))
             val c = actionSystem.action.c ?: actionSystem.clickedCell.actual?.c ?: throw Exception("c is null")
@@ -64,7 +68,7 @@ object NeuralSection : CellEditorSection {
                 text = c.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
                 onTextChange = { text -> text.toFloatOrNull()?.let { actionSystem.action = actionSystem.action.copy(c = it) } }
-            ).hint(bundle.get("editor.hint.coefC"))
+            ) { minWidth(0f) }.hint(bundle.get("editor.hint.coefC"))
         }
 
         row()
@@ -83,7 +87,7 @@ object NeuralSection : CellEditorSection {
                 if (locked) box.selectedIndex = 0
                 box.isDisabled = locked
             }
-            visSelectBox(
+            val formulaBox = styledSelectBox(
                 items = formulas.map { it.label }.toTypedArray(),
                 // Формулы нет в списке — геном от мода, которого нет; показывается первая,
                 // а в геноме остаётся прежняя, пока игрок не выберет другую.
@@ -95,13 +99,19 @@ object NeuralSection : CellEditorSection {
             ).hint(bundle.get("editor.hint.formula"))
 
             val isSum = actionSystem.action.isSum ?: actionSystem.clickedCell.actual?.isSum ?: throw Exception("isSum is null")
-            combine = visSelectBox(
+            val combineBox = styledSelectBox(
                 items = arrayOf(bundle.get("button.addition"), bundle.get("button.multiplication")),
                 selectedIndex = if (isSum) 0 else 1,
                 onChange = { _, sumOrMultiply ->
                     actionSystem.action = actionSystem.action.copy(isSum = sumOrMultiply == 0)
                 }
             ).hint(bundle.get("editor.hint.combineInputs"))
+            combine = combineBox
+            // Формула и сложение — в строку, а на узком экране (телефон в портретной ориентации) друг под
+            // другом. Список и тогда шире экрана — ужимается с многоточием (minWidth 0).
+            add(formulaBox).left().minWidth(0f)
+            if (!fitsInDialogRow(formulaBox, combineBox)) row()
+            add(combineBox).left().minWidth(0f)
             lockSum(formulas.firstOrNull { it.key == funActivation })
         }
 

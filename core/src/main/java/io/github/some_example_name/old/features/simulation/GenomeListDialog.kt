@@ -28,6 +28,9 @@ import io.github.some_example_name.old.core.ui.hint
 import io.github.some_example_name.old.core.ui.makeStyledIconButton
 import io.github.some_example_name.old.core.ui.makeStyledButton
 import io.github.some_example_name.old.core.ui.setupTitleSize
+import io.github.some_example_name.old.core.ui.packToScreen
+import io.github.some_example_name.old.core.ui.dialogMaxWidth
+import io.github.some_example_name.old.core.ui.dialogMaxHeight
 import io.github.some_example_name.old.features.genomes.GenomePreviewCache
 import io.github.some_example_name.old.game.MyGame
 import io.github.some_example_name.old.game.applyCustomFont
@@ -119,7 +122,7 @@ class GenomeListDialog(
         contentTable.add(create).height(BUTTON_DP * density).pad(8f * density)
 
         closeOnEscape()
-        pack()
+        packToScreen(scrollPane)
         centerWindow()
 
         // Прокрутить к выбранному геному: в длинном списке он может быть далеко внизу.
@@ -147,11 +150,14 @@ class GenomeListDialog(
 
         val label = VisLabel(displayName(name))
         game.applyCustomFont(label)
+        // Длинное имя на узком экране — с многоточием, а не шире окна (отчёт 02.12.2026 с S24: «Controlled
+        // Spider Agile WASD12» уводило список за край экрана).
+        label.setEllipsis(true)
 
         // Картинка не мельче строки: шрифт списка зависит от экрана, а dp — нет.
         val selection = VisTable().apply { touchable = Touchable.enabled }
         selection.add(image).size(maxOf(PREVIEW_DP * density, label.prefHeight * 1.2f)).padRight(12f * density)
-        selection.add(label).left().growX()
+        selection.add(label).left().growX().minWidth(0f)
         row.add(selection).growX()
 
         selection.addListener(object : ClickListener() {
@@ -207,6 +213,10 @@ class GenomeListDialog(
             list.add(label).left().pad(4f * density, 8f * density, 4f * density, 8f * density).row()
         }
     }
+
+    // Не больше экрана и после pack() из show() (core/ui/DialogFit.kt).
+    override fun getPrefWidth() = min(super.getPrefWidth(), dialogMaxWidth)
+    override fun getPrefHeight() = min(super.getPrefHeight(), dialogMaxHeight)
 
     override fun act(delta: Float) {
         super.act(delta)
