@@ -143,6 +143,8 @@ impl BodyState {
             None
         };
         self.split_dirty_bones();
+        // Накопители отдачи кости — до островов: тени делят буфер с миром (bone_kicks.rs).
+        self.ensure_bone_kicks();
         self.contact_pressure.fill(0.0);
         self.contact_pressure_n.fill(0);
         self.crushed_cell.fill(false);
@@ -223,6 +225,10 @@ impl BodyState {
 
     fn solve_substeps_timed(&mut self, h: f32) {
         let substeps = self.substeps();
+        // У тени острова накопители — мира: перевыделять их нельзя (BodySimulation.kt).
+        if !self.isl.shadow {
+            self.ensure_bone_kicks();
+        }
         // Время каждого подшага (dbg_substep_ns, стенд цены событий 01.12.2026): работа по новому телу сидит в первом
         // подшаге, а простой воркеров перед шагом тянется по нескольким. Только время, на логику не влияет.
         let mut ts = crate::lap::now_ns();
@@ -267,13 +273,17 @@ impl BodyState {
             if self.isl.abort {
                 return;
             }
+            // Отдача кости — после последнего прохода пределов, до касаний и скоростей (bone_kicks.rs).
+            if self.bones_rigid {
+                self.apply_bone_kicks();
+            }
             self.refresh_surface();
             if self.wall_hits.size != 0 {
                 self.resolve_bone_bounds(false);
             }
             if self.contacts.is_some() && self.contacts_on {
                 let tc = crate::lap::now_ns();
-                self.substep_contacts(step, h);
+                self.substep_contacts(h);
                 self.dbg_step_ns[4] += crate::lap::now_ns().wrapping_sub(tc);
             }
             if self.isl.abort {
@@ -335,15 +345,13 @@ impl BodyState {
         *t = now;
     }
 
-    fn substep_contacts(&mut self, step: i32, h: f32) {
+    fn substep_contacts(&mut self, h: f32) {
         // Разбор (01.12.2026, что в касаниях шага после нового тела дороже тишины) — только время: 9 prepare (сетка, CCD,
         // пробой, список касаний), 10 из него широкая фаза, 11 сон (проверка и пробуждение), 12 импульс касаний, 13 кости,
         // 14 решение касаний, 15 гибель, пробой, контур и ориентация.
         let mut t = crate::lap::now_ns();
         let mut ct = self.contacts.take().unwrap();
         let bp0 = ct.dbg_bp_ns;
-        ct.skip_candidates_now = (step & 1) == 1 && self.structure_version == self.contacts_version;
-        self.contacts_version = self.structure_version;
         {
             let ctx = crate::contact_ctx!(self);
             ct.prepare(&mut self.px, &mut self.py, &self.prev_x, &self.prev_y, &self.vx, &self.vy, &self.inv_mass, false, &ctx);

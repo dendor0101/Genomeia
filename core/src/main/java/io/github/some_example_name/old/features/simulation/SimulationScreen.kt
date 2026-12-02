@@ -295,6 +295,11 @@ class SimulationScreen(
 
     override fun onReplayFinished() = applyEffect(SimulationEffect.PauseChanged)
 
+    override fun saveWorldForReplay(slot: String, done: (String?) -> Unit): Boolean {
+        viewModel.saveWorldForReplay(slot, done)
+        return true
+    }
+
     /** Вёрстка того, что попросила ViewModel. */
     private fun applyEffect(effect: SimulationEffect) {
         when (effect) {

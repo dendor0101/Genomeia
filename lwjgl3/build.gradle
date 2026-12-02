@@ -549,6 +549,44 @@ tasks.register('realBodyDemo', JavaExec) {
   }
 }
 
+// Повтор присланного .bug без окна и без предела по времени (BugReplayRun.kt); -PsaveAt=эпоха:тик — записать мир на этом
+// тике рядом с .bug и остановиться (ReplaySaves.kt):
+//   gradlew --no-daemon :lwjgl3:bugReplayRun -PbugFile=путь/к/отчёту.bug -PsaveAt=1:87500
+tasks.register('bugReplayRun', JavaExec) {
+  group = 'verification'
+  description = 'Повтор .bug без окна и без предела по времени; -PsaveAt=эпоха:тик — записать мир на тике и остановиться'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BugReplayRunKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '--enable-native-access=ALL-UNNAMED'
+  if (project.hasProperty('saveAt')) systemProperty 'genomeia.replaySaveAt', project.property('saveAt')
+  if (project.hasProperty('workers')) systemProperty 'bugReplayRun.workers', project.property('workers')
+  if (project.hasProperty('replayGpu')) systemProperty 'genomeia.gpuPhysics', project.property('replayGpu')
+  doFirst {
+    if (!project.hasProperty('bugFile')) throw new GradleException('Укажите -PbugFile=путь/к/отчёту.bug')
+    args rootProject.file(project.property('bugFile')).absolutePath
+  }
+}
+
+// Записанный мир (.map, например из bugReplayRun -PsaveAt) без окна: прогнать N тиков, -Ppiece — следить за куском клетки.
+//   gradlew --no-daemon :lwjgl3:mapRun -PmapFile=мир.map -Pticks=2000 [-Pworkers=1] [-PnoTail=1] [-Ppiece=55 -PpieceOut=…]
+tasks.register('mapRun', JavaExec) {
+  group = 'verification'
+  description = 'Записанный мир без окна: N тиков с места перед багом, по желанию — центр масс и скорость куска клетки'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.MapRunKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '--enable-native-access=ALL-UNNAMED'
+  if (project.hasProperty('workers')) systemProperty 'mapRun.workers', project.property('workers')
+  if (project.hasProperty('noTail')) systemProperty 'mapRun.noTail', project.property('noTail')
+  if (project.hasProperty('piece')) systemProperty 'mapRun.piece', project.property('piece')
+  if (project.hasProperty('pieceOut')) systemProperty 'mapRun.pieceOut', project.property('pieceOut')
+  doFirst {
+    if (!project.hasProperty('mapFile')) throw new GradleException('Укажите -PmapFile=путь/к/миру.map')
+    args rootProject.file(project.property('mapFile')).absolutePath, (project.findProperty('ticks') ?: '600').toString()
+  }
+}
+
 tasks.register('uiAuditClasspath') {
   dependsOn 'verificationClasses', configurations.verificationRuntimeClasspath
   doLast { file("$buildDir/ui-audit-classpath.txt").text = sourceSets.verification.runtimeClasspath.asPath }

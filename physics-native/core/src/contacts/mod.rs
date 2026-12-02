@@ -170,8 +170,6 @@ pub struct BoundaryContacts {
     pub(crate) bnd_end: Vec<i32>,
     /// Смежность и контур — копия местной поверхности (attachSurface); reconfigure строит свои.
     pub(crate) surface_attached: bool,
-    pub(crate) pierce_reach: Vec<f32>,
-    pub(crate) pierce_move: Vec<f32>,
     pub(crate) serial_pierce: PierceBuffer,
 
     pub attract_n: i32,
@@ -258,7 +256,6 @@ pub struct BoundaryContacts {
     pub(crate) pend_out_n: usize,
     pub(crate) scratch_ids: Vec<i32>,
 
-    pub skip_candidates_now: bool,
     pub(crate) ct_backwards: bool,
 
     pub(crate) ccd_bone_t: Vec<f32>,
@@ -417,8 +414,6 @@ impl BoundaryContacts {
             bnd_opp: Vec::new(),
             bnd_end: vec![0; n],
             surface_attached: false,
-            pierce_reach: Vec::new(),
-            pierce_move: Vec::new(),
             serial_pierce: PierceBuffer::default(),
             attract_n: 0,
             kill_on_deep: false,
@@ -483,7 +478,6 @@ impl BoundaryContacts {
             pend_out: vec![0; 64],
             pend_out_n: 0,
             scratch_ids: vec![0; 64],
-            skip_candidates_now: false,
             ct_backwards: false,
             ccd_bone_t: Vec::new(),
             ccd_bone_rep: Vec::new(),

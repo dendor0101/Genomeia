@@ -2,7 +2,7 @@
 //! `BoundaryContacts.kt`. Отсев CCD и поиск пробоя по воркерам — в parallel_prepare.rs.
 
 use super::helpers::PierceBuffer;
-use super::parallel_prepare::{BOUNDS_PARALLEL_MIN, SCAN_CCD, SCAN_PIERCE};
+use super::parallel_prepare::{SCAN_CCD, SCAN_PIERCE};
 use super::{BoundaryContacts, ContactCtx};
 use crate::jmath::{maxf, sqrtf};
 
@@ -101,43 +101,31 @@ impl BoundaryContacts {
         0.5f32 * sqrtf(max_len2)
     }
 
-    /// Границы отсева пробоя на нынешнее число частиц — нули на всю длину, как у новых массивов прежде, но в прежнем
-    /// выделении с запасом (новое тело: без свежих страниц на весь мир, 01.12.2026).
-    pub(crate) fn reset_pierce_bounds(&mut self) {
-        let n = self.n;
-        for a in [&mut self.pierce_reach, &mut self.pierce_move] {
-            a.clear();
-            crate::capacity::grow_particles(a, n, 0.0);
-        }
-    }
-
-    /// `pierceBoundsRange`: границы отсева для подвижных вершин movers[from, to). Каждая вершина пишет только свои ячейки.
-    pub(crate) fn pierce_bounds_range(&mut self, from: usize, to: usize, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32]) {
-        for a in from..to {
-            let v = self.movers[a] as usize;
-            let mx = px[v] - qx[v];
-            let my = py[v] - qy[v];
-            let own2 = mx * mx + my * my;
-            let mut max_move2 = own2;
-            let mut max_len2 = 0.0f32;
-            for s in self.bnd_start[v]..self.bnd_end[v] {
-                let o = self.bnd_other[s as usize] as usize;
-                let ex = px[o] - px[v];
-                let ey = py[o] - py[v];
-                let len2 = ex * ex + ey * ey;
-                if len2 > max_len2 {
-                    max_len2 = len2;
-                }
-                let ox = px[o] - qx[o];
-                let oy = py[o] - qy[o];
-                let move2 = ox * ox + oy * oy;
-                if move2 > max_move2 {
-                    max_move2 = move2;
-                }
+    /// `moverReach`: граница отсева подвижной вершины [v] — половина самой длинной её стороны контура плюс тройной
+    /// наибольший сдвиг за подшаг (её и соседей по контуру). С 01.12.2026 считается на месте в поиске пробоя, а не
+    /// проходом по всем подвижным вершинам на каждом подшаге; арифметика прежнего прохода — те же биты.
+    #[inline]
+    fn mover_reach(&self, v: usize, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32]) -> f32 {
+        let mx = px[v] - qx[v];
+        let my = py[v] - qy[v];
+        let mut max_move2 = mx * mx + my * my;
+        let mut max_len2 = 0.0f32;
+        for s in self.bnd_start[v]..self.bnd_end[v] {
+            let o = self.bnd_other[s as usize] as usize;
+            let ex = px[o] - px[v];
+            let ey = py[o] - py[v];
+            let len2 = ex * ex + ey * ey;
+            if len2 > max_len2 {
+                max_len2 = len2;
             }
-            self.pierce_move[v] = sqrtf(own2);
-            self.pierce_reach[v] = 0.5f32 * sqrtf(max_len2) + 3.0f32 * sqrtf(max_move2);
+            let ox = px[o] - qx[o];
+            let oy = py[o] - qy[o];
+            let move2 = ox * ox + oy * oy;
+            if move2 > max_move2 {
+                max_move2 = move2;
+            }
         }
+        0.5f32 * sqrtf(max_len2) + 3.0f32 * sqrtf(max_move2)
     }
 
     /// `findPierceRange`: пары [from, to) — найденные рёбра в [out], в порядке пар.
@@ -169,15 +157,25 @@ impl BoundaryContacts {
             let dx = px[i] - px[j];
             let dy = py[i] - py[j];
             let d2 = dx * dx + dy * dy;
+            // Только пары, которые список содержит заведомо — ближе суммы радиусов касания (закон 01.12.2026,
+            // детерминизм островов; Kotlin findPierceRange).
+            let g = self.contact_radius[i] + self.contact_radius[j];
+            if d2 > g * g {
+                continue;
+            }
             let mi = sqrtf((px[i] - qx[i]) * (px[i] - qx[i]) + (py[i] - qy[i]) * (py[i] - qy[i]));
             let mj = sqrtf((px[j] - qx[j]) * (px[j] - qx[j]) + (py[j] - qy[j]) * (py[j] - qy[j]));
-            let ri = (if inv[j] > 0.0 { self.pierce_reach[j] } else { self.static_reach(j, px, py) }) + mi;
-            if mi > min_move && d2 <= ri * ri {
-                self.pierce_around(qx, qy, px, py, i, j, ctx, out);
+            if mi > min_move {
+                let ri = (if inv[j] > 0.0 { self.mover_reach(j, px, py, qx, qy) } else { self.static_reach(j, px, py) }) + mi;
+                if d2 <= ri * ri {
+                    self.pierce_around(qx, qy, px, py, i, j, ctx, out);
+                }
             }
-            let rj = (if inv[i] > 0.0 { self.pierce_reach[i] } else { self.static_reach(i, px, py) }) + mj;
-            if mj > min_move && d2 <= rj * rj {
-                self.pierce_around(qx, qy, px, py, j, i, ctx, out);
+            if mj > min_move {
+                let rj = (if inv[i] > 0.0 { self.mover_reach(i, px, py, qx, qy) } else { self.static_reach(i, px, py) }) + mj;
+                if d2 <= rj * rj {
+                    self.pierce_around(qx, qy, px, py, j, i, ctx, out);
+                }
             }
         }
     }
@@ -186,9 +184,6 @@ impl BoundaryContacts {
     pub(crate) fn find_pierce(&mut self, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32], ctx: &ContactCtx) {
         if self.bnd_start.len() != self.n + 1 {
             return;
-        }
-        if self.pierce_reach.len() < self.n {
-            self.reset_pierce_bounds();
         }
         // По воркерам (`ParallelPierce`): куски пар копят рёбра у себя, склейка — в порядке кусков.
         if let Some(w) = self.prepare_workers(self.pair_n) {
@@ -200,15 +195,6 @@ impl BoundaryContacts {
             }
             self.parallel_prepare = Some(p);
             return;
-        }
-        if !self.skip_candidates_now {
-            match &self.workers {
-                Some(w) if w.count > 1 && self.mover_count >= BOUNDS_PARALLEL_MIN => {
-                    let w = w.clone();
-                    self.pierce_bounds_parallel(&w, px, py, qx, qy);
-                }
-                _ => self.pierce_bounds_range(0, self.mover_count, px, py, qx, qy),
-            }
         }
         // Буфер одного потока берётся у касаний на время прохода (без выделения: пустой Vec не выделяет).
         let mut out = PierceBuffer { edges: std::mem::take(&mut self.serial_pierce.edges), n: 0 };

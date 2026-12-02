@@ -454,15 +454,10 @@ internal class ParallelPierce(private val ct: BoundaryContacts, workers: Int) {
         out.n = 0
         ct.findPierceRange(from[k], from[k + 1], px, py, qx, qy, org, out)
     }
-    private val boundChunks = 4 * workers
-    private val boundsJob = PhysicsJob { k, _ ->
-        val verts = ct.moverVertexCount
-        ct.pierceBoundsRange((verts.toLong() * k / boundChunks).toInt(), (verts.toLong() * (k + 1) / boundChunks).toInt(), px, py, qx, qy)
-    }
 
+    /** Границы отсева — на месте, внутри поиска (BoundaryContacts.moverReach): отдельного прохода нет. */
     fun run(w: PhysicsWorkers, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray, org: IntArray) {
         this.px = px; this.py = py; this.qx = qx; this.qy = qy; this.org = org
-        if (!ct.boundsStale) w.run(boundChunks, boundsJob)
         val pairs = ct.candidatePairCount
         val k = minOf(buffers.size, maxOf(1, pairs / 64))
         for (c in 0..k) from[c] = (pairs.toLong() * c / k).toInt()
@@ -494,11 +489,6 @@ internal class ParallelPrepare(private val ct: BoundaryContacts, workers: Int) {
     private var vx = FloatArray(0); private var vy = FloatArray(0)
     private var invMass = FloatArray(0)
     private var org = IntArray(0)
-    private val boundChunks = 4 * workers
-    private val boundsJob = PhysicsJob { k, _ ->
-        val verts = ct.moverVertexCount
-        ct.pierceBoundsRange((verts.toLong() * k / boundChunks).toInt(), (verts.toLong() * (k + 1) / boundChunks).toInt(), px, py, qx, qy)
-    }
     private val scanJob = PhysicsJob { k, _ -> scanChunk(k) }
     private val writeJob = PhysicsJob { k, _ ->
         val list = touchLists[k]
@@ -527,12 +517,11 @@ internal class ParallelPrepare(private val ct: BoundaryContacts, workers: Int) {
         touchN[k] = t
     }
 
-    /** Границы отсева пробоя (раз в два подшага, как у ParallelPierce), затем три прохода одной задачей. */
+    /** Три прохода одной задачей; границы отсева пробоя — на месте, внутри поиска (BoundaryContacts.moverReach). */
     fun scan(w: PhysicsWorkers, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray,
              vx: FloatArray, vy: FloatArray, invMass: FloatArray, org: IntArray) {
         this.px = px; this.py = py; this.qx = qx; this.qy = qy; this.vx = vx; this.vy = vy
         this.invMass = invMass; this.org = org
-        if (!ct.boundsStale) w.run(boundChunks, boundsJob)
         val pairs = ct.candidatePairCount
         val k = minOf(maxChunks, maxOf(1, pairs / 64))
         for (c in 0..k) from[c] = (pairs.toLong() * c / k).toInt()

@@ -434,7 +434,8 @@ fun BodyState.solveLinkLimitViolation(c: Int, len2: Float, crushed: Boolean, sca
             membraneTearCount++
         }
     }
-    applyLinkLimitCorrection(i, j, len, max)
+    val kicked = applyLinkLimitCorrection(i, j, len, max)
+    if (kicked >= 0) boneKickSink.note(kicked)
     linkCapHits++
 }
 
@@ -447,8 +448,11 @@ fun BodyState.solveLinkLimitViolation(c: Int, len2: Float, crushed: Boolean, sca
  * подшаг, а updateVelocities делит поправку на крошечное h. При загибе
  * связи растягиваются сильно, и отсюда шёл остаток выброса скорости.
  * Делится по паре в тех же долях, поэтому импульс пары сохраняется.
+ *
+ * Возвращает кость, чья отдача легла в накопитель (BoneKicks.kt), или −1: отметить её в списке своего потока —
+ * дело вызывающего (мир, воркер и тень острова пишут каждый в свой).
  */
-internal fun BodyState.applyLinkLimitCorrection(i: Int, j: Int, len: Float, max: Float) {
+internal fun BodyState.applyLinkLimitCorrection(i: Int, j: Int, len: Float, max: Float): Int {
     var wi = invMass[i]; var wj = invMass[j]
     // КОСТНЫЙ КОНЕЦ СВЯЗИ ПРЕДЕЛ НЕ ДВИГАЕТ (16.11.2026). Предел стоит ПОСЛЕ проекции кости — нарочно,
     // чтобы последнее слово было за сшитой мембраной. Но поправку он делил между концами по массам
@@ -457,11 +461,14 @@ internal fun BodyState.applyLinkLimitCorrection(i: Int, j: Int, len: Float, max:
     // костные пластины с мягким суставом, удар 2 связи за тик): кость искажена на 0.18 связи при
     // допуске 0.05; трассировка — искажение растёт в подшагах без единого контакта и без обрезки.
     // Теперь у связи «кость — мягкая клетка» всю поправку берёт мягкая клетка, а кость остаётся в позе.
-    // Отдача кости при этом не прикладывается; её за тик возвращает организму учёт импульса
-    // (TickMomentum) — обе клетки в одном организме.
+    // ОТДАЧУ КОСТИ (с 01.12.2026, находка 44) предел копит на клетке кости, а после последнего прохода пределов
+    // подшага её получает вся кость сдвигом и поворотом (BoneKicks.kt). До того отдача не прикладывалась никуда:
+    // учёт импульса (TickMomentum) не возвращал её у тела, касающегося стенки или рамки, и внутри тика.
+    var kick = -1
     if (bonesRigid) {
         val boneI = boneOf[i] >= 0; val boneJ = boneOf[j] >= 0
-        if (boneI && !boneJ && wj > 0.0f) wi = 0.0f else if (boneJ && !boneI && wi > 0.0f) wj = 0.0f
+        if (boneI && !boneJ && wj > 0.0f) { if (wi > 0.0f) kick = i; wi = 0.0f }
+        else if (boneJ && !boneI && wi > 0.0f) { if (wj > 0.0f) kick = j; wj = 0.0f }
     }
     val w = wi + wj
     val dx = (px[i] - px[j]) / len; val dy = (py[i] - py[j]) / len
@@ -470,6 +477,13 @@ internal fun BodyState.applyLinkLimitCorrection(i: Int, j: Int, len: Float, max:
     if (dL < -capL) dL = -capL
     px[i] += dx * dL * wi; py[i] += dy * dL * wi
     px[j] -= dx * dL * wj; py[j] -= dy * dL * wj
+    if (kick < 0) return -1
+    // Тик выделяет накопители до стадий (ensureBoneKicks); здесь — только для ядер, позванных мимо тика (тесты, стенды).
+    if (kick >= boneKickX.size) ensureBoneKicks()
+    // Импульс мягкой клетки (масса × сдвиг) — |dL| вдоль связи в сторону кости; кость получает его с обратным знаком.
+    val s = if (kick == i) dL else -dL
+    boneKickX[kick] += dx * s; boneKickY[kick] += dy * s
+    return boneOf[kick]
 }
 
 /**

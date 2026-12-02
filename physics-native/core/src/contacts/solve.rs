@@ -55,12 +55,11 @@ impl BoundaryContacts {
                 }
             }
         }
-        // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
-        if !self.skip_candidates_now || !self.bp_valid || !self.static_valid || self.pending_n > 0 {
-            let tb = crate::lap::now_ns();
-            self.update_candidates(px, py, qx, qy, inv_mass, ctx);
-            self.dbg_bp_ns += crate::lap::now_ns().wrapping_sub(tb);
-        }
+        // Список пар — каждый подшаг (закон 01.12.2026, детерминизм островов; Kotlin prepare): без уехавших вершин
+        // обновление — один проход по подвижным. Задетые событием (pending) — в том же обновлении.
+        let tb = crate::lap::now_ns();
+        self.update_candidates(px, py, qx, qy, inv_mass, ctx);
+        self.dbg_bp_ns += crate::lap::now_ns().wrapping_sub(tb);
         // CCD, пробой и касания одной задачей по кускам пар (parallel_prepare.rs, `prepareFused`).
         if self.fused_prepare_allowed(continuing) {
             let w = self.workers.clone().unwrap();
@@ -68,10 +67,22 @@ impl BoundaryContacts {
             return;
         }
         self.ccd_clamp(px, py, qx, qy, inv_mass, ctx);
+        if self.last_toi_clamps > 0 {
+            self.refresh_after_ccd(px, py, qx, qy, inv_mass, ctx);
+        }
         if self.opt_pierce_tear && !continuing {
             self.find_pierce(px, py, qx, qy, ctx);
         }
         self.build_contacts(px, py, vx, vy, continuing, ctx);
+    }
+
+    /// После отката CCD — снова обновление списка пар (закон 01.12.2026, детерминизм островов; Kotlin `refreshAfterCcd`):
+    /// откат уводит вершины от привязок дальше полузапаса, и без перепривязки касание у такой вершины находилось или нет
+    /// по истории привязок соседа (паук gen-grow/a-10-pauk-2/stroke-p4, тик 1295).
+    pub(crate) fn refresh_after_ccd(&mut self, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32], inv_mass: &[f32], ctx: &ContactCtx) {
+        let tb = crate::lap::now_ns();
+        self.update_candidates(px, py, qx, qy, inv_mass, ctx);
+        self.dbg_bp_ns += crate::lap::now_ns().wrapping_sub(tb);
     }
 
     pub(crate) fn build_contacts(&mut self, px: &[f32], py: &[f32], vx: &[f32], vy: &[f32], continuing: bool, ctx: &ContactCtx) {

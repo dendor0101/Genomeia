@@ -492,11 +492,15 @@ class BoundaryContacts(
     /**
      * ОТСЕВ ПОИСКА ПРОБОЯ ПО РАССТОЯНИЮ. Чтобы пересечь ребро, центр клетки в конце подшага должен
      * оказаться у самого ребра: от его ближнего конца не дальше половины длины плюс сдвиг за подшаг.
-     * [pierceReach] — эта граница для рёбер вокруг вершины контура, [pierceMove] — сдвиг самой вершины.
+     * Граница для рёбер вокруг подвижной вершины контура — [moverReach], неподвижной — [staticReach].
      * Замер 10.11, 34 червя, 16 подшагов: на настоящих пробоях центр клетки ближе 1.5 контактного
      * радиуса к концу ребра (725 из 728 случаев), а таких пар 1–2.5%, поэтому поиск стоил 27% всей
      * работы впустую. Длина ребра — настоящая, чтобы не терять редкие случаи на длинных рёбрах.
-     * Цена: проход по вершинам контура за подшаг и 16 байт на частицу мира.
+     *
+     * С 01.12.2026 граница считается по требованию (findPierceRange), а не проходом по всем подвижным вершинам: проход
+     * шёл раз в два подшага, а с законом «список пар каждый подшаг» — на каждом (S24, толпа 30k: +0.06 мс к тику).
+     * Нужна же она только паре разных организмов, прошедшей отсев по сумме радиусов, — их единицы на тысячи вершин.
+     * Массивы [pierceReach] и [pierceMove] остались выгрузке для карты (CUDA): их заполняет [exportPierceBounds].
      */
     internal var pierceReach = FloatArray(0)
     internal var pierceMove = FloatArray(0)
@@ -504,7 +508,7 @@ class BoundaryContacts(
     /**
      * Живая длина границ отсева (01.12.2026): прежде массивы заводились заново нулями точно по n, когда n вырастало (на
      * первом шаге после каждого нового тела), — теперь они с запасом, а при росте n обнуляются на месте на всём [0, n):
-     * значения те же, что у новых массивов (граница служит два подшага, и её прежние значения читать нельзя).
+     * значения те же, что у новых массивов (их прежние значения читать нельзя).
      */
     private var pierceBoundsN = 0
 
@@ -516,7 +520,6 @@ class BoundaryContacts(
     }
 
     internal val moverVertexCount: Int get() = moverCount
-    internal val boundsStale: Boolean get() = skipCandidatesNow
 
     /** Граница неподвижной вершины: половина самого длинного её ребра, её соседи не движутся. */
     private fun staticReach(v: Int, px: FloatArray, py: FloatArray): Float {
@@ -530,29 +533,39 @@ class BoundaryContacts(
         return 0.5f * sqrt(maxLen2)
     }
 
-    /** Границы отсева для подвижных вершин movers[from, to). Каждая вершина пишет только свои ячейки. */
-    internal fun pierceBoundsRange(from: Int, to: Int, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
-        val reach = pierceReach; val move = pierceMove
-        for (a in from until to) {
-            // Только подвижные вершины: у неподвижной (террейн, спящее тело) граница считается по месту (staticReach).
-            // Замер 10.11, мир с террейном 73k частиц: проход по всему контуру — 7.9 мс подготовки вместо 0.6.
+    /**
+     * Граница подвижной вершины [v]: половина самой длинной её стороны контура плюс тройной наибольший сдвиг за подшаг —
+     * её и соседей по контуру. Ход — с запасом вдвое: граница служила два подшага (список пар обновлялся через подшаг);
+     * теперь она считается на месте, запас оставлен прежним — меньший сузил бы отсев пробоя (другая физика, не мерено).
+     * Арифметика та же, что у прохода до 01.12.2026, — те же биты.
+     */
+    private fun moverReach(v: Int, px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray): Float {
+        val mx = px[v] - qx[v]; val my = py[v] - qy[v]
+        var maxMove2 = mx * mx + my * my
+        var maxLen2 = 0.0f
+        for (s in bndStart[v] until bndEnd[v]) {
+            val o = bndOther[s]
+            val ex = px[o] - px[v]; val ey = py[o] - py[v]
+            val len2 = ex * ex + ey * ey
+            if (len2 > maxLen2) maxLen2 = len2
+            val ox = px[o] - qx[o]; val oy = py[o] - qy[o]
+            val move2 = ox * ox + oy * oy
+            if (move2 > maxMove2) maxMove2 = move2
+        }
+        return 0.5f * sqrt(maxLen2) + 3.0f * sqrt(maxMove2)
+    }
+
+    /**
+     * Границы отсева всех подвижных вершин — в [pierceReach] и [pierceMove], только для выгрузки на карту (SubstepExport):
+     * поиск пробоя здесь считает их по требованию ([moverReach]). Неподвижные — по месту (staticReach), у них нули.
+     */
+    internal fun exportPierceBounds(px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray) {
+        ensurePierceBounds()
+        for (a in 0 until moverCount) {
             val v = movers[a]
             val mx = px[v] - qx[v]; val my = py[v] - qy[v]
-            val own2 = mx * mx + my * my
-            var maxMove2 = own2
-            var maxLen2 = 0.0f
-            for (s in bndStart[v] until bndEnd[v]) {
-                val o = bndOther[s]
-                val ex = px[o] - px[v]; val ey = py[o] - py[v]
-                val len2 = ex * ex + ey * ey
-                if (len2 > maxLen2) maxLen2 = len2
-                val ox = px[o] - qx[o]; val oy = py[o] - qy[o]
-                val move2 = ox * ox + oy * oy
-                if (move2 > maxMove2) maxMove2 = move2
-            }
-            move[v] = sqrt(own2)
-            // Граница служит два подшага (считается вместе с обновлением списка пар): ход — с запасом вдвое.
-            reach[v] = 0.5f * sqrt(maxLen2) + 3.0f * sqrt(maxMove2)
+            pierceMove[v] = sqrt(mx * mx + my * my)
+            pierceReach[v] = moverReach(v, px, py, qx, qy)
         }
     }
 
@@ -600,12 +613,10 @@ class BoundaryContacts(
         // Второй: клетка должна ЗАМЕТНО сдвинуться. Пересечение на нулевом отрезке —
         // всегда про округление, а не про движение.
         val w = workers
-        ensurePierceBounds()
         // Разбор по одной клетке (CT_WATCH) пишет общие счётчики — только в одном потоке.
         if (w != null && w.count > 1 && pairN >= PARALLEL_PAIRS_MIN && pierceWatch < 0) {
             (parallelPierce ?: ParallelPierce(this, w.count).also { parallelPierce = it }).run(w, px, py, qx, qy, org)
         } else {
-            if (!skipCandidatesNow) pierceBoundsRange(0, moverCount, px, py, qx, qy)
             serialPierce.n = 0
             findPierceRange(0, pairN, px, py, qx, qy, org, serialPierce)
             addPierces(serialPierce)
@@ -657,7 +668,7 @@ class BoundaryContacts(
                                  org: IntArray, out: PierceBuffer) {
         val minMove = 1e-3f * meanLink
         val grp = group
-        val reach = pierceReach
+        val inv = lastInvMass!!
         for (p in from until to) {
             val i = pairA[p]; val j = pairB[p]
             if (org[i] == org[j]) continue
@@ -665,14 +676,26 @@ class BoundaryContacts(
             if (grp != null && (grp[i] != 0 || grp[j] != 0)) continue
             val dx = px[i] - px[j]; val dy = py[i] - py[j]
             val d2 = dx * dx + dy * dy
-            // Сдвиг за этот подшаг — на месте: граница reach считается раз в два подшага.
+            // ТОЛЬКО ПАРЫ, КОТОРЫЕ СПИСОК СОДЕРЖИТ ЗАВЕДОМО (закон 01.12.2026, детерминизм островов). Полнота списка
+            // обещана лишь для пар ближе суммы радиусов касания (см. bpX); пары дальше в нём есть или нет — смотря по
+            // истории привязок вершин, а она у острова своя (запас с нуля), у мира своя. Пробой через такого «дальнего
+            // партнёра» находился в одном режиме и не находился в другом. Потери нет: сторона контура не длиннее
+            // LINK_MAX_STRETCH × покой, а радиус касания её концов — не меньше половины покоя × CONTACT_SEAL (те же 1.05),
+            // поэтому вершина, пересёкшая ребро, ближе к его ближнему концу, чем половина ребра плюс свой сдвиг за подшаг,
+            // то есть ближе суммы радиусов, пока сдвиг меньше её собственного радиуса.
+            val g = contactRadius[i] + contactRadius[j]
+            if (d2 > g * g) continue
+            // Сдвиг за этот подшаг и граница вокруг партнёра — на месте, и граница только у сдвинувшейся вершины.
             val mi = sqrt((px[i] - qx[i]) * (px[i] - qx[i]) + (py[i] - qy[i]) * (py[i] - qy[i]))
             val mj = sqrt((px[j] - qx[j]) * (px[j] - qx[j]) + (py[j] - qy[j]) * (py[j] - qy[j]))
-            val inv = lastInvMass!!
-            val ri = (if (inv[j] > 0.0f) reach[j] else staticReach(j, px, py)) + mi
-            if (mi > minMove && d2 <= ri * ri) pierceAround(qx, qy, px, py, i, j, org, out)
-            val rj = (if (inv[i] > 0.0f) reach[i] else staticReach(i, px, py)) + mj
-            if (mj > minMove && d2 <= rj * rj) pierceAround(qx, qy, px, py, j, i, org, out)
+            if (mi > minMove) {
+                val ri = (if (inv[j] > 0.0f) moverReach(j, px, py, qx, qy) else staticReach(j, px, py)) + mi
+                if (d2 <= ri * ri) pierceAround(qx, qy, px, py, i, j, org, out)
+            }
+            if (mj > minMove) {
+                val rj = (if (inv[i] > 0.0f) moverReach(i, px, py, qx, qy) else staticReach(i, px, py)) + mj
+                if (d2 <= rj * rj) pierceAround(qx, qy, px, py, j, i, org, out)
+            }
             if (i == pierceWatch || j == pierceWatch) pwPairs++
         }
     }
@@ -1978,8 +2001,10 @@ class BoundaryContacts(
      * длина этого пути. Остальные пары ни контакта, ни отката CCD, ни гибели от
      * глубокого перекрытия дать не могут, и CCD со сборкой контактов их не перебирают
      * (nearA). Сверка 23.10: с отсевом и без — побитово одно и то же на всех 6.2 млн
-     * подшагов трёх записей окна. Из полного списка пары НЕ выбрасываются: пробой там
-     * находится и через дальнего партнёра (запись 23.10, тик 342).
+     * подшагов трёх записей окна. Из полного списка пары НЕ выбрасывались: пробой там
+     * находился и через дальнего партнёра (запись 23.10, тик 342). С 01.12.2026 пробой
+     * ищется только по парам ближе суммы радиусов (findPierceRange): у дальних пар в списке
+     * всё зависит от истории привязок, и острова расходились с «весь мир».
      */
     /**
      * Пары одной перекладываемой вершины [v] в [out]: перебор 3x3 ячеек её следа в
@@ -2208,11 +2233,6 @@ class BoundaryContacts(
     internal var bpEpoch = 0L
         private set
 
-    /** Перед островами: общие массивы на вершину, которые подшаг дозаказывает сам, — заранее, в одном потоке. */
-    internal fun prepareIslands() {
-        ensurePierceBounds()
-    }
-
     /**
      * Копия для воркера островов на этот тик. [prev] — его копия прошлого тика: её списки и сетка переходят без
      * выделения (если мир не вырос). Копия без воркеров: остров целиком идёт в одном потоке.
@@ -2376,9 +2396,6 @@ class BoundaryContacts(
         pairN = out
     }
 
-    /** Этот подшаг не обновляет список пар (ставит хозяин тела). */
-    var skipCandidatesNow = false
-
     /**
      * Сверка на карте (опыт с CUDA, CUDA_PORT.md): точка подготовки после списка пар, до CCD. Ставит только сверка
      * (BodyState.prepareContactStage при ловушке dbgContactHook); без неё — одна проверка на подшаг.
@@ -2526,6 +2543,47 @@ class BoundaryContacts(
         val ra = ccdFind(a); val rj = ccdFind(j)
         if (ra != rj) ccdParent[ra] = rj
         return hit
+    }
+
+    /**
+     * ПОСЛЕ ОТКАТА CCD — СНОВА ОБНОВЛЕНИЕ СПИСКА ПАР (закон 01.12.2026, детерминизм островов). Список полон, пока каждая
+     * подвижная вершина не дальше полузапаса от привязки, а откат двигает вершины уже после обновления: свою часть пути
+     * назад и общий сдвиг острова опасных пар вперёд — больше полузапаса во много раз (паук gen-grow/a-10-pauk-2/stroke-p4,
+     * тик 1295: вершина 954 ушла на 0.024 при полузапасе 0.0038). Касание с её соседом (0.0294 при упоре 0.0302) тогда
+     * находилось или нет по истории привязок соседа — у острова она своя, режимы расходились. Обновление перепривязывает
+     * ушедшие, и пробой со сборкой касаний идут по полному списку. Удар — редкость (3 подшага из 3200 на толпе 10.11).
+     */
+    /**
+     * ПРОВЕРКА ПОЛНОТЫ СПИСКА: CT_BPCHECK=1. Полный перебор — ищем пары ближе суммы радиусов касания, которых в списке
+     * кандидатов нет. Таких быть не должно ни одной: на этой полноте держатся касания, откат CCD и пробой (findPierceRange
+     * ищет только по таким парам). С 01.12.2026 — по сумме радиусов, а не по расстоянию упора (оно не больше), и после
+     * отката CCD тоже (refreshAfterCcd). Пара двух неподвижных в список не входит по устройству (updateCandidates).
+     */
+    private fun checkPairsComplete(px: FloatArray, py: FloatArray, invMass: FloatArray) {
+        for (a in 0 until vertCount) {
+            val i = verts[a]
+            for (b in a + 1 until vertCount) {
+                val j = verts[b]
+                if (invMass[i] <= 0.0f && invMass[j] <= 0.0f) continue
+                if (bonded(i, j)) continue
+                val dx = px[i] - px[j]; val dy = py[i] - py[j]
+                val rr = contactRadius[i] + contactRadius[j]
+                if (dx * dx + dy * dy >= rr * rr) continue
+                var found = false
+                for (q in 0 until pairN) if ((pairA[q] == i && pairB[q] == j) || (pairA[q] == j && pairB[q] == i)) { found = true; break }
+                if (!found) {
+                    if (bpMissed == 0L) println("  CT_BPCHECK: ПРОПУЩЕНА ПАРА #%d-#%d, ближе суммы радиусов на %.4f".format(
+                        i, j, 1.0f - sqrt(dx * dx + dy * dy) / rr))
+                    bpMissed++
+                }
+            }
+        }
+    }
+
+    private fun refreshAfterCcd(px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray, invMass: FloatArray) {
+        val t0 = if (dbgTimeOn) System.nanoTime() else 0L
+        updateCandidates(px, py, qx, qy, invMass)
+        if (t0 != 0L) dbgBroadNs += System.nanoTime() - t0
     }
 
     private fun finishCcd(px: FloatArray, py: FloatArray, qx: FloatArray, qy: FloatArray,
@@ -2743,39 +2801,25 @@ class BoundaryContacts(
         if (optionXpbdWarmStart && !optionAblegacy) for (c in 0 until cN) if (cLamTot[c] > 0.0f) lam[pairKey(cI[c], cJ[c])] = cLamTot[c]
         bpCalls++
         dbgBeforePairs?.invoke()
-        // Список пар обновляется раз в два подшага: за подшаг вершины сдвигаются намного меньше запаса
-        // широкой фазы. Проверки касания, CCD и пробой идут каждый подшаг по готовому списку.
-        // Задетые событием вершины (pending) перекладываются в первом же подшаге — как прежде полная пересборка.
-        if (!skipCandidatesNow || !bpValid || !staticValid || pendingN > 0) {
-            // Разбор (01.12.2026): сколько из «подготовки касаний» — широкая фаза; только при таймерах стадий (dbgTimeOn).
-            val t0 = if (dbgTimeOn) System.nanoTime() else 0L
-            updateCandidates(px, py, qx, qy, invMass)
-            if (t0 != 0L) dbgBroadNs += System.nanoTime() - t0
-        }
-        // ПРОВЕРКА ПОЛНОТЫ СПИСКА: CT_BPCHECK=1. Полный перебор — ищем пары, которые
-        // ПЕРЕКРЫЛИСЬ, но в списке кандидатов их нет. Таких быть не должно ни одной.
-        if (optionBpCheck) {
-            for (a in 0 until vertCount) {
-                val i = verts[a]
-                for (b in a + 1 until vertCount) {
-                    val j = verts[b]
-                    if (bonded(i, j)) continue
-                    val dx = px[i] - px[j]; val dy = py[i] - py[j]
-                    val rr = contactDistance(i, j)
-                    if (dx * dx + dy * dy >= rr * rr) continue
-                    var found = false
-                    for (q in 0 until pairN) if ((pairA[q] == i && pairB[q] == j) || (pairA[q] == j && pairB[q] == i)) { found = true; break }
-                    if (!found) {
-                        if (bpMissed == 0L) println("  CT_BPCHECK: ПРОПУЩЕНА ПАРА #%d-#%d, перекрытие %.4f".format(
-                            i, j, 1.0f - kotlin.math.sqrt(dx * dx + dy * dy) / rr))
-                        bpMissed++
-                    }
-                }
-            }
-        }
+        // СПИСОК ПАР ОБНОВЛЯЕТСЯ КАЖДЫЙ ПОДШАГ (закон 01.12.2026). Прежде — раз в два подшага, в расчёте, что за подшаг
+        // вершина сдвигается намного меньше полузапаса; поправки связей растущего тела двигают её быстрее, и на нечётном
+        // подшаге касание пропадало — смотря по истории привязок, а у острова она своя: острова и «весь мир» расходились
+        // (каталог роста, 6 сцен из 983; vo-0/stroke-p4, тик 302 — пара 619–642 сблизилась на 0.018 за подшаг). Пропуск
+        // решался ещё и по общей версии структуры мира — событие одного тела меняло расписание всем. Обновление без
+        // уехавших вершин — один проход по подвижным (updateCandidates выходит сразу). Задетые событием (pending) —
+        // в том же обновлении.
+        // Разбор (01.12.2026): сколько из «подготовки касаний» — широкая фаза; только при таймерах стадий (dbgTimeOn).
+        val t0 = if (dbgTimeOn) System.nanoTime() else 0L
+        updateCandidates(px, py, qx, qy, invMass)
+        if (t0 != 0L) dbgBroadNs += System.nanoTime() - t0
+        if (optionBpCheck) checkPairsComplete(px, py, invMass)
         dbgBeforeCcd?.invoke()
         if (fusedPrepareAllowed(continuing)) { prepareFused(px, py, qx, qy, vx, vy, invMass); return }
         ccdClamp(px, py, qx, qy, invMass)
+        if (lastToiClamps > 0) {
+            refreshAfterCcd(px, py, qx, qy, invMass)
+            if (optionBpCheck) checkPairsComplete(px, py, invMass)
+        }
         // Обновление контактов не должно повторять разрушение контура. Для
         // дополнительных проверок пробоя у стенда есть отдельный RB_PIERCE_ITER.
         if (optionPierceTear && !continuing) findPierce(px, py, qx, qy)
@@ -2802,7 +2846,6 @@ class BoundaryContacts(
                              vx: FloatArray, vy: FloatArray, invMass: FloatArray) {
         lastToiClamps = 0
         startDeep.clear()
-        ensurePierceBounds()
         val w = workers!!
         val pp = parallelPrepare ?: ParallelPrepare(this, w.count).also { parallelPrepare = it }
         pp.scan(w, px, py, qx, qy, vx, vy, invMass, organismOf!!)
@@ -2813,6 +2856,10 @@ class BoundaryContacts(
         }
         if (hit) {
             finishCcd(px, py, qx, qy, invMass)
+            if (lastToiClamps > 0) {
+                refreshAfterCcd(px, py, qx, qy, invMass)
+                if (optionBpCheck) checkPairsComplete(px, py, invMass)
+            }
             findPierce(px, py, qx, qy)
             buildContacts(px, py, vx, vy, false)
             return

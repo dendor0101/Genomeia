@@ -335,8 +335,7 @@ fun BodyState.finishDeviceTick(backwards: Boolean, broadphaseStale: Boolean = fa
     // Списки плавности мышц и дорастания пустеют на последнем подшаге (applyCellScaleLerp, applyGrowthLerp).
     lerpEdgeN = 0; lerpTriN = 0; growLerpN = 0; growLerpTriN = 0
     if (contacts != null && contactsOn) {
-        // Стадия касаний каждого подшага сверяет контур и снимает «касания устарели» (prepareContactStage, finishContactStage).
-        contactsVersion = structureVersion
+        // Стадия касаний каждого подшага снимает «касания устарели» (finishContactStage).
         contactsStale = false
         contacts!!.clearStale()
         // Широкую фазу этого тика вела карта: она годна там, а данные Kotlin — до переноса (importDeviceBroadphase, кусок

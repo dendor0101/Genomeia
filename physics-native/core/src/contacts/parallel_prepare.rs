@@ -21,12 +21,6 @@ pub(crate) const PARALLEL_PAIRS_MIN: usize = 1024;
 /// Мельче — запись касаний в одном потоке дешевле барьера (`WRITE_PARALLEL_MIN`; 3.4 тысячи касаний в одном потоке
 /// стоили 7% тика, замер Kotlin 10.11).
 const WRITE_PARALLEL_MIN: usize = 256;
-/// Подвижных вершин, с которых границы отсева пробоя считаются по воркерам и тогда, когда пар меньше
-/// [PARALLEL_PAIRS_MIN] (в Kotlin в этом случае — в одном потоке; на биты не влияет: вершина пишет только свои
-/// ячейки). Профиль A21s 27.11 (simpleperf, 7 воркеров, 7 тел игроков, пар меньше 1024): границы в одном потоке —
-/// 3.7% шага Rust, ~0.15 мкс на вершину; барьер — десятки мкс, поэтому от пятисот вершин.
-pub(crate) const BOUNDS_PARALLEL_MIN: usize = 512;
-
 /// Что копит кусок пар.
 pub(crate) const SCAN_CCD: u8 = 1;
 pub(crate) const SCAN_PIERCE: u8 = 2;
@@ -115,9 +109,6 @@ impl BoundaryContacts {
     ) {
         self.last_toi_clamps = 0;
         self.start_deep.clear();
-        if self.pierce_reach.len() < self.n {
-            self.reset_pierce_bounds();
-        }
         let mut p = self.take_parallel_prepare(w.count);
         let pairs = self.pair_n;
         self.scan_pairs_parallel(w, &mut p, SCAN_CCD | SCAN_PIERCE | SCAN_TOUCH, pairs, px, py, qx, qy, inv_mass, ctx);
@@ -125,6 +116,9 @@ impl BoundaryContacts {
         if hit {
             self.parallel_prepare = Some(p);
             self.finish_ccd(px, py, qx, qy, inv_mass, ctx);
+            if self.last_toi_clamps > 0 {
+                self.refresh_after_ccd(px, py, qx, qy, inv_mass, ctx);
+            }
             self.find_pierce(px, py, qx, qy, ctx);
             self.build_contacts(px, py, vx, vy, false, ctx);
             return;
@@ -186,9 +180,7 @@ impl BoundaryContacts {
         inv_mass: &[f32],
         ctx: &ContactCtx,
     ) {
-        if what & SCAN_PIERCE != 0 && !self.skip_candidates_now {
-            self.pierce_bounds_parallel(w, px, py, qx, qy);
-        }
+        // Границы отсева пробоя — на месте, в поиске (`mover_reach`, 01.12.2026): отдельного прохода нет.
         let k = (16 * p.workers).min((pairs / 64).max(1));
         for c in 0..=k {
             p.from[c] = (pairs as i64 * c as i64 / k as i64) as usize;
@@ -197,22 +189,9 @@ impl BoundaryContacts {
         let ct = SharedMut(self as *mut BoundaryContacts);
         let pp = SharedMut(p as *mut ParallelPrepare);
         w.run(k, &|c, _| {
-            // SAFETY: кусок c пишет только свои списки и кэш слота покоя своих пар (near_rest_slot[q]); позиции, контур
-            // и границы отсева только читает.
+            // SAFETY: кусок c пишет только свои списки и кэш слота покоя своих пар (near_rest_slot[q]); позиции и контур
+            // только читает.
             unsafe { scan_chunk(ct.get(), pp.get(), c, what, px, py, qx, qy, inv_mass, ctx) }
-        });
-    }
-
-    /// Границы отсева пробоя всех подвижных вершин по воркерам, 4 части на воркер (`boundsJob`).
-    pub(crate) fn pierce_bounds_parallel(&mut self, w: &Workers, px: &[f32], py: &[f32], qx: &[f32], qy: &[f32]) {
-        let parts = 4 * w.count;
-        let movers = self.mover_count;
-        let ct = SharedMut(self as *mut BoundaryContacts);
-        w.run(parts, &|k, _| {
-            let from = (movers as i64 * k as i64 / parts as i64) as usize;
-            let to = (movers as i64 * (k as i64 + 1) / parts as i64) as usize;
-            // SAFETY: часть k пишет границы только своих подвижных вершин (вершины в movers различны).
-            unsafe { ct.get().pierce_bounds_range(from, to, px, py, qx, qy) }
         });
     }
 

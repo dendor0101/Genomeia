@@ -123,7 +123,7 @@ object RustDigest {
                 writeInts(edgeDeathLog, 2 * edgeDeathN); writeInts(cellDeathLog, cellDeathN)
                 writeInt(linkCapHits); writeInt(boneCapHits); writeInt(speedCapHits); f(peakSpeed2)
                 writeInt(pressureBurstCount); writeInt(crushBurstCount); writeInt(piercedCount)
-                writeInt(contactsVersion); writeBoolean(contactsStale)
+                writeBoolean(contactsStale)
             }
             sec("boundary") {
                 val lb = localBoundary

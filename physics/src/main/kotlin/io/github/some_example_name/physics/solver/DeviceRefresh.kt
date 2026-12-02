@@ -126,6 +126,8 @@ fun BodyState.exportContactPreparePatch(prev: ContactPrepareExport, r: RefreshRa
     val bndOpp = if (pierce) g.i(prev.bndOpp, ct.bndOpp.size) else prev.bndOpp
     val reach = g.f(prev.pierceReach, n); val move = g.f(prev.pierceMove, n)
     val cellGroup = prev.cellGroup?.let { g.i(it, n) }; val noContact = prev.noContact?.let { g.b(it, n) }
+    // Kotlin с 01.12.2026 считает границы по требованию (BoundaryContacts.moverReach): массивы заполняет выгрузка.
+    if (pierce) ct.exportPierceBounds(px, py, prevX, prevY)
     val pr = ct.pierceReach; val pm = ct.pierceMove
     // Границы отсева ведёт карта: после тика Kotlin — его числа целиком; у новых частиц — его числа (хвост).
     copyPadded(pr, reach, if (resync) 0 else prev.pierceReach.size, minOf(n, reach.size))

@@ -193,7 +193,6 @@ private fun BodyState.prepareSharedForIslands() {
     if (muscleScaleOf.size != muscleActivation.size) muscleScaleOf = FloatArray(muscleActivation.size)
     if (muscleActivationPrev.size != muscleActivation.size) muscleActivationPrev = FloatArray(muscleActivation.size)
     gripCountNow()
-    contacts?.prepareIslands()
 }
 
 /** Сбросить области прошлого тика: все наборы, организмы и вершины — снова мира. */

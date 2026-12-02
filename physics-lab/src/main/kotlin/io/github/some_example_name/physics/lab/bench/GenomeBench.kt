@@ -106,6 +106,8 @@ fun main(args: Array<String>) {
     val rejects = LongArray(3)
     var hash = CrowdScene.HASH_SEED
     val state0 = worlds[0].world.state
+    // Отдача кости в пределе длины (BoneKicks.kt) за окно замера: отдач, приложений к костям, сдвинутых клеток кости.
+    val kick0 = LongArray(3)
     for (tick in 0 until warm + measure) {
         // «Дыхание»: все мышцы тела сжимаются и отпускаются разом, у каждого тела своя фаза.
         for (k in shapes.indices) {
@@ -113,7 +115,10 @@ fun main(args: Array<String>) {
             val phase = 2 * Math.PI * tick / BREATH_TICKS + 0.7 * k
             worlds[worldOf[k]].muscles(bodies[k], (0.925 + 0.075 * StrictMath.cos(phase)).toFloat())
         }
-        if (tick == warm && !split && !hybrid) { state0.dbgTimeOn = true; state0.dbgTimeNs.fill(0) }
+        if (tick == warm && !split && !hybrid) {
+            state0.dbgTimeOn = true; state0.dbgTimeNs.fill(0)
+            kick0[0] = state0.boneKickHits; kick0[1] = state0.boneKickBones; kick0[2] = state0.boneKickCells
+        }
         val start = System.nanoTime()
         if (!split && !hybrid) worlds[0].step()
         else {
@@ -153,6 +158,15 @@ fun main(args: Array<String>) {
         state0.islandBpReuses, state0.islandBpRebuilds))
     if (!split && !hybrid) println("GENOME_ISLANDS не острова: неподвижные/спящие %.1f, крупные %.1f; тел в общем острове с соседом %.1f".format(
         rejects[0].toDouble() / measure, rejects[1].toDouble() / measure, rejects[2].toDouble() / measure))
+    if (!split && !hybrid) {
+        // Цена отдачи кости в работе, а не во времени: сколько костей и клеток кости за подшаг получают отдачу против
+        // всех клеток костей (их каждый подшаг проецирует projectBone — пять проходов по клеткам; приложение — два).
+        val boneCells = state0.rigidBones.sumOf { it.size }
+        val steps = measure.toDouble() * SUBSTEPS
+        println("GENOME_BONEKICK на подшаг: отдач %.1f, костей %.2f, клеток кости %.1f; всего костей %d, клеток в них %d из %d"
+            .format((state0.boneKickHits - kick0[0]) / steps, (state0.boneKickBones - kick0[1]) / steps,
+                (state0.boneKickCells - kick0[2]) / steps, state0.rigidBones.size, boneCells, state0.n))
+    }
     if (!split && !hybrid) {
         var accounted = 0.0
         for (k in state0.dbgTimeNs.indices) if (state0.dbgTimeNs[k] != 0L) {

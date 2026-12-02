@@ -639,6 +639,10 @@ internal class ParallelPhysics(private val state: BodyState, workers: Int) {
         for (id in all) state.killTriangleNow(id)
     }
 
+    /** Списки костей с отдачей у воркеров — их обходит приложение отдачи (BoneKicks.kt). */
+    val kickSinkCount: Int get() = scratch.size
+    fun kickSink(k: Int): BoneKickSink = scratch[k].boneKicks
+
     private fun mergeCounters() {
         for (s in scratch) {
             state.linkCapHits += s.linkCapHits; s.linkCapHits = 0
@@ -659,6 +663,8 @@ internal class WorkerScratch(state: BodyState) {
     val boneDx = FloatArray(state.boneDx.size)
     val boneDy = FloatArray(state.boneDx.size)
     val wallHits = BoneWallHits(state.rigidBones.size)
+    /** Кости, получившие отдачу предела у этого воркера (BoneKicks.kt). */
+    val boneKicks = BoneKickSink()
     var linkCapHits = 0
     var boneCapHits = 0
     var maxOverStrain = Float.NEGATIVE_INFINITY
@@ -824,7 +830,8 @@ private fun BodyState.limitViolationParallel(c: Int, len2: Float, crushed: Boole
     if (len < 1e-12f) return false
     val overStrain = (len - max) / conRest[c]
     if (overStrain > s.maxOverStrain) s.maxOverStrain = overStrain
-    applyLinkLimitCorrection(i, j, len, max)
+    val kicked = applyLinkLimitCorrection(i, j, len, max)
+    if (kicked >= 0) s.boneKicks.note(kicked)
     s.linkCapHits++
     return false
 }

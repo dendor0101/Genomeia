@@ -17,4 +17,10 @@ interface ReplayTarget {
 
     /** Повтор закончился: показать итог (например, отметить паузу — мир остановлен). */
     fun onReplayFinished() {}
+
+    /**
+     * Записать мир в слот [slot], как кнопка «Сохранить», но мимо журнала: точка записи разработчика (ReplaySaves,
+     * ключ genomeia.replaySaveAt). [done] — слот, куда записано, или null, если не вышло. false — у экрана нет мира.
+     */
+    fun saveWorldForReplay(slot: String, done: (String?) -> Unit): Boolean = false
 }
