@@ -16,14 +16,18 @@ import io.github.some_example_name.old.systems.genomics.genome.Action
 import io.github.some_example_name.old.systems.physics.CollisionManager.Companion.PARTICLE_MAX_RADIUS
 import io.github.some_example_name.old.core.ui.dp
 import io.github.some_example_name.old.core.ui.globalVisTable
-import io.github.some_example_name.old.core.ui.h
 import io.github.some_example_name.old.core.ui.visLabel
 import io.github.some_example_name.old.core.ui.visSelectBox
 import io.github.some_example_name.old.core.ui.visSlider
 import io.github.some_example_name.old.core.ui.visTable
 import io.github.some_example_name.old.core.ui.visTextButton
-import io.github.some_example_name.old.core.ui.w
 import io.github.some_example_name.old.core.ui.setupTitleSize
+import io.github.some_example_name.old.core.ui.dialogScroll
+import io.github.some_example_name.old.core.ui.packToScreen
+import io.github.some_example_name.old.core.ui.dialogMaxWidth
+import io.github.some_example_name.old.core.ui.dialogMaxHeight
+import io.github.some_example_name.old.core.ui.wrapIfNarrow
+import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
 import kotlin.math.round
 
 enum class ActionDialogType {
@@ -54,6 +58,9 @@ class ActionDialog(
     override var circleWidget: CircleWidget? = null
         private set
 
+    /** Прокрутка с содержимым: окно не больше экрана (core/ui/DialogFit.kt). */
+    private lateinit var scroll: ScrollPane
+
     init {
         setupTitleSize(game)
 
@@ -65,15 +72,18 @@ class ActionDialog(
             composeRoot(dialog)
         }
 
-        contentTable.add(rootTable)
-            .maxWidth(0.9f * w)
-            .maxHeight(0.9f * h)
+        scroll = dialogScroll(rootTable)
+        contentTable.add(scroll).grow()
 
         closeOnEscape()
 
-        pack()
+        packToScreen(scroll)
         centerWindow()
     }
+
+    // Не больше экрана и после pack() из show() (core/ui/DialogFit.kt).
+    override fun getPrefWidth() = kotlin.math.min(super.getPrefWidth(), dialogMaxWidth)
+    override fun getPrefHeight() = kotlin.math.min(super.getPrefHeight(), dialogMaxHeight)
 
     private fun VisTable.composeRoot(dialog: ActionDialog) {
         var dynamicContent: VisTable? = null
@@ -101,7 +111,7 @@ class ActionDialog(
                 dynamicContent?.clearChildren()
                 dynamicContent?.composeDynamic()
                 dynamicContent?.invalidateHierarchy()
-                dialog.pack()
+                dialog.packToScreen(scroll)
                 dialog.centerWindow()
             }
         ) { left() }.hint(bundle.get("editor.hint.cellType"))
@@ -159,7 +169,11 @@ class ActionDialog(
 
         if (actionDialogType == ActionDialogType.MUTATION) {
             //Текст списка изменений в следствии mutation
-            visLabel(text = actionSystem.makeMutateList(), font = game.largeFont) { left().padLeft(8.dp()) }.hint(bundle.get("editor.hint.mutateList"))
+            // С переносом: строка «формула: было -> стало» бывает шире экрана телефона. Ширину подписи
+            // задаёт окно (growX), сама она в ширину окна не тянет.
+            visLabel(text = actionSystem.makeMutateList(), font = game.largeFont) { left().padLeft(8.dp()).growX() }
+                .also { it.wrap = true }
+                .hint(bundle.get("editor.hint.mutateList"))
             row()
         }
 
@@ -217,7 +231,7 @@ class ActionDialog(
                     }
                 ).hint(bundle.get("editor.hint.remove"))
             }
-        }
+        }.wrapIfNarrow() // три кнопки в строку шире узкого экрана телефона
 
         //Отмена мутации — отдельной строкой под кнопками и только если на этой стадии
         //клетка действительно мутирует

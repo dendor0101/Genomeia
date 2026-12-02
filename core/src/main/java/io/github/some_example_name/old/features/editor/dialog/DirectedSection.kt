@@ -5,6 +5,7 @@ import com.kotcrab.vis.ui.widget.VisSlider
 import com.kotcrab.vis.ui.widget.VisTable
 import io.github.some_example_name.old.core.DIGameGlobalContainer.bundle
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
+import io.github.some_example_name.old.core.ui.dp
 import io.github.some_example_name.old.core.ui.visLabel
 import io.github.some_example_name.old.core.ui.visSlider
 import io.github.some_example_name.old.core.ui.visTable
@@ -55,7 +56,8 @@ object DirectedSection : CellEditorSection {
                     dialog.circleWidget?.setAngle(radianAngle + actionSystem.angleParent)
                 }
             ) {
-                growX().expandX()
+                // Уже своих 140 пикселей на узком экране: кнопки по краям остаются целыми.
+                growX().expandX().minWidth(48.dp())
             }.hint(bundle.get("editor.hint.angle"))
 
             visTextButton(">", onClick = { changeAngle(0.1f) }).hint(bundle.get("editor.hint.angleFine"))
