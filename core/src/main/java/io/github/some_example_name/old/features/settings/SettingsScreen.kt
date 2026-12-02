@@ -203,8 +203,9 @@ class SettingsScreen : VisDslScreen(
         ) { width(minOf(w - 52.dp(), 600.dp())).padTop(16.dp()) }.label.setWrap(true)
         row()
 
-        // Физика на видеокарте — только там, где лаунчер нашёл карту NVIDIA (PhysicsDevice): биты мира те же, это скорость.
-        if (PhysicsDevice.isSupported) {
+        // Физика на видеокарте — только там, где лаунчер нашёл карту NVIDIA (PhysicsDevice), и только когда её предлагают
+        // игроку: с 02.12.2026 галочка скрыта, пока карта не повторит законы Kotlin и Rust (PhysicsDevice.OFFERED_TO_PLAYERS).
+        if (PhysicsDevice.OFFERED_TO_PLAYERS && PhysicsDevice.isSupported) {
             visToggleButton(
                 text = bundle.get("settings.gpuPhysics"),
                 checked = GlobalSettings.GPU_PHYSICS,
