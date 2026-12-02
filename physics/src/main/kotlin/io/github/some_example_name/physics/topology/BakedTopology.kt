@@ -88,14 +88,10 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         dirtyCount = 0
     }
 
-    fun surfaceAngle(v: Int): Float {
-        var angle = 0.0f
-        for (s in vertexTriStart[v] until vertexTriStart[v + 1]) {
-            val corner = vertexTriangles[s]
-            if (triAlive[corner / 3]) angle += restAngles[corner]
-        }
-        return angle
-    }
+    fun surfaceAngle(v: Int): Float = surfaceAngleOf(v, vertexTriStart, vertexTriangles, triAlive, restAngles)
+
+    /** Углы покоя по углам треугольников — для прохода по многим вершинам с массивами в локальных (LocalSurface.updateRange). */
+    internal val restAngleArray: FloatArray get() = restAngles
 
     fun opposite(e: Int): Int {
         if (triUse[e] != 1) return -1
@@ -293,7 +289,7 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             }
         }
         // Углы покоя — своим проходом (тот же угол на тот же угол треугольника): разбор цены нового тела меряет их
-        // отдельно (dbgAnglesNs, 01.12.2026) — три StrictMath.acos на треугольник.
+        // отдельно (dbgAnglesNs, 01.12.2026) — три acos на треугольник (strictAcos, FdLibm.kt).
         val ta = System.nanoTime()
         for (t in t0 until tc) {
             val a = combined.triA[t]; val b = combined.triB[t]; val c = combined.triC[t]
@@ -593,7 +589,8 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
         val bx = (body.x[q] - body.x[v]).toFloat(); val by = (body.y[q] - body.y[v]).toFloat()
         val na = kotlin.math.sqrt(ax * ax + ay * ay); val nb = kotlin.math.sqrt(bx * bx + by * by)
         if (na < 1e-12f || nb < 1e-12f) return 0.0f
-        return StrictMath.acos(((ax * bx + ay * by) / (na * nb)).coerceIn(-1.0f, 1.0f).toDouble()).toFloat()
+        // strictAcos, а не StrictMath.acos: те же биты, а на Android без нативного вызова (FdLibm.kt, 01.12.2026).
+        return strictAcos(((ax * bx + ay * by) / (na * nb)).coerceIn(-1.0f, 1.0f).toDouble()).toFloat()
     }
 
     private companion object {
@@ -613,4 +610,19 @@ class BakedTopology(private var body: BodyDefinition, build: Boolean = true) {
             return if (i >= 0) i else -1
         }
     }
+}
+
+/**
+ * Угол поверхности у вершины [v] — сумма углов покоя живых треугольников при ней ([BakedTopology.surfaceAngle]); массивы —
+ * параметрами, чтобы проход по многим вершинам держал их в локальных (LocalSurface.updateRange, ArrayHeaders.kt).
+ */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun surfaceAngleOf(v: Int, vertexTriStart: IntArray, vertexTriangles: IntArray, triAlive: BooleanArray,
+                                   restAngles: FloatArray): Float {
+    var angle = 0.0f
+    for (s in vertexTriStart[v] until vertexTriStart[v + 1]) {
+        val corner = vertexTriangles[s]
+        if (triAlive[corner / 3]) angle += restAngles[corner]
+    }
+    return angle
 }
