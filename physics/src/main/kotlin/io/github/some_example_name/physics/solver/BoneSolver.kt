@@ -84,16 +84,25 @@ internal fun BodyState.projectBoneInto(b: Int, boneDx: FloatArray, boneDy: Float
     val q0y = boneRestQy[b]
     // Массивы — в локальные, длины — до циклов: кость проецируется каждый подшаг, пять проходов по её клеткам
     // (см. lengthsBeforeLoop).
-    val px = px; val py = py; val matchWeight = matchWeight
-    lengthsBeforeLoop(px.size or py.size or matchWeight.size or ids.size or q0x.size or q0y.size or boneDx.size or boneDy.size)
+    val px = px; val py = py; val matchWeight = matchWeight; val restInvMass = restInvMass
+    lengthsBeforeLoop(px.size or py.size or matchWeight.size or restInvMass.size or ids.size or q0x.size or q0y.size or
+        boneDx.size or boneDy.size)
 
     // Начало отсчёта — первая вершина кости. Дальше все числа порядка размера
     // кости, и сокращения значащих разрядов больше нет.
     val ox = px[ids[0]]; val oy = py[ids[0]]
 
+    // ВЕС КЛЕТКИ — ЕЁ МАССА × matchWeight (закон с 01.12.2026, находка 44, вариант Г). С весом 1 на клетку проекция
+    // держала на месте средний центр клеток, а не центр масс: у кости из клеток разной массы каждая проекция сдвигала
+    // центр масс — импульс из ниоткуда (у летающего куска эпохи 5 — (−15, −213) за 7023 тика). matchWeight остаётся
+    // признаком «клетка в позе» (0 — нерождённая, не включённая). Вес делится один раз, в первом проходе, и лежит в
+    // boneDx[k], пока третий проход не заменит его поправкой.
     var cx = 0.0f; var cy = 0.0f; var wsum = 0.0f
-    for (i in ids) {
-        val w = matchWeight[i]
+    for (k in ids.indices) {
+        val i = ids[k]
+        val mw = matchWeight[i]
+        val w = if (mw == 0.0f) 0.0f else mw / restInvMass[i]
+        boneDx[k] = w
         cx += w * (px[i] - ox); cy += w * (py[i] - oy)
         wsum += w
     }
@@ -104,7 +113,7 @@ internal fun BodyState.projectBoneInto(b: Int, boneDx: FloatArray, boneDy: Float
     var s = 0.0f; var t = 0.0f
     for (k in ids.indices) {
         val i = ids[k]
-        val w = matchWeight[i]
+        val w = boneDx[k]
         val ppx = (px[i] - ox) - cx; val ppy = (py[i] - oy) - cy
         s += w * (q0x[k] * ppx + q0y[k] * ppy)
         t += w * (q0x[k] * ppy - q0y[k] * ppx)
@@ -118,10 +127,10 @@ internal fun BodyState.projectBoneInto(b: Int, boneDx: FloatArray, boneDy: Float
     var sdx = 0.0f; var sdy = 0.0f
     for (k in ids.indices) {
         val i = ids[k]
+        val w = boneDx[k]
         val tx = ox + cx + cos * q0x[k] - sin * q0y[k]
         val ty = oy + cy + sin * q0x[k] + cos * q0y[k]
         boneDx[k] = tx - px[i]; boneDy[k] = ty - py[i]
-        val w = matchWeight[i]
         sdx += w * boneDx[k]; sdy += w * boneDy[k]
     }
     val mdx = sdx / wsum; val mdy = sdy / wsum

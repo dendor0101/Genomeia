@@ -169,8 +169,8 @@ impl BodyState {
 /// сработал ли потолок смещения. Пишет только px/py клеток кости.
 pub fn project_bone_into(s: &mut BodyState, b: usize, bone_dx: &mut [f32], bone_dy: &mut [f32]) -> bool {
     let link_scale = s.link_scale;
-    let BodyState { rigid_bones, bone_rest_qx, bone_rest_qy, px, py, match_weight, .. } = s;
-    project_bone_arrays(&rigid_bones[b], &bone_rest_qx[b], &bone_rest_qy[b], px, py, match_weight, link_scale, bone_dx, bone_dy)
+    let BodyState { rigid_bones, bone_rest_qx, bone_rest_qy, px, py, match_weight, rest_inv_mass, .. } = s;
+    project_bone_arrays(&rigid_bones[b], &bone_rest_qx[b], &bone_rest_qy[b], px, py, match_weight, rest_inv_mass, link_scale, bone_dx, bone_dy)
 }
 
 /// Ядро проекции кости над массивами: годится и воркерам (кости не делят вершин).
@@ -182,6 +182,7 @@ pub fn project_bone_arrays(
     px: &mut [f32],
     py: &mut [f32],
     match_weight: &[f32],
+    rest_inv_mass: &[f32],
     link_scale: f32,
     bone_dx: &mut [f32],
     bone_dy: &mut [f32],
@@ -190,12 +191,16 @@ pub fn project_bone_arrays(
     let ox = px[ids[0] as usize];
     let oy = py[ids[0] as usize];
 
+    // Вес клетки — её масса × matchWeight (закон с 01.12.2026, находка 44, вариант Г; BoneSolver.kt). Вес делится один
+    // раз и лежит в bone_dx[k], пока третий проход не заменит его поправкой.
     let mut cx = 0.0f32;
     let mut cy = 0.0f32;
     let mut wsum = 0.0f32;
-    for &i in ids {
-        let i = i as usize;
-        let w = match_weight[i];
+    for k in 0..ids.len() {
+        let i = ids[k] as usize;
+        let mw = match_weight[i];
+        let w = if mw == 0.0 { 0.0 } else { mw / rest_inv_mass[i] };
+        bone_dx[k] = w;
         cx += w * (px[i] - ox);
         cy += w * (py[i] - oy);
         wsum += w;
@@ -211,7 +216,7 @@ pub fn project_bone_arrays(
     let mut t = 0.0f32;
     for k in 0..ids.len() {
         let i = ids[k] as usize;
-        let w = match_weight[i];
+        let w = bone_dx[k];
         let ppx = (px[i] - ox) - cx;
         let ppy = (py[i] - oy) - cy;
         s += w * (q0x[k] * ppx + q0y[k] * ppy);
@@ -228,11 +233,11 @@ pub fn project_bone_arrays(
     let mut sdy = 0.0f32;
     for k in 0..ids.len() {
         let i = ids[k] as usize;
+        let w = bone_dx[k];
         let tx = ox + cx + cos * q0x[k] - sin * q0y[k];
         let ty = oy + cy + sin * q0x[k] + cos * q0y[k];
         bone_dx[k] = tx - px[i];
         bone_dy[k] = ty - py[i];
-        let w = match_weight[i];
         sdx += w * bone_dx[k];
         sdy += w * bone_dy[k];
     }

@@ -90,6 +90,10 @@ object BugReplay {
     private class WorldEnd(val epoch: Int, val tick: Int)
     @Volatile private var closingWorld: WorldEnd? = null
     private var worldSaves = ReplayWorldSaves(emptyList())
+    /** Где записать мир и остановиться: ключ genomeia.replaySaveAt, см. ReplaySaves. */
+    private var stopSaves = ReplaySaves.parse(null)
+    /** Хэши эпох, где мир уже снят повтором (ReplaySaves): после снимка мир не игрока, сверять нечего. */
+    private var hashesAfterSave = 0
     internal var injectedSave: ReplayWorldSaves.Attempt? = null
         private set
     internal val replayingCrash get() = manifest["kind"] == BugKind.CRASH.label
@@ -200,6 +204,7 @@ object BugReplay {
         SessionAttachments.useForReplay(Gdx.files.absolute(attachments.absolutePath))
 
         loadJournal(File(unpacked, BugFile.JOURNAL))
+        stopSaves = ReplaySaves.parse(System.getProperty(ReplaySaves.PROPERTY))
         source = file
         isActive = true
         printHeader()
@@ -321,7 +326,9 @@ object BugReplay {
             lastProgressNanos = System.nanoTime()
         }
 
-        if (cursor >= uiEntries.size && worldReachedEnd()) {
+        if (!stopSaves.isEmpty && stepSaves()) {
+            finish()
+        } else if (cursor >= uiEntries.size && worldReachedEnd()) {
             finish()
         } else if (System.nanoTime() - lastProgressNanos > STALL_NS) {
             note("повтор застрял на команде ${cursor + 1} из ${uiEntries.size}: ${uiEntries.getOrNull(cursor)?.describe()}")
@@ -407,18 +414,78 @@ object BugReplay {
         return finalTick < 0 || heldAtEnd
     }
 
+    /**
+     * Точки записи мира (ReplaySaves) — из потока рендера, каждый кадр. Мир держит [mustHold], пока точка не записана;
+     * сам снимок идёт тем же путём, что кнопка «Сохранить» (превью — следующим кадром), а журнал повтора его узнаёт по слоту
+     * ([onWorldSaveFinished]). true — записана последняя точка: повтор на этом кончается.
+     */
+    private fun stepSaves(): Boolean {
+        // Все точки записаны (или не вышли) — повтор кончается здесь, мир стоит на тике последней.
+        val point = stopSaves.next() ?: return true
+        val tick = SessionJournal.simTick?.invoke()
+        if (point.state == ReplaySaves.WAITING) {
+            val epoch = SessionJournal.epoch
+            if (tick != null && (epoch > point.epoch || (epoch == point.epoch && tick >= point.tick))) {
+                if (epoch > point.epoch) {
+                    point.error = "эпоха ${point.epoch} кончилась раньше тика ${point.tick}"
+                    point.state = ReplaySaves.DONE
+                } else {
+                    point.state = ReplaySaves.SAVING
+                    val screen = DIGameGlobalContainer.game.screen
+                    val started = (screen as? ReplayTarget)?.saveWorldForReplay(point.slot) { slot -> onReplaySaved(point, slot) } ?: false
+                    if (!started) {
+                        point.error = "экран ${screen?.let { it::class.simpleName } ?: "нет"} не пишет мир"
+                        point.state = ReplaySaves.DONE
+                    }
+                }
+                point.error?.let { note("мир не записан: ${it}") }
+            }
+        }
+        return stopSaves.allDone
+    }
+
+    /** Мир точки [point] записан в слот [slot] (null — не вышло). Поток рендера, кадр превью. */
+    private fun onReplaySaved(point: ReplaySaves.Point, slot: String?) {
+        try {
+            when {
+                slot == null -> point.error = "запись не вышла — см. лог MapSave"
+                point.savedTick < 0 -> point.error = "снимок прошёл мимо повтора"
+                else -> {
+                    stopSaves.publish(point, source)
+                    println("[$TAG] мир записан: эпоха ${point.epoch}, тик ${point.savedTick} — ${point.file}")
+                }
+            }
+        } catch (e: Exception) {
+            point.error = "не удалось скопировать мир рядом с .bug: ${e.message}"
+        }
+        point.error?.let { note("мир на эпохе ${point.epoch} тике ${point.tick} не записан: $it") }
+        point.state = ReplaySaves.DONE
+        lastProgressNanos = System.nanoTime()
+    }
+
     private fun finish() {
         finished = true
         val world = SessionJournal.simTick != null
         if (world) DISimulationContainer.simulationData.isPlay = false
+        // Повтор встал на последней точке записи мира (ReplaySaves), а не в конце записи: журнал применён до неё.
+        val stopped = !stopSaves.isEmpty && stopSaves.allDone && !(cursor >= uiEntries.size && worldReachedEnd())
 
         val report = buildString {
             appendLine("=== Повтор бага закончен: ${source?.name} ===")
-            appendLine("UI-команды: применено $uiApplied из $uiTotal, " +
-                if (uiApplied == uiTotal && uiHash == expectedUiHash) "контрольная сумма совпала" else "контрольная сумма НЕ совпала")
+            if (stopped) appendLine("Остановлен на записи мира (${ReplaySaves.PROPERTY}): команды и события — до этого места")
+            appendLine("UI-команды: применено $uiApplied из $uiTotal" + when {
+                stopped -> ""
+                uiApplied == uiTotal && uiHash == expectedUiHash -> ", контрольная сумма совпала"
+                else -> ", контрольная сумма НЕ совпала"
+            })
             val (simDone, simSum) = synchronized(simLock) { simApplied to simHash }
-            appendLine("SIM-события: применено $simDone из $simTotal, " +
-                if (simDone == simTotal && simSum == expectedSimHash) "контрольная сумма совпала" else "контрольная сумма НЕ совпала")
+            appendLine("SIM-события: применено $simDone из $simTotal" + when {
+                stopped -> ""
+                simDone == simTotal && simSum == expectedSimHash -> ", контрольная сумма совпала"
+                else -> ", контрольная сумма НЕ совпала"
+            })
+            stopSaves.describe(this)
+            if (hashesAfterSave > 0) appendLine("После записи мира хэшей не сверялось: $hashesAfterSave (снимок уплотняет мир физики — мир уже не игрока)")
             val mismatch = firstMismatch
             appendLine(
                 when {
@@ -442,11 +509,12 @@ object BugReplay {
         status = report.trim()
 
         val (simDone, simSum) = synchronized(simLock) { simApplied to simHash }
-        val commandsMatch = completeJournal && !oldHashNoted && fileError == null && skipped == 0 && firstMismatch == null &&
-            uiApplied == uiTotal && uiHash == expectedUiHash
+        val worldMatch = completeJournal && !oldHashNoted && fileError == null && skipped == 0 && firstMismatch == null
+        val commandsMatch = worldMatch && uiApplied == uiTotal && uiHash == expectedUiHash
         // Повтор краша удался, если краш случился снова; повтор отчёта — если мир дошёл
         // до конца записи, применив всё. События тика, в котором упало, применены не все.
-        result = commandsMatch && if (manifest["kind"] == BugKind.CRASH.label) {
+        // Остановленный на записи мира — если до неё всё сошлось и мир записан.
+        result = if (stopped) worldMatch && crash == null && stopSaves.allSaved else commandsMatch && stopSaves.allSaved && if (manifest["kind"] == BugKind.CRASH.label) {
             crashMatched
         } else {
             crash == null && simDone == simTotal && simSum == expectedSimHash
@@ -542,6 +610,11 @@ object BugReplay {
         val entry = epochs[epoch]?.hashes?.get(tick) ?: return
         consume(entry)
         val expected = entry.command as StateHashed
+        // Мир этой эпохи повтор уже снял (ReplaySaves): снимок уплотнил мир физики, биты дальше не игрока.
+        if (stopSaves.savedIn(epoch)) {
+            hashesAfterSave++
+            return
+        }
         if (expected.version != StateHash.VERSION) {
             // Хэш другой формулы: сравнивать нечего — разошлось бы всегда.
             if (!oldHashNoted) {
@@ -582,6 +655,8 @@ object BugReplay {
     fun mustHold(epoch: Int, tick: Int): Boolean {
         if (!started) return true
         if (uiCommandPending(epoch, tick)) return true
+        // Точка записи мира разработчиком (ReplaySaves): тик досчитан — ждать, пока поток рендера его снимет.
+        if (stopSaves.mustHold(epoch, tick)) return true
         val save = epochs[epoch]?.nextSaveTick()
         if (save != null && tick >= save) return true
         if (epoch == finalEpoch && finalTick >= 0 && tick >= finalTick) {
@@ -616,6 +691,8 @@ object BugReplay {
 
     /** Сохранение мира случилось (или упало) — отпустить мир. Зовётся между тиками. */
     fun onWorldSaveFinished(slot: String, tick: Int) {
+        // Запись самого повтора (ReplaySaves): у игрока её не было, в журнале её нет.
+        if (stopSaves.onSaved(slot, tick)) return
         val entry = epochs[SessionJournal.epoch]?.takeSave()
         if (entry == null || entry.tick != tick || (entry.command as WorldSaveCommitted).slot != slot) {
             fileFailure("не совпал снимок сохранения $slot на тике $tick")

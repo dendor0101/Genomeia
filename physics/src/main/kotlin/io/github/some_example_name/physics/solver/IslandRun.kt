@@ -355,6 +355,8 @@ internal class IslandKit {
     private var wallHits: BoneWallHits? = null
     private var boneDx = FloatArray(0)
     private var boneDy = FloatArray(0)
+    /** Кости тени с отдачей предела (BoneKicks.kt): список свой, накопители на клетках — мира. */
+    private val boneKicks = BoneKickSink()
     private var velTouchList = IntArray(0)
     private var muscleScale = FloatArray(0)
     private var lerpEdgeIds = IntArray(16); private var lerpEdgeFrom = FloatArray(16); private var lerpEdgeTo = FloatArray(16)
@@ -364,6 +366,7 @@ internal class IslandKit {
 
     // Счётчики тени в начале тика: мир прибавляет разность (mergeIslandKits).
     var speedCapHits0 = 0; var linkCapHits0 = 0; var boneCapHits0 = 0
+    var boneKickHits0 = 0L; var boneKickBones0 = 0L; var boneKickCells0 = 0L; var boneKickDrops0 = 0L
     /** Островов тика с запасом широкой фазы с прошлого тика и собранных заново (для проверок и стендов). */
     var bpReused = 0; var bpRebuilt = 0
     var bpBuilds0 = 0L; var bpCalls0 = 0L; var bpMoved0 = 0L; var ccdTotal0 = 0L
@@ -384,6 +387,7 @@ internal class IslandKit {
         s.wallHits = wallHits!!
         if (boneDx.size < main.boneDx.size) { boneDx = FloatArray(main.boneDx.size); boneDy = FloatArray(main.boneDx.size) }
         s.boneDx = boneDx; s.boneDy = boneDy
+        boneKicks.clear(); boneKicks.kicks = 0; s.boneKickSink = boneKicks
         if (velTouchList.size < main.islandPlan.maxCells) velTouchList = IntArray(maxOf(main.islandPlan.maxCells, velTouchList.size * 2))
         s.velTouchList = velTouchList; s.velTouchN = 0
         if (muscleScale.size != main.muscleScaleOf.size) muscleScale = FloatArray(main.muscleScaleOf.size)
@@ -391,6 +395,8 @@ internal class IslandKit {
         s.dbgTimeOn = false; s.dbgSubstepHook = null
         s.islandKits = emptyArray(); s.islandRun = this
         speedCapHits0 = s.speedCapHits; linkCapHits0 = s.linkCapHits; boneCapHits0 = s.boneCapHits
+        boneKickHits0 = s.boneKickHits; boneKickBones0 = s.boneKickBones; boneKickCells0 = s.boneKickCells
+        boneKickDrops0 = s.boneKickDrops
         bpReused = 0; bpRebuilt = 0
         val ct = contacts
         if (ct != null) { bpBuilds0 = ct.bpBuilds; bpCalls0 = ct.bpCalls; bpMoved0 = ct.bpMoved; ccdTotal0 = ct.dbgCcdTotal }
@@ -432,6 +438,7 @@ internal class IslandKit {
         s.velTouchN = 0
         s.sweepBackwards = sweep0
         val speed = s.speedCapHits; val link = s.linkCapHits; val bone = s.boneCapHits
+        val kickHits = s.boneKickHits; val kickBones = s.boneKickBones; val kickCells = s.boneKickCells
         val peak = s.peakSpeed2; val over = s.dbgMaxOverStrain
         snapshot(main, k, save = true)
         try {
@@ -444,7 +451,10 @@ internal class IslandKit {
             return true
         } catch (e: IslandAbort) {
             snapshot(main, k, save = false)
+            // Отдача кости, накопленная до события, — на клетках мира: гасим, остров пойдёт подшагами мира заново.
+            s.dropBoneKicks()
             s.speedCapHits = speed; s.linkCapHits = link; s.boneCapHits = bone
+            s.boneKickHits = kickHits; s.boneKickBones = kickBones; s.boneKickCells = kickCells
             s.peakSpeed2 = peak; s.dbgMaxOverStrain = over
             // Остров пойдёт с миром, и привязки его вершин перепишет широкая фаза мира: запас не годен.
             if (fork != null && bp != null) { fork.releaseIslandBroadphase(bp); bp.forget() }
@@ -628,6 +638,10 @@ private fun BodyState.mergeIslandKits(tick: Long) {
         speedCapHits += s.speedCapHits - kit.speedCapHits0
         linkCapHits += s.linkCapHits - kit.linkCapHits0
         boneCapHits += s.boneCapHits - kit.boneCapHits0
+        boneKickHits += s.boneKickHits - kit.boneKickHits0
+        boneKickBones += s.boneKickBones - kit.boneKickBones0
+        boneKickCells += s.boneKickCells - kit.boneKickCells0
+        boneKickDrops += s.boneKickDrops - kit.boneKickDrops0
         if (s.peakSpeed2 > peakSpeed2) peakSpeed2 = s.peakSpeed2
         if (s.dbgMaxOverStrain > dbgMaxOverStrain) dbgMaxOverStrain = s.dbgMaxOverStrain
         if (s.velTouchPass > velTouchPass) velTouchPass = s.velTouchPass

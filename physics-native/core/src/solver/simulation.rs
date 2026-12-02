@@ -143,6 +143,8 @@ impl BodyState {
             None
         };
         self.split_dirty_bones();
+        // Накопители отдачи кости — до островов: тени делят буфер с миром (bone_kicks.rs).
+        self.ensure_bone_kicks();
         self.contact_pressure.fill(0.0);
         self.contact_pressure_n.fill(0);
         self.crushed_cell.fill(false);
@@ -223,6 +225,10 @@ impl BodyState {
 
     fn solve_substeps_timed(&mut self, h: f32) {
         let substeps = self.substeps();
+        // У тени острова накопители — мира: перевыделять их нельзя (BodySimulation.kt).
+        if !self.isl.shadow {
+            self.ensure_bone_kicks();
+        }
         // Время каждого подшага (dbg_substep_ns, стенд цены событий 01.12.2026): работа по новому телу сидит в первом
         // подшаге, а простой воркеров перед шагом тянется по нескольким. Только время, на логику не влияет.
         let mut ts = crate::lap::now_ns();
@@ -266,6 +272,10 @@ impl BodyState {
             }
             if self.isl.abort {
                 return;
+            }
+            // Отдача кости — после последнего прохода пределов, до касаний и скоростей (bone_kicks.rs).
+            if self.bones_rigid {
+                self.apply_bone_kicks();
             }
             self.refresh_surface();
             if self.wall_hits.size != 0 {

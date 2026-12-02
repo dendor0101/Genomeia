@@ -11,6 +11,8 @@ internal fun BodyState.solveTick(observer: StepObserver?) {
     islandPhysTick++
     // Кости, потерявшие клетку или внутреннюю связь с прошлого тика, — до всех стадий. См. BoneSplit.kt.
     splitDirtyBones()
+    // Накопители отдачи кости — до островов: тени делят их по ссылке. См. BoneKicks.kt.
+    ensureBoneKicks()
     // Пересборка после разрывов стоит В САМОМ КОНВЕЙЕРЕ, а не в обёртке над ним.
     // Сначала она была в stepOnce — и не срабатывала в проверках вовсе, потому
     // что стенд зовёт simulate() напрямую: связи помечались порванными сотнями,
@@ -72,6 +74,8 @@ internal fun BodyState.solveTick(observer: StepObserver?) {
  * не 0 только у продолжения тика устройства посреди тика (DeviceTick.kt, resumeDeviceTick).
  */
 internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep: Int = 0) {
+    // Продолжение тика устройства (DeviceTick.kt) идёт мимо solveTick. У тени острова накопители — мира, их не трогать.
+    if (islandRun == null) ensureBoneKicks()
     for (step in fromStep until SUBSTEPS) {
         // Площади и изгиб — раз в SLOW_CONSTRAINT_PERIOD подшагов, с шагом во столько же: см. MaterialParameters.
         slowConstraintsNow = step % SLOW_CONSTRAINT_PERIOD == 0
@@ -136,6 +140,9 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep
         // чужое тело — что и наблюдалось при резком рывке за кость.
         // Без временных связей позиции после общего прохода за швами не менялись: повтор не нужен.
         if (jointActiveN > 0 || constraintBlocks?.hasSeams() != true) { tick0(); dbgMark(); solveLinkMaxLength(); dbgMeasure(4, h); tick1(2) }
+        // ОТДАЧА КОСТИ — после последнего прохода пределов, до касаний и скоростей: кость получает импульс, который
+        // предел отдал мягким клеткам. Стадия та же, что у предела (разбор по стадиям видит их вместе). См. BoneKicks.kt.
+        if (bonesRigid) { tick0(); dbgMark(); applyBoneKicks(); dbgMeasure(4, h); tick1(2) }
 
         // Снять импульс и момент, внесённые ВНУТРЕННИМИ стадиями. Контакты стоят в том
         // же цикле, но их смещения копятся отдельно и не снимаются: контакт внешний

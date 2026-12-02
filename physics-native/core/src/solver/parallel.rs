@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::params::{BLOCK_STAGE_LIMITS_EARLY, BLOCK_STAGE_LIMITS_LATE, LIMIT_NEAR_HI2, LIMIT_NEAR_LO2, SLOW_CONSTRAINT_PERIOD};
 use crate::solver::blocks::ConstraintBlocks;
+use crate::solver::bone_kicks::BoneKickSink;
 use crate::solver::bones::{project_bone_into, BoneWallHits};
 use crate::solver::kernels::link_max_length;
 use crate::solver::pool::{SharedMut, Workers};
@@ -29,6 +30,8 @@ pub struct WorkerScratch {
     pub bone_dx: Vec<f32>,
     pub bone_dy: Vec<f32>,
     pub wall_hits: BoneWallHits,
+    /// Кости, получившие отдачу предела у этого воркера (bone_kicks.rs).
+    pub bone_kicks: BoneKickSink,
     pub link_cap_hits: i32,
     pub bone_cap_hits: i32,
     pub speed_cap_hits: i32,
@@ -61,6 +64,7 @@ impl ParallelState {
                     bone_dx: vec![0.0; bone_len],
                     bone_dy: vec![0.0; bone_len],
                     wall_hits: BoneWallHits::new(bones),
+                    bone_kicks: BoneKickSink::default(),
                     link_cap_hits: 0,
                     bone_cap_hits: 0,
                     speed_cap_hits: 0,
@@ -342,7 +346,10 @@ impl BodyState {
             return false;
         }
         let max = link_max_length(self.limit_rest(c, self.con_rest[c], scale), scale);
-        self.apply_link_limit_correction(i, j, len, max);
+        let kicked = self.apply_link_limit_correction(i, j, len, max);
+        if kicked >= 0 {
+            s.bone_kicks.note(kicked as usize);
+        }
         s.link_cap_hits += 1;
         false
     }
