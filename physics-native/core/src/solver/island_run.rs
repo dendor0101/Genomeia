@@ -25,6 +25,7 @@ use std::ptr;
 use crate::contacts::island_fork::ContactsOwn;
 use crate::contacts::BoundaryContacts;
 use crate::solver::blocks::{LayoutOwn, SCOPE_WORLD};
+use crate::solver::bone_kicks::BoneKickSink;
 use crate::solver::bones::BoneWallHits;
 use crate::solver::muscle_rings::MuscleRings;
 use crate::solver::parallel::ParallelState;
@@ -49,6 +50,8 @@ pub struct IslandKit {
     wall_hits: Option<BoneWallHits>,
     bone_dx: Vec<f32>,
     bone_dy: Vec<f32>,
+    /// Кости тени с отдачей предела (bone_kicks.rs): список свой, накопители на клетках — мира.
+    bone_kicks: BoneKickSink,
     vel_touch_list: Vec<i32>,
     muscle_scale: Vec<f32>,
     parallel: ParallelState,
@@ -70,6 +73,9 @@ pub struct IslandKit {
     speed_cap_hits0: i32,
     link_cap_hits0: i32,
     bone_cap_hits0: i32,
+    bone_kick_hits0: i64,
+    bone_kick_bones0: i64,
+    bone_kick_cells0: i64,
     // Снимок острова: частицы (f32 ×13, f64 ×3, i32 ×2, bool ×2) и организмы (f32 ×5, i32 ×1).
     buf_f: [Vec<f32>; 13],
     buf_d: [Vec<f64>; 3],
@@ -95,6 +101,7 @@ impl IslandKit {
             wall_hits: None,
             bone_dx: Vec::new(),
             bone_dy: Vec::new(),
+            bone_kicks: BoneKickSink::default(),
             vel_touch_list: Vec::new(),
             muscle_scale: Vec::new(),
             parallel: ParallelState::default(),
@@ -115,6 +122,9 @@ impl IslandKit {
             speed_cap_hits0: 0,
             link_cap_hits0: 0,
             bone_cap_hits0: 0,
+            bone_kick_hits0: 0,
+            bone_kick_bones0: 0,
+            bone_kick_cells0: 0,
             buf_f: Default::default(),
             buf_d: Default::default(),
             buf_i: Default::default(),
@@ -182,6 +192,9 @@ impl IslandKit {
             }
             ptr::write(&mut s.bone_dx, take(&mut self.bone_dx));
             ptr::write(&mut s.bone_dy, take(&mut self.bone_dy));
+            self.bone_kicks.clear();
+            self.bone_kicks.kicks = 0;
+            ptr::write(&mut s.bone_kick_sink, take(&mut self.bone_kicks));
             let cells = main.isl.plan.max_cells;
             if self.vel_touch_list.len() < cells {
                 self.vel_touch_list = vec![0; cells.max(self.vel_touch_list.len() * 2)];
@@ -209,6 +222,9 @@ impl IslandKit {
             self.speed_cap_hits0 = s.speed_cap_hits;
             self.link_cap_hits0 = s.link_cap_hits;
             self.bone_cap_hits0 = s.bone_cap_hits;
+            self.bone_kick_hits0 = s.bone_kick_hits;
+            self.bone_kick_bones0 = s.bone_kick_bones;
+            self.bone_kick_cells0 = s.bone_kick_cells;
         }
         self.live = true;
     }
@@ -243,6 +259,7 @@ impl IslandKit {
             self.wall_hits = Some(ptr::read(&s.wall_hits));
             self.bone_dx = ptr::read(&s.bone_dx);
             self.bone_dy = ptr::read(&s.bone_dy);
+            self.bone_kicks = ptr::read(&s.bone_kick_sink);
             self.vel_touch_list = ptr::read(&s.vel_touch_list);
             self.muscle_scale = ptr::read(&s.muscle_scale_of);
             self.lerp_edge_ids = ptr::read(&s.lerp_edge_ids);
@@ -292,6 +309,7 @@ impl IslandKit {
         s.vel_touch_n = 0;
         s.sweep_backwards = sweep0;
         let (speed, link, bone, peak) = (s.speed_cap_hits, s.link_cap_hits, s.bone_cap_hits, s.peak_speed2);
+        let (kick_hits, kick_bones, kick_cells) = (s.bone_kick_hits, s.bone_kick_bones, s.bone_kick_cells);
         s.isl.abort = false;
         self.snapshot(main, k, true);
         let s = self.shadow();
@@ -304,9 +322,14 @@ impl IslandKit {
         }
         self.snapshot(main, k, false);
         let s = self.shadow();
+        // Отдача кости, накопленная до события, — на клетках мира: гасим, остров пойдёт подшагами мира заново.
+        s.drop_bone_kicks();
         s.speed_cap_hits = speed;
         s.link_cap_hits = link;
         s.bone_cap_hits = bone;
+        s.bone_kick_hits = kick_hits;
+        s.bone_kick_bones = kick_bones;
+        s.bone_kick_cells = kick_cells;
         s.peak_speed2 = peak;
         s.isl.abort = false;
         false
@@ -540,11 +563,15 @@ impl BodyState {
                 continue;
             }
             let (s0, l0, b0) = (kit.speed_cap_hits0, kit.link_cap_hits0, kit.bone_cap_hits0);
+            let (kh0, kb0, kc0) = (kit.bone_kick_hits0, kit.bone_kick_bones0, kit.bone_kick_cells0);
             {
                 let s = kit.shadow();
                 self.speed_cap_hits += s.speed_cap_hits - s0;
                 self.link_cap_hits += s.link_cap_hits - l0;
                 self.bone_cap_hits += s.bone_cap_hits - b0;
+                self.bone_kick_hits += s.bone_kick_hits - kh0;
+                self.bone_kick_bones += s.bone_kick_bones - kb0;
+                self.bone_kick_cells += s.bone_kick_cells - kc0;
                 if s.peak_speed2 > self.peak_speed2 {
                     self.peak_speed2 = s.peak_speed2;
                 }

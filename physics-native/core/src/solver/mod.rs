@@ -3,6 +3,7 @@
 
 pub mod block_transfer;
 pub mod blocks;
+pub mod bone_kicks;
 pub mod blocks_oracle;
 pub mod bones;
 pub mod color_order;

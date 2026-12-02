@@ -1331,6 +1331,23 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     var boneCapHits = 0
 
     /**
+     * Отдача кости в пределе длины (BoneKicks.kt): масса × сдвиг, на клетке кости. Пишет предел, гасит приложение
+     * в том же подшаге — между стадиями нули, поэтому ни в снимок, ни в хэш не входит.
+     */
+    var boneKickX = FloatArray(0)
+    var boneKickY = FloatArray(0)
+
+    /** Кости с отдачей у потока мира; у воркера и у тени острова — свои (BoneKicks.kt). */
+    internal var boneKickSink = BoneKickSink()
+
+    /** Разбор цены отдачи с последнего сброса: отдач предела, приложений к костям, сдвинутых клеток кости. */
+    var boneKickHits = 0L
+    var boneKickBones = 0L
+    var boneKickCells = 0L
+    /** Костей, чья отдача погашена откатом острова (dropBoneKicks) — для проверки этого пути, только Kotlin. */
+    var boneKickDrops = 0L
+
+    /**
      * Анизотропное сопротивление среды на границе тела — то, что и создаёт тягу.
      *
      * Для каждого граничного ребра берётся скорость его середины, из неё выделяется

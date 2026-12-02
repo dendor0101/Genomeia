@@ -324,7 +324,7 @@ private class Snapshot(
             val neuralLinks = neuralLinkEntity.aliveList.toIntArray().sorted().joinToString(";") { link ->
                 val a = neuralLinkEntity.links1[link]
                 val b = neuralLinkEntity.links2[link]
-                "$link:${neuralLinkEntity.linkIndexMap.get(a, b)},${neuralLinkEntity.linkEditorIndexMap.get(a, b)}"
+                "$link:${neuralLinkEntity.linkIndexMap.get(a, b)}"
             }
 
             val pheromones = listOf(pheromoneEntity.pheromoneMapGrid, pheromoneEntity.emitterMap).joinToString("|") { map ->

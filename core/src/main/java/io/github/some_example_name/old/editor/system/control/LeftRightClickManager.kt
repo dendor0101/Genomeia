@@ -18,7 +18,6 @@ import io.github.some_example_name.old.editor.system.logic.ToEditorDataMapper
 import io.github.some_example_name.old.editor.system.simulation.EditorSimulationSystem
 import io.github.some_example_name.old.entities.CellEntity
 import io.github.some_example_name.old.entities.LinkEntity
-import io.github.some_example_name.old.entities.NeuralLinkEntity
 import io.github.some_example_name.old.systems.physics.CollisionManager.Companion.PARTICLE_MAX_RADIUS
 
 class LeftRightClickManager(
@@ -26,7 +25,6 @@ class LeftRightClickManager(
     val editorSimulationSystem: EditorSimulationSystem,
     val cellEntity: CellEntity,
     val linkEntity: LinkEntity,
-    val neuralLinkEntity: NeuralLinkEntity,
     val neuralLinkReplay: NeuralLinkReplay,
     val symmetryManager: SymmetryManager,
     val cellSearchManager: CellSearchManager,
@@ -78,15 +76,10 @@ class LeftRightClickManager(
                 //Выполнение команды по созданию нейролинка
                 val cellFrom = toEditorDataMapper.mapToEditorData(previousCtrlClicked)
                 val cellTo = toEditorDataMapper.mapToEditorData(clickedIndex)
-                var neuralLinkIndex = neuralLinkEntity.linkEditorIndexMap.get(previousCtrlClicked, clickedIndex)
-
-                var isLink1NeuralDirected = false
-
-                if (neuralLinkIndex != -1 && neuralLinkReplay.isAlive(nextStageTick, neuralLinkIndex) == true) {
-                    isLink1NeuralDirected = neuralLinkReplay.getIsLink1NeuralDirected(nextStageTick, neuralLinkIndex) ?: throw Exception()
-                } else {
-                    neuralLinkIndex = -1
-                }
+                // Есть ли связь между ними на тике, который виден, — по записи тика (NeuralLinkReplay.findLink).
+                val neuralLinkIndex = neuralLinkReplay.findLink(nextStageTick, previousCtrlClicked, clickedIndex)
+                val isLink1NeuralDirected = neuralLinkIndex != -1 &&
+                    (neuralLinkReplay.getIsLink1NeuralDirected(nextStageTick, neuralLinkIndex) ?: throw Exception())
 
                 commandEditorStackManager.executeCommand(
                     command = AddNeuralLinkCommand(

@@ -740,20 +740,32 @@ impl BodyState {
             self.kill_edge_now(self.con_edge[c] as usize);
             self.membrane_tear_count += 1;
         }
-        self.apply_link_limit_correction(i, j, len, max);
+        let kicked = self.apply_link_limit_correction(i, j, len, max);
+        if kicked >= 0 {
+            self.bone_kick_sink.note(kicked as usize);
+        }
         self.link_cap_hits += 1;
     }
 
-    /// `applyLinkLimitCorrection`: поправка перерастянутой связи до предела; костный конец её не двигает.
-    pub fn apply_link_limit_correction(&mut self, i: usize, j: usize, len: f32, max: f32) {
+    /// `applyLinkLimitCorrection`: поправка перерастянутой связи до предела; костный конец её не двигает, а его
+    /// отдачу копит на клетке кости (bone_kicks.rs). Возвращает кость с отдачей или −1 — отметить её в списке своего
+    /// потока должен вызывающий.
+    pub fn apply_link_limit_correction(&mut self, i: usize, j: usize, len: f32, max: f32) -> i32 {
         let mut wi = self.inv_mass[i];
         let mut wj = self.inv_mass[j];
+        let mut kick = usize::MAX;
         if self.bones_rigid {
             let bone_i = self.bone_of[i] >= 0;
             let bone_j = self.bone_of[j] >= 0;
             if bone_i && !bone_j && wj > 0.0 {
+                if wi > 0.0 {
+                    kick = i;
+                }
                 wi = 0.0;
             } else if bone_j && !bone_i && wi > 0.0 {
+                if wj > 0.0 {
+                    kick = j;
+                }
                 wj = 0.0;
             }
         }
@@ -766,5 +778,17 @@ impl BodyState {
             d_l = -cap_l;
         }
         apply_pair(&mut self.px, &mut self.py, i, j, dx, dy, d_l, wi, wj);
+        if kick == usize::MAX {
+            return -1;
+        }
+        // Тик выделяет накопители до стадий (ensure_bone_kicks); здесь — только для ядер, позванных мимо тика.
+        if kick >= self.bone_kick_x.len() {
+            self.ensure_bone_kicks();
+        }
+        // Импульс мягкой клетки (масса × сдвиг) — |dL| вдоль связи в сторону кости; кость получает его с обратным знаком.
+        let s = if kick == i { d_l } else { -d_l };
+        self.bone_kick_x[kick] += dx * s;
+        self.bone_kick_y[kick] += dy * s;
+        self.bone_of[kick]
     }
 }

@@ -674,6 +674,23 @@ class SimulationViewModel(
     }
 
     /**
+     * Точка записи мира при повторе бага (BugReplay, ReplaySaves): тот же снимок и то же превью, что у кнопки
+     * «Сохранить», но без команды и журнала — у игрока этой записи не было. Мир стоит на тике точки (BugReplay.mustHold).
+     */
+    fun saveWorldForReplay(slot: String, done: (String?) -> Unit) {
+        renderSystem.requestPreview(MapSave.PREVIEW_SIZE) { preview ->
+            done(
+                try {
+                    DISimulationContainer.mapSave.save(slot, worldSpec, preview)
+                } catch (e: Exception) {
+                    Gdx.app.error("MapSave", "повтор не записал мир $slot", e)
+                    null
+                }
+            )
+        }
+    }
+
+    /**
      * Превью снимается в следующем кадре (см. RenderSystem.requestPreview), поэтому и само
      * сохранение идёт оттуда же: в одном кадре с превью, чтобы оно показывало ровно
      * сохранённый мир.

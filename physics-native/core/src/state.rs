@@ -153,6 +153,16 @@ pub struct BodyState {
     pub bone_rest_qy: Vec<Vec<f32>>,
     pub bone_dx: Vec<f32>,
     pub bone_dy: Vec<f32>,
+    /// Отдача кости в пределе длины (`boneKickX/Y`, BoneKicks.kt; bone_kicks.rs): масса × сдвиг на клетке кости. Между
+    /// стадиями — нули: ни в снимок, ни в хэш не входит. Тень острова делит буфер с миром.
+    pub bone_kick_x: Vec<f32>,
+    pub bone_kick_y: Vec<f32>,
+    /// Кости с отдачей у потока мира (`boneKickSink`); у воркера и у тени острова — свои.
+    pub bone_kick_sink: crate::solver::bone_kicks::BoneKickSink,
+    /// Разбор цены отдачи с последнего сброса: отдач предела, приложений к костям, сдвинутых клеток кости.
+    pub bone_kick_hits: i64,
+    pub bone_kick_bones: i64,
+    pub bone_kick_cells: i64,
     /// Кости, чей состав надо пересмотреть между тиками (BoneSplit.kt).
     pub bone_dirty: Vec<i32>,
     pub bone_dirty_n: usize,
@@ -498,6 +508,12 @@ impl BodyState {
             bone_rest_qy: Vec::new(),
             bone_dx: Vec::new(),
             bone_dy: Vec::new(),
+            bone_kick_x: Vec::new(),
+            bone_kick_y: Vec::new(),
+            bone_kick_sink: crate::solver::bone_kicks::BoneKickSink::default(),
+            bone_kick_hits: 0,
+            bone_kick_bones: 0,
+            bone_kick_cells: 0,
             bone_dirty: vec![0; 8],
             bone_dirty_n: 0,
             bone_dirty_mark: Vec::new(),
