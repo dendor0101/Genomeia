@@ -83,6 +83,9 @@ class SimulationSystem(
 
     private var simulationThread: Thread? = null
 
+    /** Поток симуляции крутит тики: строить или очищать мир сейчас нельзя (см. SimulationViewModel.startWorld). */
+    val isThreadRunning: Boolean get() = threadManager.isRunning
+
     fun startThread() {
         if (!threadManager.isRunning) {
             threadManager.ensureStarted()

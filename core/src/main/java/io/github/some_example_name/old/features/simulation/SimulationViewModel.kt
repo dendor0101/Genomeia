@@ -5,6 +5,7 @@ import com.badlogic.gdx.graphics.OrthographicCamera
 import io.github.some_example_name.old.commands.GameCommand
 import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.DISimulationContainer
+import io.github.some_example_name.old.core.DEBUG_CHECKS
 import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.journal.CommandSource
 import io.github.some_example_name.old.core.ReplayFileException
@@ -607,6 +608,12 @@ class SimulationViewModel(
      *   показать ошибку.
      */
     fun startWorld(): Boolean {
+        // Мир строится только при стоящем потоке симуляции: прежний мир закрывает closeWorld его экрана. Иначе сборка
+        // ниже идёт по сущностям, которые поток прежнего мира тут же меняет своим тиком (отчёт 02.12.2026: второй мир
+        // поверх строящегося — частицы с нулевыми местами, мир физики пуст посреди тика, крах через 983 тика в рендере).
+        // Причина того случая закрыта в NavigationCommandsManager.staleWorldStart; здесь — чтобы новая дорога к той же
+        // гонке падала сразу и здесь, а не тихо портила мир.
+        if (DEBUG_CHECKS) check(!simulationSystem.isThreadRunning) { "новый мир строится, пока идёт поток прежнего мира" }
         // Сетка — по размеру мира из редактора карты. Раньше она была жёстко 256×256, а
         // рельеф 128×128 лежал в её углу: мир в симуляции был вдвое больше, чем в редакторе.
         // Сохранённый мир поправит размер сам, при загрузке (MapSave.load).

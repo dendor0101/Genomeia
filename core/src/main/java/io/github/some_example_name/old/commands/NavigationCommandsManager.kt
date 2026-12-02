@@ -61,6 +61,10 @@ class NavigationCommandsManager {
         SessionJournal.execute(CommandSource.NAVIGATION, command, logAction = false) { perform(it) }
 
     private fun perform(navigationCommands: NavigationCommands) {
+        if (navigationCommands is GoSimulation && game.screen is SimulationScreen) {
+            staleWorldStart(navigationCommands)
+            return
+        }
         val target = when (navigationCommands) {
             is Menu -> navigationCommands
             is GoReplace -> navigationCommands.target
@@ -199,6 +203,27 @@ class NavigationCommandsManager {
         // до MyGame.dispose(), а тот освобождает экран сам. Раньше он освобождался дважды,
         // и кнопка «Выход» в меню падала на втором Stage.dispose (буфер батча уже отдан).
         Gdx.app.exit()
+    }
+
+    /**
+     * Второй мир поверх идущего — запоздалое касание с экрана, который уже ушёл. Не выполняется.
+     *
+     * Отчёт 02.12.2026 (Xiaomi, мир 1024×1024): игрок коснулся «Создать мир» в редакторе карт дважды, пока
+     * первый мир строился (на телефоне 24 с). Касания приходят пачкой, и обработчик ввода берётся один раз на
+     * пачку: первое касание переключило экран и построило мир, второе ушло всё в тот же редактор карт и дало
+     * второй GoSimulation. Новый SimulationScreen собирал мир заново в тех же сущностях, пока поток первого мира
+     * шёл тиком 0 и строил кромку террейна. На телефоне это кончилось проверкой рендера через 983 тика
+     * («в буфер записано 10371 частиц, а ждали 11504»), в повторе на ПК — выходом за массив на тике 0.
+     *
+     * GoSimulation открывает мир поверх экрана, который сам миром не является: редактор карт, кампания, меню,
+     * редактор уровней. Из мира в мир ходят через GoReplace (редактор генома), который прежний мир сначала
+     * закрывает. Поэтому GoSimulation, пришедший, когда сверху уже мир, — всегда касание по ушедшему экрану
+     * (двойное касание уровня в кампании — то же самое). Решение по состоянию стека, а не по времени: повтор
+     * .bug пропускает ту же команду. Команда остаётся в журнале — повтор старых записей с ней проходит.
+     */
+    private fun staleWorldStart(command: GoSimulation) {
+        val text = "переход ${command.logName} пропущен: мир уже открыт — касание по экрану, который уже ушёл"
+        if (BugReplay.isActive) BugReplay.note(text) else println("[Navigation] $text")
     }
 
     private fun clearStack() {
