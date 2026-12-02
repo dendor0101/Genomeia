@@ -9,7 +9,10 @@ package io.github.some_example_name.physics
 class ContactPairsExport(
     /** Вершины контура в их порядке (BoundaryContacts.verts). */
     val verts: IntArray,
-    /** Список пар обновляется в этом подшаге: не пропуск (skipCandidatesNow) или широкая фаза недействительна. */
+    /**
+     * Список пар обновляется в этом подшаге. С 01.12.2026 у Kotlin — на каждом (прежде через подшаг, skipCandidatesNow),
+     * поле осталось для карты: её закон пар (CudaTick, чётные подшаги) ещё прежний.
+     */
     val update: Boolean,
     /** Полная перестройка: перекладываются все подвижные, подвижная сетка — с нуля. */
     val full: Boolean,
@@ -76,7 +79,7 @@ fun BodyState.exportContactPairs(keep: Boolean = false): ContactPairsExport {
     val g = ct.group
     return ContactPairsExport(
         verts = ct.verts.copyOf(ct.vertCount),
-        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid || pending,
+        update = true,
         full = full,
         alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
         staticRebuild = !ct.staticValid || pending,
@@ -140,7 +143,7 @@ fun BodyState.exportContactPairsPatch(prev: ContactPairsExport, r: RefreshRanges
     }
     return ContactPairsExport(
         verts = ct.verts.copyOf(ct.vertCount),
-        update = !ct.skipCandidatesNow || !ct.bpValid || !ct.staticValid || pending,
+        update = true,
         full = full,
         alwaysFull = ct.bpMargin <= 0.0f || ct.optionBpMargin < 0.0f,
         staticRebuild = !ct.staticValid || pending,

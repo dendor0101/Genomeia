@@ -251,14 +251,7 @@ class BlockTransferOracleTest {
             // снимка поднимает его лишний раз. Остальное в разделе — живые длины и счётчики мира — сверяется.
             fun ints(x: ByteArray) = java.nio.ByteBuffer.wrap(x).let { bb -> IntArray(x.size / 4) { bb.int }.toList() }
             assertEquals("круг $round: счётчики мира", ints(sb["counts"]!!).dropLast(1), ints(sa["counts"]!!).dropLast(1))
-            // В «misc» предпоследнее — contactsVersion (снимок structureVersion при обновлении касаний; решатель смотрит
-            // только, равен ли он structureVersion), последний байт — contactsStale.
-            val ma = sa["misc"]!!; val mb = sb["misc"]!!
-            assertTrue("круг $round: misc без версии касаний", ma.size == mb.size &&
-                ma.copyOfRange(0, ma.size - 5).contentEquals(mb.copyOfRange(0, mb.size - 5)) && ma.last() == mb.last())
-            assertEquals("круг $round: касания свежи относительно структуры", b.state.contactsVersion == b.state.structureVersion,
-                a.state.contactsVersion == a.state.structureVersion)
-            val differ = sb.keys.filter { it != "counts" && it != "misc" && !sb[it]!!.contentEquals(sa[it]!!) }
+            val differ = sb.keys.filter { it != "counts" && !sb[it]!!.contentEquals(sa[it]!!) }
             assertEquals("круг $round: разделы, разошедшиеся после переноса и после полной сборки", emptyList<String>(), differ)
             checked++
             repeat(2) { a.step(); b.step() }

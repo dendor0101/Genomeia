@@ -127,10 +127,6 @@ impl BoundaryContacts {
     /// `prepareIslands`: перед островами, в главном потоке — общие массивы на вершину и на кость, которые подшаг
     /// дозаказывает сам: в копии острова их нельзя пересоздать (копия делит их с миром).
     pub fn prepare_islands(&mut self, bones: usize) {
-        if self.pierce_reach.len() < self.n {
-            self.pierce_reach = vec![0.0; self.n];
-            self.pierce_move = vec![0.0; self.n];
-        }
         if bones > 0 && self.bone_m.len() != bones {
             self.bone_m = vec![0.0; bones];
             self.bone_cx = vec![0.0; bones];
@@ -197,8 +193,6 @@ impl BoundaryContacts {
                 bnd_opp: read(&self.bnd_opp),
                 bnd_end: read(&self.bnd_end),
                 surface_attached: self.surface_attached,
-                pierce_reach: read(&self.pierce_reach),
-                pierce_move: read(&self.pierce_move),
                 attract_n: self.attract_n,
                 kill_on_deep: self.kill_on_deep,
                 kill_depth: self.kill_depth,
@@ -230,7 +224,6 @@ impl BoundaryContacts {
                 moved_mark: read(&self.moved_mark),
                 moved_stamp: self.moved_stamp,
                 inv_mass_seen: false,
-                skip_candidates_now: self.skip_candidates_now,
                 ct_backwards: self.ct_backwards,
                 min_bone_arm2: self.min_bone_arm2,
                 vertex_scope_on: self.vertex_scope_on,

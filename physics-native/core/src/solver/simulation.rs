@@ -273,7 +273,7 @@ impl BodyState {
             }
             if self.contacts.is_some() && self.contacts_on {
                 let tc = crate::lap::now_ns();
-                self.substep_contacts(step, h);
+                self.substep_contacts(h);
                 self.dbg_step_ns[4] += crate::lap::now_ns().wrapping_sub(tc);
             }
             if self.isl.abort {
@@ -335,15 +335,13 @@ impl BodyState {
         *t = now;
     }
 
-    fn substep_contacts(&mut self, step: i32, h: f32) {
+    fn substep_contacts(&mut self, h: f32) {
         // Разбор (01.12.2026, что в касаниях шага после нового тела дороже тишины) — только время: 9 prepare (сетка, CCD,
         // пробой, список касаний), 10 из него широкая фаза, 11 сон (проверка и пробуждение), 12 импульс касаний, 13 кости,
         // 14 решение касаний, 15 гибель, пробой, контур и ориентация.
         let mut t = crate::lap::now_ns();
         let mut ct = self.contacts.take().unwrap();
         let bp0 = ct.dbg_bp_ns;
-        ct.skip_candidates_now = (step & 1) == 1 && self.structure_version == self.contacts_version;
-        self.contacts_version = self.structure_version;
         {
             let ctx = crate::contact_ctx!(self);
             ct.prepare(&mut self.px, &mut self.py, &self.prev_x, &self.prev_y, &self.vx, &self.vy, &self.inv_mass, false, &ctx);

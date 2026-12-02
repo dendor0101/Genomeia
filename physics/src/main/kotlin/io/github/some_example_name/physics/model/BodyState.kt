@@ -271,8 +271,6 @@ class BodyState(val config: PhysicsConfig = PhysicsConfig()) : Cloneable {
     lateinit var conRest: FloatArray
 
     lateinit var conMuscle: IntArray
-    /** Версия структуры при последней подготовке контактов: см. skipCandidatesNow. */
-    var contactsVersion = -1
     /** Идут ли площади и изгиб на этом подшаге: см. SLOW_CONSTRAINT_PERIOD. */
     var slowConstraintsNow = true
     /** Частицы, чью скорость меняет отскок этого подшага: см. FusedPasses, velocityFastAllowed. */

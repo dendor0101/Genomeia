@@ -217,9 +217,6 @@ internal fun BodyState.prepareContactStage(step: Int): BoundaryContacts? {
     if (wallHits.size != 0) resolveBoneBounds(finalPass = false)
     if (finalContacts == null || !contactsOn) return null
     tick0()
-    // Пары обновляются на чётных подшагах и сразу после любого изменения контура.
-    finalContacts.skipCandidatesNow = (step and 1) == 1 && structureVersion == contactsVersion
-    contactsVersion = structureVersion
     // Состав костей — до подготовки: обрезка по времени удара откатывает кость целиком. См. gatherCcdBones.
     finalContacts.bindBones(if (bonesRigid) boneOf else null, rigidBones)
     // Сверка на карте: точки внутри подготовки — до обновления списка пар и после него, до CCD (лямбды — только при ловушке).

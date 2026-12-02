@@ -1267,7 +1267,7 @@ class ContactPrepareExport(
     val movers: IntArray,
     /** Границы отсева пробоя сейчас (pierceReach, pierceMove): в подшаге без пересчёта поиск идёт по ним. */
     val pierceReach: FloatArray, val pierceMove: FloatArray,
-    /** Границы пересчитываются в этом подшаге (список пар обновляется: !skipCandidatesNow). */
+    /** Границы пересчитываются в этом подшаге: у Kotlin с 01.12.2026 — на каждом (поле — для карты, см. ContactPairsExport.update). */
     val boundsNow: Boolean,
     /** Группы касаний (террейн) и клетки без касаний; null — нет ни у кого. */
     val cellGroup: IntArray?, val noContact: ByteArray?,
@@ -1284,6 +1284,8 @@ class PierceSnapshot(val pierceA: IntArray, val pierceB: IntArray, val reach: Fl
 
 fun BodyState.pierceSnapshot(): PierceSnapshot {
     val ct = contacts ?: error("нет касаний")
+    // Kotlin с 01.12.2026 считает границы по требованию (BoundaryContacts.moverReach): массивы — только для карты.
+    ct.exportPierceBounds(px, py, prevX, prevY)
     fun take(a: FloatArray) = FloatArray(n) { if (it < a.size) a[it] else 0.0f }
     return PierceSnapshot(ct.pierceA.copyOf(ct.pierceN), ct.pierceB.copyOf(ct.pierceN), take(ct.pierceReach), take(ct.pierceMove))
 }
@@ -1301,6 +1303,8 @@ fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport
     val nn = if (chain) 0 else ct.nearN
     val rp = ct.rest
     val pierceOn = ct.pierceSearchOn
+    // Границы отсева пробоя для карты (у Kotlin с 01.12.2026 — по требованию, массивы заполняет только выгрузка).
+    if (pierceOn) ct.exportPierceBounds(px, py, prevX, prevY)
     fun take(a: FloatArray) = FloatArray(n) { if (it < a.size) a[it] else 0.0f }
     val nc = ct.noContact
     // Записи покоя заводятся на клетки при сборке контура: у клетки без них пустой отрезок.
@@ -1326,7 +1330,7 @@ fun BodyState.exportContactPrepare(chain: Boolean = false): ContactPrepareExport
         bndEnd = if (pierceOn) IntArray(n) { if (it < ct.bndEnd.size) ct.bndEnd[it] else ct.bndStart[it] } else IntArray(0),
         bndOther = if (pierceOn) ct.bndOther.copyOf() else IntArray(0), bndOpp = if (pierceOn) ct.bndOpp.copyOf() else IntArray(0),
         movers = ct.movers.copyOf(ct.moverCount), pierceReach = take(ct.pierceReach), pierceMove = take(ct.pierceMove),
-        boundsNow = !ct.skipCandidatesNow,
+        boundsNow = true,
         cellGroup = ct.group?.let { g -> IntArray(n) { if (it < g.size) g[it] else 0 } },
         noContact = nc?.let { a -> ByteArray(n) { if (it < a.size && a[it]) 1 else 0 } },
         minMove = 1e-3f * ct.meanLink,
@@ -1352,7 +1356,7 @@ internal fun BodyState.chainPrepare(restStart: IntArray, restOther: IntArray, re
         pierceOn = ct.pierceSearchOn,
         bndStart = bndStart, bndEnd = bndEnd, bndOther = bndOther, bndOpp = bndOpp,
         movers = ct.movers.copyOf(ct.moverCount), pierceReach = pierceReach, pierceMove = pierceMove,
-        boundsNow = !ct.skipCandidatesNow,
+        boundsNow = true,
         cellGroup = cellGroup, noContact = noContact,
         minMove = 1e-3f * ct.meanLink,
         pierceA = ct.pierceA.copyOf(ct.pierceN), pierceB = ct.pierceB.copyOf(ct.pierceN),

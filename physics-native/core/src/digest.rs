@@ -187,7 +187,6 @@ pub fn digest(st: &BodyState) -> Vec<u8> {
         o.int(st.pressure_burst_count);
         o.int(st.crush_burst_count);
         o.int(st.pierced_count);
-        o.int(st.contacts_version);
         o.boolean(st.contacts_stale);
     });
     d.sec("boundary", |o| {

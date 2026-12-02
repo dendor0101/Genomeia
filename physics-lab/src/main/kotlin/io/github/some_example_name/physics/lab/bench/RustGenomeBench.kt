@@ -84,6 +84,9 @@ fun main(args: Array<String>) {
     // Острова каждый выбирает по своему замеру (ISLANDS=auto): в скольких тиках замера они были и сколько их за тик.
     var islandTicks = 0; var islandSum = 0L
     var rustIslandTicks = 0; var rustIslandSum = 0L
+    // Части шага Rust (операция 162, как у RustEventCostBench): стадии 0–7 и части касаний 9–15 — суммы за замер.
+    val partOn = rust != null && rust.stepPartNs(0) >= 0
+    val partSums = LongArray(16)
     for (tick in 0 until warm + measure) {
         for (k in shapes.indices) {
             if (shapes[k].muscleGroups == 0) continue
@@ -103,6 +106,7 @@ fun main(args: Array<String>) {
             if (state.islandsLastTick > 0) { islandTicks++; islandSum += state.islandsLastTick }
             val ri = rust?.islandsLastTick ?: 0
             if (ri > 0) { rustIslandTicks++; rustIslandSum += ri }
+            if (partOn && only != "kotlin") for (k in partSums.indices) if (k != 8) partSums[k] += rust!!.stepPartNs(k)
         }
         if (tick % 30 == 29) check("тик ${tick + 1}")
     }
@@ -124,6 +128,13 @@ fun main(args: Array<String>) {
         else ""))
     if (only != "rust") println("RUST_GENOME Kotlin ${stats(kt)}")
     if (only != "kotlin") println("RUST_GENOME Rust   ${stats(rt)}")
+    if (partOn && only != "kotlin") {
+        val names = arrayOf("мышцы и множители", "начало тика", "острова", "блоки", "касания", "прочее подшагов",
+            "после подшагов", "рамка", "", "prepare", "из него широкая фаза", "сон", "импульс касаний", "кости", "решение",
+            "гибель, пробой и контур")
+        println("RUST_GENOME_PARTS мс/тик: " + partSums.indices.filter { it != 8 }
+            .joinToString("; ") { "${names[it]} %.3f".format(partSums[it] / 1e6 / measure) })
+    }
     if (only == "both") println(("RUST_GENOME Kotlin/Rust по среднему %.2f, по медиане %.2f; отпечатки совпали (каждые " +
         "30 тиков и в конце)").format(kt.average() / rt.average(), kt.sorted()[measure / 2] / rt.sorted()[measure / 2]))
     else println("RUST_GENOME один мир в процессе ($only): отпечатки не сверялись — сверка в режиме both")
