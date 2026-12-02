@@ -26,7 +26,9 @@ dependencies {
   // Lua скриптов уровней: Cobalt (MIT, совместима с GPL-3; Lua 5.2), без своих зависимостей.
   // TENUM (TSAL 1.0) отвергнут 28.11: лицензия запрещает раздавать его функциональность
   // игрокам и несовместима с GPL-3.
-  implementation "cc.tweaked:cobalt:0.9.10"
+  // Через :cobalt-compat, а не напрямую: в нём вызовы Java 9+, которых нет на Android до 13, заменены
+  // (отчёты 02.12.2026 — краш на старте уровней на Android 11; см. cobalt-compat/build.gradle).
+  implementation project(':cobalt-compat')
 
   testImplementation "org.jetbrains.kotlin:kotlin-test:$kotlinVersion"
   testImplementation "org.jetbrains.kotlin:kotlin-test-junit:$kotlinVersion"

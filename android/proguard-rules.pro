@@ -23,6 +23,10 @@
 
 -dontwarn android.support.**
 -dontwarn com.badlogic.gdx.backends.android.AndroidFragmentApplication
+# Cobalt (Lua уровней) помечен аннотациями Checker Framework (@NonNull, @DefaultQualifier) — они нужны только
+# проверке при его компиляции, в игру не входят. Пока Cobalt шёл из Maven, R8 их не спрашивал; с 02.12.2026 он
+# приходит из модуля :cobalt-compat (см. его build.gradle), и R8 проверяет ссылки строже.
+-dontwarn org.checkerframework.**
 
 # Needed by the gdx-controllers official extension.
 -keep class com.badlogic.gdx.controllers.android.AndroidControllers
