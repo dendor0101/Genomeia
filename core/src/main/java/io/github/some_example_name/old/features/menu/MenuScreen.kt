@@ -47,7 +47,24 @@ class MenuScreen : VisDslScreen(
 
     private val menuViewModel = MenuViewModel()
 
+    /** Текстуры плашки оценки — один раз на экран: compose() повторяется на каждом resize. */
+    private val rateBannerStyle by lazy { RateBannerStyle(extraTextures) }
+
+    /**
+     * Слой поверх меню для плашки оценки в углу. Отдельный от rootTable, потому что тот —
+     * прокручиваемый столбец по центру. Пустые места слоя касания не ловят (у Table
+     * childrenOnly), так что меню под ним работает.
+     */
+    private val rateCorner = VisTable().apply { setFillParent(true) }
+
+    /**
+     * Какой [RatePrompt.isVisible] был при последней сборке. Плашка гаснет посреди запуска
+     * (нажали её, отправили отчёт, авто-отправка краша на старте) — кадр сверяет и пересобирает.
+     */
+    private var rateBannerShown = false
+
     init {
+        stage.addActor(rateCorner)
         menuViewModel.onMapImportFailed = ::showImportFailed
         menuViewModel.renderSystem.mode = backgroundBudget.mode
         menuViewModel.startMenuSimulation()
@@ -117,9 +134,35 @@ class MenuScreen : VisDslScreen(
             }) { growX() }
             row()
 
+            rateBannerShown = RatePrompt.isVisible
+            if (!composeRateCorner(rateBannerShown) && rateBannerShown) {
+                rateBanner(rateBannerStyle, ::rateGame).growX().padTop(10f * uiDensity).padBottom(6f * uiDensity)
+                row()
+            }
+
             visLabel(text = GameVersion.NAME, font = game.mediumFont, textColor = STYLE_BEIGE_BLACK)
             row()
         }
+    }
+
+    private fun rateGame() = menuViewModel.handle(MenuIntent.RateGame)
+
+    /**
+     * Широкий экран — плашка оценки в правом нижнем углу, true. Узкий — false, и compose()
+     * ставит её под столбцом: в углу она закрыла бы кнопки. Пересобирается вместе с compose(),
+     * то есть и при смене размера, и при смене языка. [show] = false — угол пустой.
+     */
+    private fun composeRateCorner(show: Boolean): Boolean {
+        rateCorner.clearChildren()
+        if (!show) return false
+        val d = uiDensity
+        // Столбец меню ~190 dp по центру: плашке в 300 dp справа нужно ~2·(95 + 300 + 16) dp.
+        val inCorner = w >= CORNER_MIN_WIDTH_DP * d && w > h
+        if (inCorner) {
+            rateCorner.bottom().right().pad(16f * d)
+            rateCorner.rateBanner(rateBannerStyle, ::rateGame).width(CORNER_WIDTH_DP * d)
+        }
+        return inCorner
     }
 
     /**
@@ -181,6 +224,7 @@ class MenuScreen : VisDslScreen(
     }
 
     override fun dslRender(delta: Float) {
+        if (rateBannerShown != RatePrompt.isVisible) recompose()
         menuViewModel.updateFrame(checkNotNull(backgroundOptics))
         menuViewModel.moveCamera(camera, delta)
     }
@@ -215,5 +259,9 @@ class MenuScreen : VisDslScreen(
     private companion object {
         /** Тот же жёлтый, что у плашки «Экспериментальная версия» в кампании. */
         val IN_DEVELOPMENT = Color(1f, 0.88f, 0.3f, 1f)
+
+        /** Ширина плашки оценки в углу и наименьшая ширина экрана для угла, в dp. */
+        const val CORNER_WIDTH_DP = 300f
+        const val CORNER_MIN_WIDTH_DP = 830f
     }
 }

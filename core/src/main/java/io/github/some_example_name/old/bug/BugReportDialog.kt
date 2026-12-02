@@ -25,6 +25,7 @@ import io.github.some_example_name.old.core.ui.globalVisTable
 import io.github.some_example_name.old.core.ui.h
 import io.github.some_example_name.old.core.ui.makeStyledButton
 import io.github.some_example_name.old.core.ui.makeStyledNP
+import io.github.some_example_name.old.features.menu.RatePrompt
 import io.github.some_example_name.old.features.settings.GlobalSettings
 import io.github.some_example_name.old.core.ui.makeStyledTextField
 import io.github.some_example_name.old.core.ui.setupTitleSize
@@ -347,6 +348,8 @@ class BugReportDialog(
      */
     private fun markHandled(file: FileHandle) {
         if (kind == BugKind.CRASH) BugReports.clearPendingCrash(file)
+        // Игрок с отчётом — не тот, кого просить об оценке: счётчик 40 минут заново.
+        RatePrompt.onReport()
     }
 
     private fun save() {

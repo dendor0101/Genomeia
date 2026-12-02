@@ -42,6 +42,7 @@ import io.github.some_example_name.old.features.settings.UserPreferences
 import io.github.some_example_name.old.core.FileDropTarget
 import io.github.some_example_name.old.core.FileProvider
 import io.github.some_example_name.old.features.menu.MenuScreen
+import io.github.some_example_name.old.features.menu.RatePrompt
 import io.github.some_example_name.old.journal.SessionAttachments
 import io.github.some_example_name.old.systems.genomics.library.GenomeLibrary
 import kotlin.math.max
@@ -83,6 +84,8 @@ class MyGame(
         BugSession.start()
         // Звук и язык игрока: до первого экрана и до музыки, чтобы они стартовали с сохранёнными.
         UserPreferences.load()
+        // Плашка оценки решается один раз на запуск, по времени игры прошлых запусков.
+        RatePrompt.onLaunch()
         DIGameGlobalContainer.fileProvider = multiPlatformFileProvider
         DIGameGlobalContainer.game = this
         DISimulationContainer
@@ -189,6 +192,13 @@ class MyGame(
         super.render()
         BugOverlay.render()
         DevStartup.afterRender()
+        RatePrompt.onFrame(Gdx.graphics.deltaTime)
+    }
+
+    override fun pause() {
+        super.pause()
+        // Android может убить свёрнутую игру без dispose: секунды игры сохраняем здесь.
+        RatePrompt.flush()
     }
 
     override fun resize(width: Int, height: Int) {
@@ -253,6 +263,7 @@ class MyGame(
 
     override fun dispose() {
         SessionJournal.flush()
+        RatePrompt.flush()
         BugOverlay.dispose()
         currentMusic.dispose()
         screen.dispose()

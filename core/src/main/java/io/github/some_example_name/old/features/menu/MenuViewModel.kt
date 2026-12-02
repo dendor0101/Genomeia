@@ -139,6 +139,12 @@ sealed interface MenuIntent : GameCommand {
         override val name get() = "Exit"
     }
 
+    /** Плашка «Оцените на itch.io»: открыть окно оценки игры в браузере. */
+    @Serializable
+    data object RateGame : MenuIntent {
+        override val name get() = "RateGame"
+    }
+
     companion object {
         /** Кнопка нового мира: сид решается здесь, чтобы ехать в команде. */
         fun openWorldEditor(): OpenWorldEditor = OpenWorldEditor(WorldEditorIntent.newSeed().seed)
@@ -239,6 +245,12 @@ class MenuViewModel(
             is MenuIntent.Exit -> navigation.performCommand(GoExit)
 
             is MenuIntent.OpenCampaign -> navigation.performCommand(GoCampaign)
+
+            // Повтор бага браузер не открывает — как ссылки на экране «Об игре».
+            is MenuIntent.RateGame -> {
+                RatePrompt.onRated()
+                if (!BugReplay.isActive) Gdx.net.openURI(ITCH_RATE_URL)
+            }
         }
     }
 
@@ -382,6 +394,12 @@ class MenuViewModel(
 
     internal companion object {
         private const val TAG_MAPS = "MapImport"
+
+        /**
+         * Окно оценки на itch.io (та же ссылка, что «Rate this game» на странице игры). Без
+         * входа itch сначала просит войти в аккаунт: оценивать могут только вошедшие.
+         */
+        private const val ITCH_RATE_URL = "https://genomeia-project.itch.io/genomeia/rate?source=game"
         private const val SCENE_SEED = 12L
 
         /** Предел темпа фоновой сцены, см. [isSceneTickDue]. */
