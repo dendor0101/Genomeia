@@ -164,6 +164,8 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
     // --- выходы ---
     val particleCount: Int get() = call(100).toInt()
     val organismCount: Int get() = call(101).toInt()
+    /** Кусок тела частицы [i] (договор ABI 19); −1 — куски ещё не размечены. */
+    fun organismOfParticle(i: Int): Int = call(168, i).toInt()
     fun bodyFirst(body: Int): Int = call(102, body).toInt()
     fun bodyCount(body: Int): Int = call(103, body).toInt()
     fun isBodyAlive(body: Int): Boolean = call(106, body) != 0.0

@@ -1287,5 +1287,16 @@ class PhysicsWorld(
     val vy: FloatArray get() = state.vy
     val organismOf: IntArray get() = state.organismOf
     val organismCount: Int get() = state.organismCount
+
+    /**
+     * Кусок тела частицы [i]: связная компонента по живым связям (с временными связями роста). Одинаково у Kotlin и Rust
+     * — с движком Rust [organismOf] в зеркало не копируется, поэтому спрашивается мир Rust. −1 — номера ещё нет.
+     * Мост игры по нему снимает связь поперёк граней, концы которой разошлись по кускам (WorldPhysics, 03.12.2026).
+     */
+    fun organismOfParticle(i: Int): Int {
+        engine?.let { return it.organismOfParticle(i) }
+        val of = state.organismOf
+        return if (i in of.indices) of[i] else -1
+    }
     val meanLinkLength: Float get() = state.linkScale
 }

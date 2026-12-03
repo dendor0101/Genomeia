@@ -597,6 +597,7 @@ class WorldPhysics(
                     !world.isUnborn(first + ps) && !dead[first + ps]) world.activateFromParent(i, first + ps)
                 else world.activate(i)
                 onBorn(particleBase + slot, i)
+                detachBornAcrossPieces(organ, cell, i)
                 return
             }
             // Умершая в мире физики клетка заново не рождается (TODO к B2): у живой клетки игры
@@ -613,6 +614,46 @@ class WorldPhysics(
             // Присоска-чашка: хватка — её dragCoefficient (импульс 0..1, SuctionCup.doOnTick), каждый тик.
             world.setGrip(i, if (cellEntity.cellType[cell].toInt() == suctionCupType) particleEntity.dragCoefficient[particleBase + slot] else 0f)
             push(particleBase + slot, i)
+        }
+    }
+
+    /**
+     * СВЯЗЬ НОВОРОЖДЁННОЙ С ДРУГИМ КУСКОМ (отчёт 02.12.2026 с планшета Lenovo, «клетки растянуло»; решение автора 03.12:
+     * связь между кусками после разрыва уничтожать в любом случае, снимать в мосте).
+     *
+     * Клетка физики прирастает только к своему куску тела (BodyGrowth.activateCell): если тело уже порвалось и сосед
+     * по раскладке оказался в другом куске, ребро к нему не рождается, а снимается — без журнала разрывов
+     * (retireUnbornEdge), и игра о нём не узнаёт. Связь же игры с этим соседом новорождённая получила при делении — и
+     * жила между кусками: Whirligig на записи планшета рос, порвавшись, и три связи (клетки 18/20 ↔ 34/36) тянулись на
+     * 21 единицу — микроскоп рисовал по ним ткань через весь экран, а куски не сталкивались (areCellsLinked).
+     *
+     * Здесь, сразу после рождения в физике, связи новорождённой [cell] (частица [i]) с соседями из другого куска
+     * снимаются DELETE_LINK — тем же правилом, что у физики: кусок — PhysicsWorld.organismOfParticle (одинаково у Kotlin
+     * и Rust). Цена — соседи одной клетки на рождение.
+     */
+    private fun detachBornAcrossPieces(organ: Int, cell: Int, i: Int) {
+        val world = bridge.world
+        val piece = world.organismOfParticle(i)
+        if (piece < 0) return
+        val dead = world.state.cellDead
+        val first = bridge.particleOf(organ, 0)
+        val cellBase = organEntity.cellArenaBase[organ]
+        val capacity = organEntity.cellArenaCapacity[organ]
+        val links = cellEntity.cellLinks
+        val ids = cellEntity.cellLinkIds
+        val base = cell * CellEntity.MAX_LINKS_PER_CELL
+        val buffer = worldCommandsManager.worldCommandBuffer[0]
+        for (k in 0 until CellEntity.MAX_LINKS_PER_CELL) {
+            val other = links[base + k]
+            if (other < 0) break
+            val os = other - cellBase
+            if (os !in 0 until capacity) continue
+            val j = first + os
+            if (world.isUnborn(j) || dead[j]) continue
+            if (world.organismOfParticle(j) == piece) continue
+            val link = ids[base + k]
+            if (link < 0 || !linkEntity.isAlive[link]) continue
+            buffer.push(WorldCommandType.DELETE_LINK, link, linkEntity.getGeneration(link))
         }
     }
 
@@ -736,12 +777,15 @@ class WorldPhysics(
             if (sub >= 0) buffer.push(WorldCommandType.DELETE_SUBSTANCE, sub, substancesEntity.getGeneration(sub))
         }
         val dead = world.state.cellDead
+        tornOrgans.clear()
         for (k in 0 until edges) {
             val a = world.edgeDeathA(k); val b = world.edgeDeathB(k)
             // Связей у концов стало меньше — одиночная клетка получает сопротивление свободной.
             refreshDragAlive(a); refreshDragAlive(b)
-            if (dead[a] || dead[b]) continue
             val organ = organOf(a)
+            // Организм с разрывом (в том числе от гибели клетки) — его связи поперёк граней проверяются ниже.
+            if (organ >= 0 && !tornOrgans.contains(organ)) tornOrgans.add(organ)
+            if (dead[a] || dead[b]) continue
             if (organ < 0) continue
             val first = bridge.particleOf(organ, 0)
             val cellBase = organEntity.cellArenaBase[organ]
@@ -751,6 +795,50 @@ class WorldPhysics(
             if (link == -1 || !linkEntity.isAlive[link]) continue
             val l1 = linkEntity.links1[link]; val l2 = linkEntity.links2[link]
             if (!((l1 == cellA && l2 == cellB) || (l1 == cellB && l2 == cellA))) continue
+            buffer.push(WorldCommandType.DELETE_LINK, link, linkEntity.getGeneration(link))
+        }
+        // В порядке первого разрыва в журнале — порядок команд тот же у живой игры и повтора.
+        for (k in 0 until tornOrgans.size) detachSplitCrossingLinks(tornOrgans.getInt(k))
+    }
+
+    /** Организмы с разрывом в этом шаге (reportDeaths); их единицы, поиск по списку линейный. */
+    private val tornOrgans = IntArrayList()
+
+    /**
+     * СВЯЗЬ ПОПЕРЁК ГРАНЕЙ МЕЖДУ КУСКАМИ (отчёт 02.12.2026 с планшета Lenovo, «клетки растянуло»; решение автора 03.12:
+     * после разрыва такую связь уничтожать в любом случае, снимать в мосте).
+     *
+     * Связь поперёк граней раскладки (BakedLayout.crossingLinks) физика держит только временно, пока на неё не легла
+     * ткань, и снимает тихо, без журнала разрывов (TempLinks.kt); у тела, поставленного взрослым, её в физике нет вовсе.
+     * В игре она остаётся. Тело порвалось так, что концы такой связи оказались в разных кусках, — а игра всё ещё
+     * считала куски связанными: микроскоп тянул ткань по связи через весь экран (Whirligig, клетки 18/20 и 34/36,
+     * 21 единица), а куски не сталкивались между собой (areCellsLinked). Теперь такая связь снимается и в игре.
+     *
+     * Кусок — связная компонента физики по живым связям, с временными (PhysicsWorld.organismOfParticle): пока временная
+     * связь физики держит куски, они один кусок и связь в игре живёт. Цена — проход по связям поперёк граней одного
+     * организма (их десятки) на тик с разрывом в нём, не по миру.
+     */
+    private fun detachSplitCrossingLinks(organ: Int) {
+        if (!organEntity.hasArena(organ)) return
+        val crossing = organEntity.arenaLayout[organ]?.crossingLinks ?: return
+        if (crossing.isEmpty()) return
+        val world = bridge.world
+        val dead = world.state.cellDead
+        val alive = cellEntity.isAlive
+        val linkBase = organEntity.linkArenaBase[organ]
+        val cellBase = organEntity.cellArenaBase[organ]
+        val first = bridge.particleOf(organ, 0)
+        val buffer = worldCommandsManager.worldCommandBuffer[0]
+        for (k in crossing.indices) {
+            // Слот связи раскладки — слот связи в арене организма (LayoutBodies: связь k — слот k).
+            val link = linkBase + crossing[k]
+            if (!linkEntity.isAlive[link]) continue
+            val cellA = linkEntity.links1[link]; val cellB = linkEntity.links2[link]
+            if (!alive[cellA] || !alive[cellB]) continue
+            val a = first + (cellA - cellBase); val b = first + (cellB - cellBase)
+            if (dead[a] || dead[b]) continue
+            val pieceA = world.organismOfParticle(a)
+            if (pieceA < 0 || pieceA == world.organismOfParticle(b)) continue
             buffer.push(WorldCommandType.DELETE_LINK, link, linkEntity.getGeneration(link))
         }
     }
