@@ -314,6 +314,20 @@ tasks.register('growthCheck', JavaExec) {
           project.findProperty('ticks') ?: '1,5,20']
 }
 
+// Готовая сцена фона меню (assets/menu/scene.map): организмы растут заранее с опорой в позе
+// редактора, затем сцена грузится и живёт -check тиков с отчётом. См. MenuSceneBake.kt.
+//   gradlew :lwjgl3:menuSceneBake [-Pscene=docs/menu-scene/scene.txt] [-Pout=assets/menu/scene.map]
+tasks.register('menuSceneBake', JavaExec) {
+  group = 'verification'
+  description = 'Выращивает и записывает сцену фона главного меню'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.MenuSceneBakeKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('scene') ?: 'docs/menu-scene/scene.txt',
+          project.findProperty('out') ?: 'assets/menu/scene.map']
+}
+
 // Замер производительности настоящей игры: мир 256×256, сетка организмов одного генома. См. PerfCheck.kt.
 //   gradlew :lwjgl3:perfCheck -Pgenome="Burdock leaf" -Pcount=4 -Pterrain=1
 tasks.register('perfCheck', JavaExec) {

@@ -13,7 +13,7 @@ import io.github.some_example_name.render.RenderFrame
 import io.github.some_example_name.render.RenderMode
 import io.github.some_example_name.render.WorldRenderer
 
-/** Меню владеет своей оптикой. Рисуем весь мир в половинном разрешении, UI накладывается позже. */
+/** Меню владеет своей оптикой. Рисуем весь мир в половине разрешения экрана ([DIVISOR]), UI накладывается позже. */
 class MenuMicroscopeBackground(
     private val world: WorldRenderer,
     val budget: MenuBackgroundBudget = MenuBackgroundBudget()
@@ -32,8 +32,8 @@ class MenuMicroscopeBackground(
         val width = Gdx.graphics.backBufferWidth
         val height = Gdx.graphics.backBufferHeight
         if (width <= 0 || height <= 0) return
-        val w = (width+1)/2
-        val h = (height+1)/2
+        val w = (width+DIVISOR-1)/DIVISOR
+        val h = (height+DIVISOR-1)/DIVISOR
         val buffer = target?.takeIf { it.width == w && it.height == h } ?: run {
             target?.dispose()
             FrameBuffer(Pixmap.Format.RGBA8888,w,h,false).also {
@@ -63,7 +63,8 @@ class MenuMicroscopeBackground(
         blur.bind()
         buffer.colorBufferTexture.bind(0)
         blur.setUniformi("uScene",0)
-        blur.setUniformf("uStep",2.5f/w,2.5f/h)
+        // Шаг размытия — в пикселях экрана, а не текселях цели: на любом делителе фон размыт одинаково.
+        blur.setUniformf("uStep",BLUR_SCREEN_PX/width,BLUR_SCREEN_PX/height)
         quad.render(blur,GL20.GL_TRIANGLE_STRIP)
         if (measure) {
             gl.glFinish()
@@ -80,5 +81,20 @@ class MenuMicroscopeBackground(
         target?.dispose()
         quad.dispose()
         blur.dispose()
+    }
+
+    private companion object {
+        /**
+         * Во сколько раз цель микроскопа меньше экрана по стороне. Фон под кнопками всё равно
+         * размыт (шаг [BLUR_SCREEN_PX]), поэтому полное разрешение не нужно.
+         *
+         * Замер 03.12 (RTX 5070, окно 2560×1353, медиана семи кадров MenuBackgroundBudget, сцена
+         * меню 72×72): делитель 1 — 2.17 мс, 2 — 1.72, 3 — 1.63. На дискретной карте время почти
+         * не зависит от пикселей (число проходов). Треть автор отверг 04.12: «слишком не чётко».
+         */
+        const val DIVISOR = 2
+
+        /** Шаг выборок размытия 3×3 в пикселях экрана: прежние 2.5 текселя половинной цели. */
+        const val BLUR_SCREEN_PX = 5f
     }
 }

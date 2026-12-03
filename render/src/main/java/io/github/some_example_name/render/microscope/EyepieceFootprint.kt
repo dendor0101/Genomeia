@@ -28,7 +28,7 @@ internal class EyepieceFootprint : Disposable {
         // Gaussian passes can contribute diagonally, even on the smallest focus tier.
         val minScale = s.settings.layerScale * .5
         val guard = (sqrt(2.0)*16 + 6) / minScale + 16
-        val r = (.986 - .26*s.settings.vignette)*h + guard
+        val r = fieldEdge(s.settings.vignette)*min(w,h) + guard
         enabled = !s.settings.mask && s.settings.opticalView==0 && r < hypot(w*.5,h*.5)
         if(!enabled || (w==width && h==height && r==radius)) return
         width=w; height=h; radius=r
@@ -89,4 +89,17 @@ internal class EyepieceFootprint : Disposable {
     }
 
     override fun dispose() { if(buffer!=0)Gdx.gl.glDeleteBuffer(buffer) }
+
+    companion object {
+        /**
+         * Край поля окуляра в долях короткой стороны кадра, с запасом .006 на мягкий край — пара
+         * к `edge` в camera.frag. Раньше доля высоты: в портрете круг не виден вовсе, а на квадрате
+         * даже на максимуме виньетки (.72 высоты) едва задевал углы. Теперь до середины слайдера
+         * как прежде, к максимуму — .48 короткой стороны: край виден со всех сторон.
+         */
+        fun fieldEdge(vignette: Float): Double {
+            val v = vignette.toDouble()
+            return .986 - .26*v - .24*v*v*v
+        }
+    }
 }

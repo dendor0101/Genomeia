@@ -1,0 +1,25 @@
+# Черновик: кандидаты в фон меню по одному на клетку 24×24, без террейна — посмотреть каждого
+# в шейдере микроскопа (MenuScene, -Dgenomeia.menuScene/-Dgenomeia.menuView) и выбрать тех,
+# у кого нет артефактов. Не ассет:
+#   gradlew :lwjgl3:menuSceneBake -Pscene=docs/menu-scene/gallery.txt -Pout=<временный файл>
+size 96
+terrain 12 15 12
+clear 48 48 200
+settle 0
+check 1800
+organism docs/menu-scene/genomes/Chlamy0.genome 12 12
+organism docs/menu-scene/genomes/Volvox.genome 36 12
+organism docs/menu-scene/genomes/Ciliate0.genome 60 12
+organism docs/menu-scene/genomes/Amoeba.genome 84 12
+organism docs/menu-scene/genomes/Stentor.genome 12 36
+organism docs/menu-scene/genomes/Vorticella.genome 36 36
+organism docs/menu-scene/genomes/Rotifer.genome 60 36
+organism docs/menu-scene/genomes/Tardigrade.genome 84 36
+organism assets/genomes/Inchworm.genome 12 60
+organism assets/genomes/TorrentLarva.genome 36 60
+organism assets/genomes/PrimitiveAlgae.genome 60 60
+organism assets/genomes/Antestor.genome 84 60
+organism assets/genomes/Hypha.genome 12 84
+organism assets/genomes/Whirligig.genome 36 84
+organism assets/genomes/Hydrofin.genome 60 84
+organism assets/genomes/Tardigrade.genome 84 84

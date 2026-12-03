@@ -32,8 +32,8 @@ internal class OpticalEnvironment(commands:List<OpticalPass>,sources:(Int,Boolea
         // Outside the ocular field only the sensor floor, its tint and noise survive.
         // Skip slide/dirt reads there, preserving the original camera math in both paths.
         val base=original.removeRange(start,end)
-        val coordinate="vec2 s=(gl_FragCoord.xy-.5*uRes)/uRes.y; float rr=length(s);"
-        val edge="float edge=.98-.26*uVig;"
+        val coordinate="vec2 s=(gl_FragCoord.xy-.5*uRes)/min(uRes.x,uRes.y); float rr=length(s);"
+        val edge="float edge=.98-.26*uVig-.24*uVig*uVig*uVig;"
         val fieldMix="col=mix(vec3(.012,.011,.01),col,field);"
         check(coordinate in base && edge in base && fieldMix in base) { "Eyepiece post shader changed" }
         val source=base

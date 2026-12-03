@@ -46,6 +46,7 @@ levels-builtin/Synapse.json
 levels-builtin/Tail.json
 levels-builtin/TouchTrigger.json
 levels-builtin/Zygote.json
+menu/scene.map
 microscope/runtime/inclusions.rgba.gz
 microscope/runtime/noise.rgba.gz
 microscope/runtime/pipeline.json

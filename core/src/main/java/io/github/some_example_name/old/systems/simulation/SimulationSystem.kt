@@ -1,6 +1,7 @@
 package io.github.some_example_name.old.systems.simulation
 
 import com.badlogic.gdx.Gdx
+import io.github.some_example_name.old.systems.maps.MapSave
 import io.github.some_example_name.old.cells.Zygote
 import io.github.some_example_name.old.commands.WorldCommandsManager
 import io.github.some_example_name.old.commands.UserCommandManager
@@ -79,7 +80,7 @@ class SimulationSystem(
     val worldTerrainManager: WorldTerrainManager,
     /** Настройки мира: часть SimulationData в хэше мира. Перезапуск их не сбрасывает, см. WorldRules. */
     val worldRules: WorldRules
-) {
+) : MapSave.Host {
 
     private var simulationThread: Thread? = null
 
@@ -141,7 +142,7 @@ class SimulationSystem(
      * цикл обновления крутит несколько тиков подряд, не проверяя её, и снимок мог попасть
      * в середину следующего тика — координаты из одного, списки живых из другого.
      */
-    fun <T> betweenTicks(block: () -> T): T = tickLock.withLock(block)
+    override fun <T> betweenTicks(block: () -> T): T = tickLock.withLock(block)
 
     /**
      * Подождать, отпустив лок тика: окно уровня (Lua popup) держит поток симуляции, пока
@@ -446,7 +447,7 @@ class SimulationSystem(
         }
     }
 
-    fun dispose() {
+    override fun dispose() {
         gridManager.clearAll()
         entityList.forEach { it.clear() }
         // Пустой мир не должен отдавать уровню объём прошлого: следующий уровень
@@ -644,7 +645,7 @@ class SimulationSystem(
      * Мир записан в слот [slot]. Зовётся из сохранения между тиками (под тем же локом),
      * поэтому номер тика здесь точный.
      */
-    fun onWorldSaved(slot: String) {
+    override fun onWorldSaved(slot: String) {
         if (BugReplay.isActive) {
             BugReplay.onWorldSaveFinished(slot, simulationData.tickCounter)
         } else {

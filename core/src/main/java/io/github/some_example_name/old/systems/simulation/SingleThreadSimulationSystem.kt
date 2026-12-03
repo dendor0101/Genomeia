@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.systems.simulation
 
+import io.github.some_example_name.old.systems.maps.MapSave
 import io.github.some_example_name.old.commands.UserCommandManager
 import io.github.some_example_name.old.commands.WorldCommandsManager
 import io.github.some_example_name.old.entities.CellEntity
@@ -37,7 +38,13 @@ class SingleThreadSimulationSystem(
     val worldPhysics: WorldPhysics,
     val particlePhysicsSystem: ParticlePhysicsSystem,
     val entityList: List<Entity>
-) {
+) : MapSave.Host {
+
+    /** Фон меню тикает поток рендера: между тиками — это любой момент вне [updateTick]. */
+    override fun <T> betweenTicks(block: () -> T): T = block()
+
+    /** Фон меню не в журнале: отмечать сохранение некуда. */
+    override fun onWorldSaved(slot: String) = Unit
 
     fun updateTick() {
         simulationData.tickCounter++
@@ -86,7 +93,7 @@ class SingleThreadSimulationSystem(
         )
     }
 
-    fun dispose() {
+    override fun dispose() {
         gridManager.clearAll()
         entityList.forEach { it.clear() }
         simulationData.clear()

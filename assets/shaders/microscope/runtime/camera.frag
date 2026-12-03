@@ -68,13 +68,17 @@ void main(){
     col=mix(col,vec3(lmD),dm.g*.18)+dm.g*(uMode<.5?.025:.012);      // дымка: меньше цвета и контраста, лёгкая вуаль
     col= uMode<.5 ? col*(1.-dm.r) : col+dm.r*vec3(.05,.06,.08); }
 
-  vec2 s=(gl_FragCoord.xy-.5*uRes)/uRes.y; float rr=length(s);
+  // В долях короткой стороны кадра: круг окуляра одинаков в ландшафте и в портрете (по высоте
+  // он скрывал бы круг на телефоне стоймя). Край — EyepieceFootprint.fieldEdge, держать в паре.
+  vec2 s=(gl_FragCoord.xy-.5*uRes)/min(uRes.x,uRes.y); float rr=length(s);
   // неравномерная засветка конденсора: горячее пятно и слабое кольцо
   col*=1.+.08*uVig*(1.-smoothstep(0.,.55,length(s-vec2(-.06,.04))));
   col*=1.-.05*uVig*exp(-sq((rr-.40)/.07));
   // виньетка: мягкий спад и резкий край поля зрения окуляра
   col*=1.-uVig*.35*smoothstep(.15,.7,rr);
-  float edge=.98-.26*uVig;
+  // До середины слайдера — как прежде (.98-.26·v), к максимуму круг сжимается до .48 короткой
+  // стороны: тёмный край виден со всех четырёх сторон и на квадратном экране.
+  float edge=.98-.26*uVig-.24*uVig*uVig*uVig;
   float field=1.-smoothstep(edge-.022,edge+.006,rr);
   col=mix(vec3(.012,.011,.01),col,field);
   col=mix(col,col*vec3(1.03,1.,.92),uVig*smoothstep(edge-.25,edge,rr));

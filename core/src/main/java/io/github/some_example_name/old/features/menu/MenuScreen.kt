@@ -85,8 +85,8 @@ class MenuScreen : VisDslScreen(
         backgroundOptics = io.github.some_example_name.render.microscope.MenuMicroscopeBackground(
             DIGameGlobalContainer.worldRenderer, backgroundBudget)
         camera.setToOrtho(false, w, h)
-        camera.position.set(24f, 24f, 0f)
-        camera.zoom = 0.02f
+        camera.position.set(MenuScene.centerX, MenuScene.centerY, 0f)
+        MenuScene.fit(camera)
         camera.update()
     }
 

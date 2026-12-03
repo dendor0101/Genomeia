@@ -58,9 +58,10 @@ class MapSave(
     private val organEntity: OrganEntity,
     private val genomeManager: GenomeManager,
     private val simulationData: SimulationData,
-    private val simulationSystem: SimulationSystem,
+    private val simulationSystem: Host,
     private val worldPhysics: WorldPhysics,
-    private val worldRules: WorldRules,
+    /** null — мир без своих настроек (фон меню): rules.bin не пишется и при загрузке не читается. */
+    private val worldRules: WorldRules?,
     private val diContext: DIContext,
     /** Пересобрать сетку под размер загружаемого мира: у каждого мира он свой. */
     private val resizeWorld: (width: Int, height: Int) -> Unit
@@ -113,7 +114,7 @@ class MapSave(
             // Последним: запись уплотняет мир физики (номера его частиц), а сущности игры
             // номеров мира физики не хранят — им всё равно, до или после.
             entries[PHYSICS] = writeBytes { worldPhysics.encodeState(it) }
-            entries[RULES] = writeBytes { worldRules.encode(it) }
+            worldRules?.let { rules -> entries[RULES] = writeBytes { rules.encode(it) } }
         }
         return entries
     }
@@ -125,9 +126,15 @@ class MapSave(
      * Звать до старта потока симуляции. Если загрузить не вышло, мир остаётся пустым,
      * а не полузагруженным, и исключение уходит вызывающему.
      */
-    fun load(slot: String): WorldSpec? {
-        val entries = readArchive(SessionAttachments.attachMapBeforeLoad(slot))
-        val meta = decodeMeta(entries[META] ?: throw IllegalStateException("в мире $slot нет $META"))
+    fun load(slot: String): WorldSpec? = loadFile(SessionAttachments.attachMapBeforeLoad(slot))
+
+    /**
+     * [load] из любого файла мимо папки миров и приложений сессии — для готовой сцены фона
+     * меню (ассет, MenuScene): она не в журнале и в .bug не нужна.
+     */
+    fun loadFile(file: FileHandle): WorldSpec? {
+        val entries = readArchive(file)
+        val meta = decodeMeta(entries[META] ?: throw IllegalStateException("в мире ${file.name()} нет $META"))
 
         // Размер мира задаёт редактор карты, поэтому сетка подстраивается под сохранение,
         // а не наоборот. Поток симуляции ещё не запущен (см. контракт выше).
@@ -167,7 +174,9 @@ class MapSave(
         worldPhysics.decodeState(DataInputStream((entries[PHYSICS] ?: throw IllegalStateException("в мире нет $PHYSICS")).inputStream()))
         // Настройки мира — по ключам типов, после сущностей: «максимальная энергия» типа правит клетки.
         val rules = entries[RULES]
-        if (rules != null) worldRules.decode(DataInputStream(rules.inputStream())) else worldRules.reset()
+        if (worldRules != null) {
+            if (rules != null) worldRules.decode(DataInputStream(rules.inputStream())) else worldRules.reset()
+        }
 
         simulationData.tickCounter = meta.tickCounter
         simulationData.timeSimulation = meta.timeSimulation
@@ -403,20 +412,66 @@ class MapSave(
     private fun writeArchive(slot: String, entries: Map<String, ByteArray>) {
         val target = mapFile(slot)
         val temporary = GameFilePaths.child(mapsDir(), "$slot$EXTENSION.tmp")
-        MapFile.write(temporary.write(false, IO_BUFFER)).use { zip ->
-            // Массивы сущностей — это в основном нули и повторы, они жмутся и на самом
-            // быстром уровне, а лишние секунды на максимальном заметны при каждом сохранении.
-            zip.setLevel(Deflater.BEST_SPEED)
+        // Массивы сущностей — это в основном нули и повторы, они жмутся и на самом
+        // быстром уровне, а лишние секунды на максимальном заметны при каждом сохранении.
+        writeEntries(temporary, entries, Deflater.BEST_SPEED)
+        GameFilePaths.replaceFile(temporary.file(), target.file())
+    }
+
+    /**
+     * Записать мир сразу в [file] (сжатие [level]) — для сцены фона меню, которую собирает
+     * инструмент разработчика (MenuSceneBake): ей важен размер ассета, а не секунды записи.
+     */
+    fun saveFile(file: FileHandle, level: Int = Deflater.BEST_COMPRESSION) {
+        writeEntries(file, snapshot(file.nameWithoutExtension(), world = null, preview = null), level)
+    }
+
+    private fun writeEntries(file: FileHandle, entries: Map<String, ByteArray>, level: Int) {
+        MapFile.write(file.write(false, IO_BUFFER)).use { zip ->
+            zip.setLevel(level)
             for ((name, bytes) in entries) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(bytes)
                 zip.closeEntry()
             }
         }
-        GameFilePaths.replaceFile(temporary.file(), target.file())
+    }
+
+    /**
+     * Чем MapSave пользуется у симуляции мира. Основной мир — SimulationSystem (лок тика,
+     * отметка сохранения в журнал); фон меню — SingleThreadSimulationSystem: его тикает поток
+     * рендера, а в журнал он не пишется.
+     */
+    interface Host {
+        fun <T> betweenTicks(block: () -> T): T
+        fun onWorldSaved(slot: String)
+        fun dispose()
     }
 
     companion object {
+        /**
+         * Сущности мира под их именами в сохранении — один список на основной мир и фон меню.
+         * Имена — это имена файлов в архиве, их нельзя менять и брать из имён классов:
+         * минификатор переименует классы, и старые сохранения перестанут читаться.
+         */
+        fun namedEntities(
+            organs: OrganEntity, particles: Entity, neurals: NeuralEntity, specialModData: Entity,
+            specials: Entity, cells: CellEntity, links: Entity, neuralLinks: Entity, triangles: Entity,
+            pheromones: Entity, substances: Entity
+        ): List<Pair<String, Entity>> = listOf(
+            "organs" to organs,
+            "particles" to particles,
+            "neurals" to neurals,
+            "specialModData" to specialModData,
+            "specials" to specials,
+            "cells" to cells,
+            "links" to links,
+            "neuralLinks" to neuralLinks,
+            "triangles" to triangles,
+            "pheromones" to pheromones,
+            "substances" to substances
+        )
+
         /** Сторона квадратного превью в пикселях: его показывают в маленьком окошке списка. */
         const val PREVIEW_SIZE = 128
 
