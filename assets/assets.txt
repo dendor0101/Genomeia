@@ -1,7 +1,8 @@
 body-export.txt
 button.png
+fonts/GenomeiaSans.ttf
+fonts/OFL.txt
 fonts/Roboto-Regular.ttf
-fonts/Rubik-Regular.ttf
 genomes/Antestor.genome
 genomes/Burdock leaf.genome
 genomes/Controlled Glist.genome
@@ -99,8 +100,18 @@ sounds/pik3.mp3
 sounds/pik4.mp3
 sounds/pik5.mp3
 ui/i18n/MyBundle.properties
+ui/i18n/MyBundle_de.properties
 ui/i18n/MyBundle_es.properties
+ui/i18n/MyBundle_fr.properties
 ui/i18n/MyBundle_id.properties
+ui/i18n/MyBundle_it.properties
+ui/i18n/MyBundle_ja.properties
+ui/i18n/MyBundle_ko.properties
+ui/i18n/MyBundle_pl.properties
+ui/i18n/MyBundle_pt.properties
 ui/i18n/MyBundle_ru.properties
+ui/i18n/MyBundle_tr.properties
+ui/i18n/MyBundle_vi.properties
+ui/i18n/MyBundle_zh.properties
 ui/ton-qr.png
 ui/trc-20-qr.png

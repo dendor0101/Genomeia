@@ -206,8 +206,9 @@ JDK 21. Если `JAVA_HOME` не задан — взять JBR из Android Stu
   и отвергнутыми вариантами. Это культура проекта; при рефакторинге такие комментарии не терять.
 - Не раздувать гигантские файлы (`RealBodyDemo` ~6.9k строк, `BoundaryContacts` ~2.4k):
   новое — в новые файлы.
-- Тексты UI — только через `I18NBundle`. Новый ключ сразу во все четыре
-  `assets/ui/i18n/MyBundle*.properties` (en по умолчанию, ru, es, id).
+- Тексты UI — только через `I18NBundle`. Новый ключ сразу во все
+  `assets/ui/i18n/MyBundle*.properties` (en по умолчанию; список языков — `GameLanguages`,
+  потерянный ключ и букву без шрифта ловит `I18nBundleCompletenessTest`, шрифт — docs/fonts.md).
 - UI — VisUI и DSL из `core/ui/VisCompose.kt`; экран = Screen + ViewModel + Intent.
 - Отладочные `dbg*` и переменные окружения стендов (`PR_*`, `RB_*`, `PERF_*`) убирать только
   после подтверждения пользователя (`TODO.md`, раздел 5).
