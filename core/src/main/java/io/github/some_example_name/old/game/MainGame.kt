@@ -72,6 +72,7 @@ class MyGame(
         "ost/track5.ogg",
         "ost/track6.ogg"
     )
+    private val FIRST_LAUNCH_TRACK = "ost/track5.ogg" // Purple void
 
     lateinit var currentMusic: Music
     private val trackQueue = mutableListOf<String>()
@@ -188,6 +189,12 @@ class MyGame(
 
         openKeyBoardListenerGlobal = openKeyBoardListener
         shuffleTracks()
+        // Самый первый запуск начинается с Purple void (выбор автора 04.12), остальные пять
+        // идут за ним в случайном порядке, дальше очередь перемешивается как всегда.
+        if (UserPreferences.takeFirstLaunchTrack()) {
+            trackQueue.remove(FIRST_LAUNCH_TRACK)
+            trackQueue.add(0, FIRST_LAUNCH_TRACK)
+        }
         playNextTrack()
         BugSession.afterContainers()
         setScreen(MenuScreen())

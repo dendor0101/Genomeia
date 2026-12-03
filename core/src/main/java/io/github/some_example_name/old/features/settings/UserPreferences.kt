@@ -30,6 +30,7 @@ object UserPreferences {
     private const val SHOW_HINTS = "show_hints"
     private const val SHOW_DEBUG_INFO = "show_debug_info"
     private const val GPU_PHYSICS = "gpu_physics"
+    private const val FIRST_TRACK_PLAYED = "first_track_played"
 
     private val prefs by lazy { Gdx.app.getPreferences(NAME) }
 
@@ -49,6 +50,19 @@ object UserPreferences {
         prefs.putBoolean(SCREENSHOT_PROMPT, false)
         prefs.flush()
     }
+    /**
+     * true один раз за всю жизнь установки: при первом запуске музыка начинается с выбранного
+     * трека, дальше — как обычно, случайно. Отметку ставим сразу, а не после трека: игрок, закрывший
+     * игру на середине, во второй раз услышит уже случайный порядок. При повторе бага — false и
+     * без записи: порядок музыки на мир не влияет, а настройки разработчика трогать нельзя.
+     */
+    fun takeFirstLaunchTrack(): Boolean {
+        if (BugReplay.isActive || prefs.getBoolean(FIRST_TRACK_PLAYED, false)) return false
+        prefs.putBoolean(FIRST_TRACK_PLAYED, true)
+        prefs.flush()
+        return true
+    }
+
     private val optical by lazy {
         OpticalPreferences({Gdx.app.getPreferences("genomeia-optical")},{BugReplay.isActive},{prefs})
     }
