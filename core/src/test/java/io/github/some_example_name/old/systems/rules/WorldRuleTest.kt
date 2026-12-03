@@ -3,6 +3,7 @@ package io.github.some_example_name.old.systems.rules
 import io.github.some_example_name.old.cells.base.CellPalette
 import io.github.some_example_name.old.cells.base.CellTypes
 import io.github.some_example_name.old.core.GlobalSimulationSettings
+import io.github.some_example_name.old.features.settings.GameLanguages
 import io.github.some_example_name.old.physics.bridge.WorldPhysics
 import java.io.File
 import java.util.Properties
@@ -92,16 +93,15 @@ class WorldRuleTest {
 
         // Тесты :core запускаются из каталога core.
         val files = File("../assets/ui/i18n").listFiles { f -> f.name.startsWith("MyBundle") && f.extension == "properties" }.orEmpty()
-        assertEquals(4, files.size, "ожидались четыре языка")
+        assertEquals(GameLanguages.ALL.size, files.size, "ожидались все языки из GameLanguages")
         for (file in files) {
             val bundle = Properties().apply { file.reader(Charsets.UTF_8).use { load(it) } }
             for (key in keys) {
                 val text = bundle.getProperty(key)
                 assertTrue(!text.isNullOrBlank(), "${file.name}: нет $key")
-                // Шрифт игры — латиница-1 и кириллица (MyGame): длинного тире, стрелок и т. п. в нём нет.
-                val missing = text.filter { c -> c.code > 0xFF && c.code !in 0x400..0x45F }
-                assertTrue(missing.isEmpty(), "${file.name}: $key — знаков нет в шрифте: $missing")
             }
         }
+        // Что каждая буква есть в шрифте игры, сверяет I18nBundleCompletenessTest по самому файлу
+        // шрифта (до 03.12 здесь был фильтр «латиница-1 и кириллица» — набор прежнего шрифта).
     }
 }

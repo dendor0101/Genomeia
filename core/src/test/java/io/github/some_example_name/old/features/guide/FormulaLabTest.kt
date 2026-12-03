@@ -2,6 +2,7 @@ package io.github.some_example_name.old.features.guide
 
 import io.github.some_example_name.old.cells.base.CellPalette
 import io.github.some_example_name.old.cells.base.FormulaGroup
+import io.github.some_example_name.old.features.settings.GameLanguages
 import java.io.File
 import java.util.Properties
 import kotlin.test.Test
@@ -48,9 +49,8 @@ class FormulaLabTest {
                 "guide.formulas.pulseValue", "guide.formulas.snn.title", "guide.formulas.snn.text") +
             FormulaGroup.entries.flatMap { listOf("guide.formulas.group.${it.name.lowercase()}", "guide.formulas.group.${it.name.lowercase()}.text") } +
             listOf("synapse.memory", "synapse.inhibitory", "synapse.inhibitory.hint", "synapse.learningRate", "synapse.decayRate.hint")
-        val dir = File("../assets/ui/i18n")
-        for (name in listOf("MyBundle", "MyBundle_ru", "MyBundle_es", "MyBundle_id")) {
-            val props = Properties().apply { File(dir, "$name.properties").reader(Charsets.UTF_8).use(::load) }
+        for (name in GameLanguages.ALL.map { it.bundleFile }) {
+            val props = Properties().apply { File("../assets", name).reader(Charsets.UTF_8).use(::load) }
             val missing = keys.filterNot(props::containsKey)
             assertTrue(missing.isEmpty(), "$name: нет ${missing.joinToString()}")
         }

@@ -246,12 +246,11 @@ class SettingsScreen : VisDslScreen(
     fun VisTable.language() {
         val languages = viewModel.getAvailableLanguages()
 
-        val displayNames = languages.map { locale ->
-            locale.getDisplayName(locale).replaceFirstChar { it.uppercase() }
-        }.toTypedArray()
+        val displayNames = languages.map { it.nativeName }.toTypedArray()
 
         val currentIndex = languages.indexOfFirst {
-            it.language == DIGameGlobalContainer.currentLocale.language
+            // Через Locale, а не по тегу: на Android Locale("id").language == "in".
+            it.locale.language == DIGameGlobalContainer.currentLocale.language
         }.coerceAtLeast(0)
 
         // SelectBox — оставляем nested, если планируешь туда ещё что-то
@@ -261,7 +260,7 @@ class SettingsScreen : VisDslScreen(
                 selectedIndex = currentIndex,
                 onChange = { _, index ->
                     // recompose() дёрнет сама ViewModel через onLanguageChanged.
-                    viewModel.handle(SettingsIntent.SetLanguage(languages[index].toLanguageTag()))
+                    viewModel.handle(SettingsIntent.SetLanguage(languages[index].tag))
                 }
             ) {
                 expandX().fillX().padTop(16.dp())

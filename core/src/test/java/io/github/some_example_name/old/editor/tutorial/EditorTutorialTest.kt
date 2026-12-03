@@ -9,6 +9,7 @@ import io.github.some_example_name.old.editor.undo_redo_commands.DivideCellComma
 import io.github.some_example_name.old.editor.undo_redo_commands.EditorHarness
 import io.github.some_example_name.old.editor.undo_redo_commands.baseGenome
 import io.github.some_example_name.old.editor.undo_redo_commands.cellAt
+import io.github.some_example_name.old.features.settings.GameLanguages
 import io.github.some_example_name.old.systems.genomics.genome.Action
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import java.io.File
@@ -172,9 +173,8 @@ class EditorTutorialTest {
         val keys = TutorialSteps.all.flatMap { step ->
             listOf("tutorial.${step.id}.title", "tutorial.${step.id}.text") + step.tasks.map { "tutorial.task.${it.id}" }
         }.toSet() + "tutorial.tasks"
-        val dir = File("../assets/ui/i18n")
-        for (name in listOf("MyBundle", "MyBundle_ru", "MyBundle_es", "MyBundle_id")) {
-            val props = Properties().apply { File(dir, "$name.properties").reader(Charsets.UTF_8).use(::load) }
+        for (name in GameLanguages.ALL.map { it.bundleFile }) {
+            val props = Properties().apply { File("../assets", name).reader(Charsets.UTF_8).use(::load) }
             val missing = keys.filterNot(props::containsKey)
             assertTrue(missing.isEmpty(), "$name: нет ${missing.joinToString()}")
         }

@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.levels.editor
 
+import io.github.some_example_name.old.features.settings.GameLanguages
 import java.io.File
 import java.util.Properties
 import kotlin.test.Test
@@ -35,7 +36,7 @@ class BuiltinLevelsTest {
     @Test
     fun `у каждого встроенного уровня есть название во всех бандлах`() {
         val bundles = File(assets, "ui/i18n").listFiles { f -> f.name.startsWith("MyBundle") && f.extension == "properties" }.orEmpty()
-        assertEquals(4, bundles.size, "бандлов: ${bundles.map { it.name }}")
+        assertEquals(GameLanguages.ALL.size, bundles.size, "бандлов: ${bundles.map { it.name }}")
         for (bundle in bundles) {
             val props = Properties().apply { bundle.reader(Charsets.UTF_8).use(::load) }
             for (name in levels.keys) {
