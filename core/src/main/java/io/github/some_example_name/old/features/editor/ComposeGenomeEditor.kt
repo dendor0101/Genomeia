@@ -1,5 +1,8 @@
 package io.github.some_example_name.old.features.editor
 
+import io.github.some_example_name.old.editor.tutorial.EditorTutorial
+import io.github.some_example_name.old.editor.tutorial.TutorialSkill
+import io.github.some_example_name.old.editor.tutorial.TutorialTargets
 import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.scenes.scene2d.ui.Container
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
@@ -9,6 +12,7 @@ import com.kotcrab.vis.ui.widget.VisTable
 import io.github.some_example_name.old.core.ui.makeStyledIconButton
 import io.github.some_example_name.old.core.ui.setupTitleSize
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.features.simulation.HudIcons
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
@@ -85,6 +89,28 @@ class ComposeGenomeEditor {
     /** Собранная вёрстка: при пересборке (смена размера окна) старая снимается со сцены. */
     private var rootTable: Actor? = null
 
+    /** Обучение, если редактор открыт им: по нему гаснут кнопки ещё не показанных умений (TutorialGate.kt). */
+    var tutorial: EditorTutorial? = null
+
+    /** Кнопки и умения, которых они требуют. Пересобирается с вёрсткой; окно «Меню» дописывает свои. */
+    private val gated = ArrayList<Pair<Actor, TutorialSkill>>()
+
+    /** Кнопка требует умения [skill]; [target] — имя, по которому её подсвечивает обучение (TutorialTargets). */
+    private fun <T : Actor> T.gate(skill: TutorialSkill, target: String? = null): T {
+        gated += this to skill
+        if (target != null) name = target
+        return this
+    }
+
+    /** Погасить кнопки умений, которых обучение ещё не показало; вне обучения доступно всё. */
+    fun applyTutorialGate() {
+        val tutorial = tutorial
+        for ((actor, skill) in gated) actor.setTutorialLocked(tutorial != null && !tutorial.allows(skill))
+    }
+
+    /** «Отменить» / «Повторить» доступны обучением (их ещё гасит пустая история — GenomeEditorScreen.render). */
+    val undoAllowed: Boolean get() = tutorial?.allows(TutorialSkill.UNDO) != false
+
     fun composeGenomeEditor(
         stage: Stage,
         editorSimulationSystem: EditorSimulationSystem,
@@ -98,41 +124,47 @@ class ComposeGenomeEditor {
         rootTable?.remove()
         textures.forEach { it.dispose() }
         textures.clear()
+        gated.clear()
         val rootTable = globalVisTable {
             setFillParent(true)
 
             val compact = stage.width < 820.dp() || stage.height < 540.dp()
-            val tools: VisTable.() -> Unit = {
+            // «Назад» всегда на экране, а не в окне «Меню» узкой вёрстки: выход искать в меню неудобно (отзыв тестера
+            // 02.12.2026 с Galaxy Fold).
+            val back: VisTable.() -> Unit = {
                 visLeftArrowButton(onClick = {
                     stage.saveDialog(isGoToMenu = true, genomeName = editorSimulationSystem.getGenome().name, editorLogicSystem)
                 }).hint(bundle.get("editor.hint.back"))
-
+            }
+            val tools: VisTable.() -> Unit = {
                 visTextButton(bundle.get("button.saveGenome"), onClick = {
                     stage.saveDialog(isGoToMenu = false, genomeName = editorSimulationSystem.getGenome().name, editorLogicSystem)
-                }).hint(bundle.get("editor.hint.save"))
+                }).hint(bundle.get("editor.hint.save")).gate(TutorialSkill.SAVE, TutorialTargets.SAVE)
 
                 visTextButton(bundle.get("button.neuralLinkColor"), onClick = {
                     stage.colorPickerDialog(
                         initColor = linkColor,
                         onFinished = { editorLogicSystem.putUiCommand(SetNeuralLinkColor(Color.rgba8888(it))) }
                     )
-                }).hint(bundle.get("editor.hint.linkColor"))
+                }).hint(bundle.get("editor.hint.linkColor")).gate(TutorialSkill.LINK_COLOR, TutorialTargets.LINK_COLOR)
 
                 visTextButton(bundle.get("button.symmetry"), onClick = {
                     SymmetryDialog(
                         current = symmetryManager.symmetryMode,
                         onApply = { editorLogicSystem.putUiCommand(SetSymmetry(it)) }
                     ).show(stage)
-                }).hint(bundle.get("editor.hint.symmetry"))
+                }).hint(bundle.get("editor.hint.symmetry")).gate(TutorialSkill.SYMMETRY)
 
-                if (Gdx.app.type == Application.ApplicationType.Android) {
+                // Кнопки для пальца: на ПК то же делают Ctrl и правая кнопка мыши. По вводу, а не по типу приложения —
+                // в вебе на телефоне и на iOS они нужны так же, как на Android (о них говорит обучение).
+                if (PlatformTuning.isTouchUi) {
                     visToggleButton(
                         text = bundle.get("button.neural-linking"),
                         checked = isNeuralLinking,
                         onCheckedChange = {
                             editorLogicSystem.putUiCommand(SetNeuralLinking(it))
                         }
-                    ).hint(bundle.get("editor.hint.neuralLinking"))
+                    ).hint(bundle.get("editor.hint.neuralLinking")).gate(TutorialSkill.NEURAL_LINKS, TutorialTargets.NEURAL)
 
                     visToggleButton(
                         text = bundle.get("button.performLastAction"),
@@ -140,7 +172,7 @@ class ComposeGenomeEditor {
                         onCheckedChange = {
                             editorLogicSystem.putUiCommand(SetRepeatLastAction(it))
                         }
-                    ).hint(bundle.get("editor.hint.repeatLast"))
+                    ).hint(bundle.get("editor.hint.repeatLast")).gate(TutorialSkill.REPEAT, TutorialTargets.REPEAT)
                 }
 
             }
@@ -174,17 +206,20 @@ class ComposeGenomeEditor {
                 }
             })
             options.hint(bundle.get("debugOptions.hint"))
+            options.gate(TutorialSkill.OPTIONS)
             // Квадрат 48 dp своим размером: в ряду кнопок (visFlowRow) ячейке размер не задать.
             val optionsBox = Container(options).size(48.dp())
 
             visTable({ growX().pad(4.dp(), 4.dp(), 4.dp(), 56.dp()) }) {
                 if (compact) {
+                    back()
                     visTextButton(bundle.get("button.menu"), onClick = {
                         val column = VisTable()
                         val source = VisTable().apply(tools)
                         for (actor in source.children.toList()) {
                             column.add(actor).minWidth(0f).growX().pad(2.dp()).row()
                         }
+                        applyTutorialGate()
                         val viewport = stage.viewport
                         val dialog = object : VisDialog(bundle.get("button.menu")) {
                             override fun getPrefWidth() = minOf(viewport.worldWidth - 8.dp(), 400.dp())
@@ -207,6 +242,7 @@ class ComposeGenomeEditor {
                     // переносится вместе с остальными. Отдельной ячейкой после ряда она всегда
                     // уходила на новую строку: visFlowRow закрывает каждую свою строку row().
                     visFlowRow(maxWidth = stage.width - 128.dp()) {
+                        back()
                         tools()
                         add(optionsBox)
                     }
@@ -232,7 +268,7 @@ class ComposeGenomeEditor {
 
                 undoButton = visTextButton(bundle.get("button.undo"), onClick = {
                     editorLogicSystem.putUiCommand(CtrlZ)
-                }).hint(bundle.get("editor.hint.undo"))
+                }).hint(bundle.get("editor.hint.undo")).gate(TutorialSkill.UNDO, TutorialTargets.UNDO)
 
                 tickLabel = visLabel(text = "${bundle.get("button.tick")}0", textColor = Color.WHITE, align = Align.center) {
                     expandX().fillX()
@@ -241,7 +277,7 @@ class ComposeGenomeEditor {
 
                 redoButton = visTextButton(bundle.get("button.redo"), onClick = {
                     editorLogicSystem.putUiCommand(CtrlY)
-                }).hint(bundle.get("editor.hint.redo"))
+                }).hint(bundle.get("editor.hint.redo")).gate(TutorialSkill.UNDO, TutorialTargets.REDO)
             }
 
             row()
@@ -256,11 +292,11 @@ class ComposeGenomeEditor {
 
                 visTextButton("<<", onClick = {
                     editorLogicSystem.putUiCommand(GoToStartOfTimeLine)
-                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineStart"))
+                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineStart")).gate(TutorialSkill.TIMELINE)
 
                 visTextButton("<", onClick = {
                     editorLogicSystem.putUiCommand(PrevTickButtonTap)
-                }) { width(48.dp()) }.hint(bundle.get("editor.hint.prevStage"))
+                }) { width(48.dp()) }.hint(bundle.get("editor.hint.prevStage")).gate(TutorialSkill.TIMELINE, TutorialTargets.PREV_STAGE)
 
                 timeSlider = visSlider(
                     min = 0f,
@@ -276,19 +312,20 @@ class ComposeGenomeEditor {
                     }
                 ) {
                     minWidth(0f).growX()
-                }.hint(bundle.get("editor.hint.timeline"))
+                }.hint(bundle.get("editor.hint.timeline")).gate(TutorialSkill.TIMELINE)
 
                 visTextButton(">", onClick = {
                     editorLogicSystem.putUiCommand(NextTickButtonTap)
-                }) { width(48.dp()) }.hint(bundle.get("editor.hint.nextStage"))
+                }) { width(48.dp()) }.hint(bundle.get("editor.hint.nextStage")).gate(TutorialSkill.TIMELINE, TutorialTargets.NEXT_STAGE)
 
                 visTextButton(">>", onClick = {
                     editorLogicSystem.putUiCommand(GoToEndOfTimeLine)
-                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineEnd"))
+                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineEnd")).gate(TutorialSkill.TIMELINE, TutorialTargets.END)
             }
         }
         // Под окнами, а не поверх: при пересборке на открытый диалог вёрстка не ложится.
         stage.root.addActorAt(0, rootTable)
         this.rootTable = rootTable
+        applyTutorialGate()
     }
 }

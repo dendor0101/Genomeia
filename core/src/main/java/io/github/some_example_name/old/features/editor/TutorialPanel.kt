@@ -9,7 +9,9 @@ import com.kotcrab.vis.ui.widget.VisTable
 import com.kotcrab.vis.ui.widget.VisTextButton
 import io.github.some_example_name.old.core.DIGameGlobalContainer.bundle
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.ui.STYLE_BEIGE
+import io.github.some_example_name.old.core.ui.boldMarkup
 import io.github.some_example_name.old.core.ui.dp
 import io.github.some_example_name.old.core.ui.h
 import io.github.some_example_name.old.core.ui.hint
@@ -79,13 +81,16 @@ class TutorialPanel(
             pad(6.dp())
             visScrollPane({ width(panelWidth).minHeight(0f).growY() }, scrollingDisabledX = true) {
                 top()
-                defaults().left().width(panelWidth - 16.dp())
+                // Отступ слева: прокрутка режет по краю содержимого, и у «О» в «Обучение» мелким шрифтом срезался
+                // край глифа (отзыв автора 03.12.2026).
+                padLeft(4.dp())
+                defaults().left().width(panelWidth - 20.dp())
                 visLabel(bundle.format("tutorial.progress", tutorial.stepIndex + 1, tutorial.steps.size),
                     textColor = MUTED, font = game.mediumFont).setWrap(true)
                 row()
                 visLabel(bundle.get("tutorial." + step.id + ".title"), font = game.largeFont).setWrap(true)
                 row()
-                visLabel(bundle.get("tutorial." + step.id + ".text")).setWrap(true)
+                visLabel(boldMarkup(platformText("tutorial." + step.id + ".text"))).setWrap(true)
                 row()
                 tasks = visTable { }
             }
@@ -112,7 +117,7 @@ class TutorialPanel(
 
                 step.tasks.forEachIndexed { i, task ->
                     val done = tutorial.isDone(i)
-                    val text = bundle.format("tutorial.task.${task.id}", tutorial.progress(i), task.target)
+                    val text = boldMarkup(platformFormat("tutorial.task.${task.id}", tutorial.progress(i), task.target))
                     visLabel(
                         (if (done) "+ " else "- ") + text,
                         textColor = if (done) DONE else STYLE_BEIGE
@@ -132,6 +137,7 @@ class TutorialPanel(
                 if (tutorial.isLastStep) onFinish() else onNext()
             }
         ) { padTop(4.dp()).width(panelWidth).expandX().right() }
+        next.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.NEXT_STEP
         next.isDisabled = !tutorial.isStepDone
         if (next.isDisabled) next.hint(bundle.get("tutorial.next.locked"))
 
@@ -165,6 +171,21 @@ class TutorialPanel(
             return root.hit(point.x, point.y, touchable)
         }
     }
+
+    /**
+     * Текст для своего ввода: на сенсорном экране — вариант `<ключ>.touch`, если он есть, иначе общий (он же — для ПК).
+     * Отзыв тестера 02.12.2026: на телефоне указания «На ПК: …» только сбивали. В вебе ввод определяет браузер
+     * (PlatformTuning.isTouchUi).
+     */
+    private fun platformKey(key: String): String {
+        if (!PlatformTuning.isTouchUi) return key
+        val touch = "$key.touch"
+        return if (runCatching { bundle.get(touch) }.isSuccess) touch else key
+    }
+
+    private fun platformText(key: String): String = bundle.get(platformKey(key))
+
+    private fun platformFormat(key: String, vararg args: Any): String = bundle.format(platformKey(key), *args)
 
     private companion object {
         val BACKGROUND = Color(0.08f, 0.09f, 0.10f, 0.88f)

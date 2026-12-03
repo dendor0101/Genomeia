@@ -104,7 +104,8 @@ object TutorialSteps {
             "camera", listOf(
                 Actions("camera_pan", 1) { it is PanScreen && DIGenomeEditorContainer.isDruggingCamera },
                 Actions("camera_zoom", 1) { it is ZoomCamera },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.CAMERA)
         ),
 
         // Время — раньше деления: на стадии 0 зигота уже делится (getEmptyGenome), и
@@ -115,44 +116,58 @@ object TutorialSteps {
                     (it is NextTickButtonTap || it is GoToEndOfTimeLine || it is TimeSlider) &&
                         DIGenomeEditorContainer.currentTick > 0
                 },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.TIMELINE)
         ),
 
-        TutorialStep("first_divide", listOf(Edits("divide_any", 1) { c, _ -> isDivide(c) })),
+        TutorialStep("first_divide", listOf(Edits("divide_any", 1) { c, _ -> isDivide(c) }), setOf(TutorialSkill.DIVIDE)),
 
-        TutorialStep("divide_leaf", listOf(Edits("divide_leaf", 5) { c, _ -> isDivide(c, LEAF) })),
+        // Три, а не пять (автор, 03.12.2026): шаг ведёт подсветкой по накатанной, пять одинаковых делений — лишнее.
+        TutorialStep("divide_leaf", listOf(Edits("divide_leaf", 3) { c, _ -> isDivide(c, LEAF) })),
 
         TutorialStep(
             "repeat", listOf(
                 // Правый клик (на телефоне — нажатие в режиме «повторить») повторяет прошлую правку.
-                Edits("repeat_last", 3) { _, cause -> cause is TapScreen && !cause.isLeft && !cause.isCtrl }
-            )
+                // Пять (автор, 03.12.2026): повтор и нужен там, где действий много.
+                Edits("repeat_last", 5) { _, cause -> cause is TapScreen && !cause.isLeft && !cause.isCtrl }
+            ),
+            unlocks = setOf(TutorialSkill.REPEAT)
         ),
 
-        TutorialStep("move", listOf(Edits("move_cell", 1) { c, _ -> c is MoveCellCommand })),
+        // Текст шага рассказывает и о кнопке «Симметрия».
+        TutorialStep("move", listOf(Edits("move_cell", 1) { c, _ -> c is MoveCellCommand }), setOf(TutorialSkill.MOVE, TutorialSkill.SYMMETRY)),
 
         TutorialStep(
             "undo", listOf(
                 Actions("undo", 1) { it is CtrlZ },
                 Actions("redo", 1) { it is CtrlY },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.UNDO)
         ),
 
         TutorialStep(
             "mutate", listOf(
                 Edits("mutate_leaf_fat", 2) { c, _ ->
                     c is MutateCellCommand && c.action.cellType == FAT && c.clickedCell.actual?.cellType == LEAF
-                }
-            )
+                },
+                // Мутация видна на следующей стадии: туда и ведёт шаг (автор, 03.12.2026).
+                seeResult(),
+            ),
+            unlocks = setOf(TutorialSkill.MUTATE)
         ),
 
-        TutorialStep("color", listOf(Edits("cell_color", 1) { c, _ -> changesColor(c) })),
+        TutorialStep("color", listOf(Edits("cell_color", 1) { c, _ -> changesColor(c) }, seeResult()), setOf(TutorialSkill.CELL_COLOR)),
 
         TutorialStep(
             "remove", listOf(
                 Edits("remove_cell", 1) { c, _ -> c is RemoveCellCommand },
                 Edits("cancel_mutation", 1) { c, _ -> c is CancelMutationCommand },
-            )
+                // Удаление и отмена делаются на ранних стадиях; итог виден в конце (автор, 03.12.2026).
+                Actions("go_to_end", 1, afterOthers = true) {
+                    it is GoToEndOfTimeLine || DIGenomeEditorContainer.currentTick == DIGenomeEditorContainer.lastTick
+                },
+            ),
+            unlocks = setOf(TutorialSkill.CHANGE_REMOVE)
         ),
 
         TutorialStep(
@@ -160,14 +175,16 @@ object TutorialSteps {
                 Edits("neural_link", 3) { c, _ -> isNewLink(c) },
                 // Цепочка, а не три отдельные связи: так видно, что сигнал идёт по клеткам дальше.
                 Organism("link_chain") { it.hasChain(3) },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.NEURAL_LINKS)
         ),
 
         TutorialStep(
             "link_color", listOf(
                 Edits("link_color", 1) { c, _ -> isNewLink(c) && (c as AddNeuralLinkCommand).color != DEFAULT_LINK_COLOR },
                 Edits("remove_link", 1) { c, _ -> c is AddNeuralLinkCommand && c.linkIndex != -1 },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.LINK_COLOR)
         ),
 
         TutorialStep("signals"),
@@ -185,9 +202,24 @@ object TutorialSteps {
             "frankenstein", listOf(
                 controllerToTail, cosNeuron, cosAmplitude, muscles, chameleon,
                 Actions("save", 1) { it is SaveGenome },
-            )
+            ),
+            unlocks = setOf(TutorialSkill.SAVE)
         ),
 
         TutorialStep("finish"),
     )
+
+    /**
+     * «Посмотри результат»: переход на следующую стадию после остальных заданий шага — правка генома видна на ней.
+     * Засчитывается только когда остальное уже сделано (TutorialTask.Actions.afterOthers).
+     */
+    private fun seeResult() = Actions("see_result", 1, afterOthers = true) {
+        it is NextTickButtonTap || it is GoToEndOfTimeLine || it is TimeSlider
+    }
+
+    const val ZYGOTE = "zygote"
+    const val NEURON = "neuron"
+
+    /** Клетки в списке типов обучения (автор, 03.12.2026: только нужные — проще найти). */
+    val CELL_TYPES: Set<String> = setOf(LEAF, FAT, CONTROLLER, TAIL, NEURON, MUSCLE, CHAMELEON)
 }

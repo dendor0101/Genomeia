@@ -4,7 +4,12 @@ import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import com.badlogic.gdx.graphics.Color
+import com.badlogic.gdx.graphics.Pixmap
 import com.badlogic.gdx.graphics.Texture
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.scenes.scene2d.ui.Image
+import com.badlogic.gdx.scenes.scene2d.utils.TextureRegionDrawable
+import com.badlogic.gdx.utils.Scaling
 import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.ui.Cell
 import com.badlogic.gdx.scenes.scene2d.ui.Label
@@ -80,6 +85,10 @@ class BugReportDialog(
     private var includeScreenshot = attachScreenshot
     private val gameImage = screenshot?.let { BugImage(BugReports.SCREENSHOT_NAME, it) }
     private val attached = ArrayList<BugImage>()
+
+    /** Место плашки снимка под кнопкой «Приложить снимок экрана» и сама плашка (до init: её ставит composeContent). */
+    private var screenshotCell: Cell<Actor>? = null
+    private var screenshotPlate: VisTable? = null
 
     /** Что уже записано в .bug: перепаковывать, только если что-то поменялось. */
     private var written = ReportDraft()
@@ -173,9 +182,15 @@ class BugReportDialog(
                 checked = includeScreenshot,
                 onCheckedChange = {
                     includeScreenshot = it
+                    refreshScreenshotPlate()
                 }
             ) { growX() }
             row()
+            // Плашка с уменьшенным снимком, пока он приложен: по одной кнопке было не понять, что снимок уйдёт
+            // (отзыв тестера 02.12.2026 — «кнопка не работает, ничего не происходит»).
+            screenshotCell = add().growX()
+            row()
+            refreshScreenshotPlate()
         }
 
         visTable({ growX() }) {
@@ -299,6 +314,38 @@ class BugReportDialog(
                 refreshImages()
                 showStatus("")
             }
+        }
+    }
+
+    /** Плашка снимка — только когда снимок приложен; картинка декодируется один раз, при первом показе. */
+    private fun refreshScreenshotPlate() {
+        val cell = screenshotCell ?: return
+        if (!includeScreenshot) {
+            cell.setActor(null)
+        } else {
+            val plate = screenshotPlate ?: makeScreenshotPlate()?.also { screenshotPlate = it }
+            cell.setActor(plate)
+        }
+        cell.table.invalidateHierarchy()
+        if (::status.isInitialized) pack()
+    }
+
+    private fun makeScreenshotPlate(): VisTable? {
+        val bytes = screenshot ?: return null
+        val pixmap = runCatching { Pixmap(bytes, 0, bytes.size) }.getOrNull() ?: return null
+        val texture = Texture(pixmap).also { it.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear) }
+        pixmap.dispose()
+        textures += texture
+        return VisTable().apply {
+            background = makeStyledNP(PLATE_FILL, PLATE_BORDER, textures)
+            pad(6.dp())
+            val image = Image(TextureRegionDrawable(TextureRegion(texture))).apply { setScaling(Scaling.fit) }
+            val height = SCREENSHOT_PLATE_DP.dp()
+            val width = height * texture.width / texture.height.coerceAtLeast(1)
+            add(image).size(width, height).padRight(8.dp())
+            add(VisLabel(bundle.get("bug.screenshotAttached"), Label.LabelStyle(game.mediumFont, Color.WHITE)).apply {
+                setWrap(true)
+            }).growX().minWidth(0f)
         }
     }
 
@@ -439,6 +486,11 @@ class BugReportDialog(
         /** Место под полосу прокрутки справа от содержимого, dp. */
         const val SCROLLBAR_ROOM = 16f
         const val MAX_IMAGES = 5
+
+        /** Высота уменьшенного снимка на плашке. */
+        const val SCREENSHOT_PLATE_DP = 72f
+        val PLATE_FILL = Color(0.10f, 0.16f, 0.15f, 1f)
+        val PLATE_BORDER = Color.valueOf("5ef5cd")
         const val MAX_IMAGE_BYTES = 10 * 1024 * 1024
         val PRIVACY_COLOR = Color(0.78f, 0.74f, 0.66f, 1f)
         val CRASH_COLOR = Color(1f, 0.45f, 0.35f, 1f)

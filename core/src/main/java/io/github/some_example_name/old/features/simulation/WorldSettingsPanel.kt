@@ -561,7 +561,6 @@ class WorldSettingsPanel(
         val DIM = Color(STYLE_BEIGE).also { it.a = 0.6f }
 
         val isTouchScreen: Boolean
-            get() = Gdx.app.type == Application.ApplicationType.Android ||
-                Gdx.app.type == Application.ApplicationType.iOS
+            get() = io.github.some_example_name.old.core.PlatformTuning.isTouchUi
     }
 }

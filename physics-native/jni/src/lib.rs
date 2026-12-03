@@ -747,6 +747,10 @@ fn call(w: &mut PhysicsWorld, op: i32, i: i32, j: i32, a: f64, b: f64, c: f64, d
                 w.state.dbg_step_ns[iu] as f64
             };
         }
+        // Кусок тела (организм физики) частицы i — PhysicsWorld.organismOfParticle, договор ABI 19: мост игры снимает
+        // связь поперёк граней, концы которой разошлись по разным кускам (WorldPhysics.detachSplitCrossingLinks).
+        // −1 — номера ещё нет (куски не размечены).
+        168 => return if i >= 0 && iu < w.state.organism_of.len() { w.state.organism_of[iu] as f64 } else { -1.0 },
         _ => panic!("worldCall: неизвестная операция {op}"),
     }
     0.0

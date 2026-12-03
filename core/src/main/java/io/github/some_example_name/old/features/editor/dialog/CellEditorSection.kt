@@ -40,6 +40,6 @@ interface CellDialog {
     /** Черновик действия и клетка, по которой кликнули. */
     val actionSystem: ActionDialogSystem
 
-    /** Кружок с превью клетки: секция направления крутит на нём стрелку. */
-    val circleWidget: CircleWidget?
+    /** Превью клетки (как на поле): секция направления крутит на нём стрелку. */
+    val cellPreview: CellPreviewWidget?
 }

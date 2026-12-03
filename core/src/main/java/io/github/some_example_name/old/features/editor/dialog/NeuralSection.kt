@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.editor.dialog
 
+import io.github.some_example_name.old.editor.tutorial.TutorialTargets
 import io.github.some_example_name.old.core.ui.hint
 import com.kotcrab.vis.ui.util.FloatDigitsOnlyFilter
 import com.kotcrab.vis.ui.widget.VisTable
@@ -52,7 +53,7 @@ object NeuralSection : CellEditorSection {
                 text = a.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
                 onTextChange = { text -> text.toFloatOrNull()?.let { actionSystem.action = actionSystem.action.copy(a = it) } }
-            ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefA"))
+            ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefA")).also { it.name = TutorialTargets.FIELD_A }
 
             visLabel("b:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefB"))
             val b = actionSystem.action.b ?: actionSystem.clickedCell.actual?.b ?: throw Exception("b is null")
@@ -68,7 +69,7 @@ object NeuralSection : CellEditorSection {
                 text = c.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
                 onTextChange = { text -> text.toFloatOrNull()?.let { actionSystem.action = actionSystem.action.copy(c = it) } }
-            ) { minWidth(0f) }.hint(bundle.get("editor.hint.coefC"))
+            ) { minWidth(0f) }.hint(bundle.get("editor.hint.coefC")).also { it.name = TutorialTargets.FIELD_C }
         }
 
         row()
@@ -96,7 +97,10 @@ object NeuralSection : CellEditorSection {
                     actionSystem.action = actionSystem.action.copy(funActivation = formulas[choice].key)
                     lockSum(formulas[choice])
                 }
-            ).hint(bundle.get("editor.hint.formula"))
+            ).hint(bundle.get("editor.hint.formula")).also {
+                it.name = TutorialTargets.FORMULA
+                it.userObject = formulas.map { f -> f.key }
+            }
 
             val isSum = actionSystem.action.isSum ?: actionSystem.clickedCell.actual?.isSum ?: throw Exception("isSum is null")
             val combineBox = styledSelectBox(
