@@ -24,6 +24,7 @@ import io.github.some_example_name.old.systems.genomics.MutateManager
 import io.github.some_example_name.old.systems.genomics.NeuralLinkManager
 import io.github.some_example_name.old.systems.genomics.OrganManager
 import io.github.some_example_name.old.systems.genomics.genome.GenomeManager
+import io.github.some_example_name.old.systems.maps.MapSave
 import io.github.some_example_name.old.systems.pheromone.PheromonesManager
 import io.github.some_example_name.old.systems.physics.CollisionManager
 import io.github.some_example_name.old.systems.physics.GridManager
@@ -313,6 +314,32 @@ open class SingleThreadWorld(size: Int = 48, private val interactive: Boolean = 
             renderBufferManager = if (interactive) renderBufferManager else null,
             pheromonesManager = pheromonesManager,
             worldPhysics = worldPhysics
+        )
+    }
+
+    /**
+     * Тот же формат, что у миров игрока: готовая сцена фона меню (MenuScene) пишется
+     * инструментом MenuSceneBake и грузится при входе в меню. Настроек мира у фона нет.
+     */
+    val mapSave by lazy {
+        MapSave(
+            entities = MapSave.namedEntities(
+                organEntity, particleEntity, neuralEntity, specialModDataEntity, specialEntity, cellEntity,
+                linkEntity, neuralLinkEntity, triangleEntity, pheromoneEntity, substancesEntity
+            ),
+            cellEntity = cellEntity,
+            organEntity = organEntity,
+            genomeManager = genomeManager,
+            simulationData = simulationData,
+            simulationSystem = simulationSystem,
+            worldPhysics = worldPhysics,
+            worldRules = null,
+            diContext = this,
+            resizeWorld = { width, height ->
+                gridWidth = width
+                gridHeight = height
+                resizeWorld()
+            }
         )
     }
 

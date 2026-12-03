@@ -365,20 +365,9 @@ object DISimulationContainer : DIContext, Disposable {
         MapSave(
             worldPhysics = worldPhysics,
             worldRules = worldRules,
-            // Имена — это имена файлов в сохранении, их нельзя менять и брать из имён
-            // классов: минификатор переименует классы, и старые сохранения перестанут читаться.
-            entities = listOf(
-                "organs" to organEntity,
-                "particles" to particleEntity,
-                "neurals" to neuralEntity,
-                "specialModData" to specialModDataEntity,
-                "specials" to specialEntity,
-                "cells" to cellEntity,
-                "links" to linkEntity,
-                "neuralLinks" to neuralLinkEntity,
-                "triangles" to triangleEntity,
-                "pheromones" to pheromoneEntity,
-                "substances" to substancesEntity
+            entities = MapSave.namedEntities(
+                organEntity, particleEntity, neuralEntity, specialModDataEntity, specialEntity, cellEntity,
+                linkEntity, neuralLinkEntity, triangleEntity, pheromoneEntity, substancesEntity
             ),
             cellEntity = cellEntity,
             organEntity = organEntity,

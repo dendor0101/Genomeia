@@ -3,7 +3,7 @@ package io.github.some_example_name.old.features.menu
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Input
 import com.badlogic.gdx.files.FileHandle
-import com.badlogic.gdx.graphics.Camera
+import com.badlogic.gdx.graphics.OrthographicCamera
 import com.badlogic.gdx.math.MathUtils
 import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.cells.base.CellPalette
@@ -295,6 +295,17 @@ class MenuViewModel(
         simulationSystem.dispose()
         nextSceneTickNanos = 0L
         userCommandManager.startSession(SCENE_SEED)
+        // Только геномы сцены: файлы игрока и остальные встроенные здесь не нужны. Сцена из
+        // файла добавляет свои сама (MapSave сверяет их побайтно со списком).
+        genomeManager.genomes.clear()
+        if (!MenuScene.load(DISingleThreadSimulationContainer)) plantZygotes()
+        // Темп фона — для рендера тоже: по нему он считает долю тика с первого же снимка
+        // (RenderBufferManager.publish), иначе первые секунды интерполяция шла бы под 30 UPS.
+        DISingleThreadSimulationContainer.simulationData.targetUPS = SCENE_MAX_UPS
+    }
+
+    /** Запасной фон, если готовой сцены нет или она не читается (MenuScene.load): зиготы растут у игрока на глазах. */
+    private fun plantZygotes() {
         val width = DISingleThreadSimulationContainer.gridWidth
         val height = DISingleThreadSimulationContainer.gridHeight
         val scale = WorldSpec.MAP_CELLS_PER_WORLD_CELL
@@ -306,8 +317,6 @@ class MenuViewModel(
         worldTerrainManager.map = map
         worldTerrainManager.initWorld(gridWidth = width, gridHeight = height)
 
-        // Только список меню: файлы игрока и остальные встроенные геномы здесь не нужны.
-        genomeManager.genomes.clear()
         val random = Random(SCENE_SEED)
         for ((name, count) in SCENE_GENOMES) {
             val index = genomeManager.addSavedGenome(GenomeCatalog.load(name))
@@ -356,7 +365,10 @@ class MenuViewModel(
         return true
     }
 
-    fun moveCamera(camera: Camera, delta: Float) {
+    fun moveCamera(camera: OrthographicCamera, delta: Float) {
+        MenuScene.fit(camera)
+        val cx = MenuScene.centerX
+        val cy = MenuScene.centerY
         if (Gdx.input.isPeripheralAvailable(Input.Peripheral.Gyroscope)) {
             val rawX = Gdx.input.gyroscopeX
             val rawY = Gdx.input.gyroscopeY
@@ -382,12 +394,12 @@ class MenuViewModel(
             tiltX = MathUtils.clamp(tiltX, -maxTilt, maxTilt)
             tiltY = MathUtils.clamp(tiltY, -maxTilt, maxTilt)
 
-            camera.position.set(24f + tiltX, 24f - tiltY, 0f)
+            camera.position.set(cx + tiltX, cy - tiltY, 0f)
         } else {
             // fallback на мышь
             val x = (Gdx.input.x.toFloat() / Gdx.graphics.width - 0.5f) * 2f
             val y = (Gdx.input.y.toFloat() / Gdx.graphics.height - 0.5f) * 2f
-            camera.position.set(24f + x, 24f - y, 0f)
+            camera.position.set(cx + x, cy - y, 0f)
         }
         camera.update()
     }
@@ -402,8 +414,13 @@ class MenuViewModel(
         private const val ITCH_RATE_URL = "https://genomeia-project.itch.io/genomeia/rate?source=game"
         private const val SCENE_SEED = 12L
 
-        /** Предел темпа фоновой сцены, см. [isSceneTickDue]. */
-        private const val SCENE_MAX_UPS = 30
+        /**
+         * Предел темпа фоновой сцены, см. [isSceneTickDue]. 15, а не 30 (03.12, просьба автора):
+         * фон спокойнее и вдвое дешевле для процессора, пока игрок просто смотрит на меню, а
+         * рывков нет — рендер ведёт клетки между тиками (RenderSystem.interpolationLag), теперь
+         * через 66 мс вместо 33. Цена — картинка отстаёт от мира на тик, фону это всё равно.
+         */
+        private const val SCENE_MAX_UPS = 15
         private const val SCENE_TICK_NANOS = 1_000_000_000L / SCENE_MAX_UPS
 
         /**
