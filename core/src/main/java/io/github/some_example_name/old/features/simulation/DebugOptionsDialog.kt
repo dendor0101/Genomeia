@@ -12,7 +12,7 @@ import com.kotcrab.vis.ui.widget.VisDialog
 import io.github.some_example_name.old.core.ui.closeOnClickOutside
 import io.github.some_example_name.old.core.ui.hint
 import io.github.some_example_name.old.core.ui.setupTitleSize
-import io.github.some_example_name.old.core.ui.sizedToText
+import io.github.some_example_name.old.core.ui.standardBoxSize
 import io.github.some_example_name.old.game.applyCustomFont
 import io.github.some_example_name.old.game.MyGame
 
@@ -52,7 +52,7 @@ class DebugOptionsDialog(
         fun box(key: String, checked: Boolean, onChange: (VisCheckBox) -> Unit): VisCheckBox {
             val box = VisCheckBox(bundle.get(key))
             game.applyCustomFont(box)
-            box.sizedToText()
+            box.standardBoxSize()
             box.isChecked = checked
             box.hint(bundle.get("$key.hint"))
             box.addListener(object : ChangeListener() {
