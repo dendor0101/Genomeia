@@ -169,6 +169,14 @@ class Synapse(cellTypeId: Int): Cell(
             markMiswired(cellIndex, state)
             return
         }
+        // Постсинаптическая клетка мутировала в нейрон в этом же тике, раньше синапса по обходу: тип уже Neuron
+        // (MutateManager ставит его сразу), а нейроданные ей заведёт команда ADD_NEURAL при применении буфера мира.
+        // Читать их нечего (neuralIndexes = -1) — синапс молчит этот тик, как в тик собственной мутации. Отчёты
+        // игрока 57e1ac58, fac2470d, a99e438e 03.12.2026: ArrayIndexOutOfBounds в getActivationFuncType, тик 229.
+        if (neuralIndexes[postCell] == -1) {
+            neuronImpulseOutput[cellIndex] = 0f
+            return
+        }
         unmarkMiswired(cellIndex, state)
 
         val rawInput = neuronImpulseInput[cellIndex]

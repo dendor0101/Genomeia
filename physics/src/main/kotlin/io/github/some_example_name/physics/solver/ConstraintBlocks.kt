@@ -166,6 +166,10 @@ class BlockIndex(capacity: Int, blocks: Int, donor: BlockIndex? = null) {
     fun move(from: Int, to: Int) {
         if (from == to) return
         remove(to)
+        // Номер за длиной массива в индекс не добавляли (как в remove): переносить нечего. Упаковка зовёт перенос для
+        // всех рабочих связей подряд, а индекс пределов (только связи контура) растёт лишь до своих номеров. Rust это
+        // проверял с 01.12 (BlockIndex::move_item), Kotlin — нет: отчёт игрока 34fc8ff4 03.12.2026, Index 278 / 278.
+        if (from >= owner.size) return
         val block = owner[from]
         if (block < 0) return
         denseDirty[block] = true; colorStale[block] = true; bucketVersion[block]++
