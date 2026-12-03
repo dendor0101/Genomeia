@@ -100,8 +100,7 @@ fun hideMiniDialog(dialog: VisTable) {
 private const val LONG_PRESS_SECONDS = 0.4f
 
 private val isTouchScreen: Boolean
-    get() = Gdx.app.type == Application.ApplicationType.Android ||
-        Gdx.app.type == Application.ApplicationType.iOS
+    get() = io.github.some_example_name.old.core.PlatformTuning.isTouchUi
 
 /**
  * Всплывающая подсказка для UI-элемента: мышью — при наведении, на сенсорном экране —

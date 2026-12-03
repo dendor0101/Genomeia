@@ -1,5 +1,7 @@
 package io.github.some_example_name.old.features.editor
 
+import io.github.some_example_name.old.editor.tutorial.TutorialSkill
+import io.github.some_example_name.old.editor.tutorial.TutorialTargets
 import io.github.some_example_name.old.core.ui.hint
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
@@ -48,6 +50,9 @@ class SaveGenomeDialog(
         var saveToFileAndTestButton: VisTextButton? = null
         var saveToFileButton: VisTextButton? = null
         var exportButton: VisTextButton? = null
+        // Сохранение обучение показывает на шаге «Франкенштейн»: до него кнопки сохранения серые, остаётся только выход
+        // в меню без сохранения (TutorialGate.kt). Иначе «Сохранить и протестировать» ушло бы в мир без генома.
+        val saveLocked = !tutorialAllows(TutorialSkill.SAVE)
 
         visTable ( {growX().expandX()}) {
             visLabel(bundle.get("button.name")) {
@@ -55,13 +60,13 @@ class SaveGenomeDialog(
             }.hint(bundle.get("editor.hint.genomeName"))
 
             genomeNameField = visTextField(text = genomeName, onTextChange = { text ->
-                val isDisabled = text.isEmpty()
+                val isDisabled = text.isEmpty() || saveLocked
                 saveToFileButton?.isDisabled = isDisabled
                 saveToFileAndTestButton?.isDisabled = isDisabled
                 exportButton?.isDisabled = isDisabled
             }) {
                 growX().expandX()
-            }.hint(bundle.get("editor.hint.genomeName"))
+            }.hint(bundle.get("editor.hint.genomeName")).also { it?.name = TutorialTargets.SAVE_NAME }
         }
         row()
 
@@ -74,12 +79,12 @@ class SaveGenomeDialog(
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 onSaveAndTest.invoke(name)
                 fadeOut()
-            }).hint(bundle.get("editor.hint.saveAndTest"))
+            }).hint(bundle.get("editor.hint.saveAndTest")).also { it.name = TutorialTargets.SAVE_TEST }
             row()
             saveToFileButton = visTextButton(bundle.get("button.saveToFile"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 onSave.invoke(name)
-            }).hint(bundle.get("editor.hint.saveToFile"))
+            }).hint(bundle.get("editor.hint.saveToFile")).also { it.name = TutorialTargets.SAVE_FILE }
             if (isGoToMenu) {
                 row()
                 visTextButton(goMenuLabel, onClick = {
@@ -95,7 +100,7 @@ class SaveGenomeDialog(
             }
 
             row()
-            visTextButton(bundle.get("button.shareGenome"), onClick = {
+            val share = visTextButton(bundle.get("button.shareGenome"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 // Пока выгрузки на сервер нет, кнопка только сохраняет.
                 onSave.invoke(name)
@@ -119,15 +124,17 @@ class SaveGenomeDialog(
 //                    }
 //                }
             })
+            if (saveLocked) share.setTutorialLocked(true)
         }
         row()
 
 
 
-        val isDisabled = genomeNameField?.text?.isEmpty() ?: false
+        val isDisabled = (genomeNameField?.text?.isEmpty() ?: false) || saveLocked
         saveToFileButton?.isDisabled = isDisabled
         saveToFileAndTestButton?.isDisabled = isDisabled
         exportButton?.isDisabled = isDisabled
+        if (saveLocked) listOfNotNull(saveToFileButton, saveToFileAndTestButton, exportButton).forEach { it.setTutorialLocked(true) }
     }
 
     init {

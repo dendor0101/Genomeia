@@ -9,8 +9,14 @@ import io.github.some_example_name.old.editor.undo_redo_commands.UndoRedoCommand
  * дальше игрок сам жмёт «Далее» (команда TutorialNextStep).
  *
  * Тексты — в I18NBundle по [id]: `tutorial.<id>.title`, `tutorial.<id>.text`.
+ *
+ * [unlocks] — умения, которые шаг показывает: с него они доступны (TutorialGate.kt).
  */
-class TutorialStep(val id: String, val tasks: List<TutorialTask> = emptyList())
+class TutorialStep(
+    val id: String,
+    val tasks: List<TutorialTask> = emptyList(),
+    val unlocks: Set<TutorialSkill> = emptySet()
+)
 
 /**
  * Задание шага. Текст — `tutorial.task.<id>` (в нём {0} — сделано, {1} — нужно).
@@ -37,10 +43,14 @@ sealed class TutorialTask(val id: String) {
         val match: (command: UndoRedoCommand, cause: UiEditorCommands?) -> Boolean
     ) : TutorialTask(id)
 
-    /** Действия игрока, которые геном не меняют: камера, время, Ctrl+Z, сохранение. */
+    /**
+     * Действия игрока, которые геном не меняют: камера, время, Ctrl+Z, сохранение. [afterOthers] — считать только когда
+     * остальные задания шага уже выполнены («посмотри результат правки»).
+     */
     class Actions(
         id: String,
         override val target: Int,
+        val afterOthers: Boolean = false,
         val match: (UiEditorCommands) -> Boolean
     ) : TutorialTask(id)
 
@@ -78,6 +88,21 @@ class EditorTutorial(
 
     var stepIndex = 0
         private set
+
+    /** Умения, открытые шагами до [stepIndex] включительно; на последнем шаге — все (TutorialGate.kt). */
+    private val unlockedBy: List<Set<TutorialSkill>> = steps.indices.map { i ->
+        if (i == steps.lastIndex) TutorialSkill.entries.toSet()
+        else steps.subList(0, i + 1).flatMapTo(HashSet()) { it.unlocks }
+    }
+
+    /** Умение уже показано: кнопки и действия его доступны. */
+    fun allows(skill: TutorialSkill): Boolean = skill in unlockedBy[stepIndex]
+
+    /** Команда требует ещё не показанного умения — редактор её не выполняет. */
+    fun blocks(command: UiEditorCommands, grabbingCell: Boolean): Boolean {
+        val skill = skillOf(command, grabbingCell) ?: return false
+        return !allows(skill)
+    }
 
     val step: TutorialStep get() = steps[stepIndex]
 
@@ -119,6 +144,9 @@ class EditorTutorial(
 
     fun isDone(task: Int): Boolean = progress(task) >= step.tasks[task].target
 
+    /** Все задания шага, кроме [task], выполнены. */
+    fun othersDone(task: Int): Boolean = step.tasks.indices.all { it == task || isDone(it) }
+
     val isStepDone: Boolean get() = step.tasks.indices.all(::isDone)
 
     fun beforeCommand(command: UiEditorCommands) {
@@ -128,7 +156,7 @@ class EditorTutorial(
     fun afterCommand(command: UiEditorCommands) {
         cause = null
         step.tasks.forEachIndexed { i, task ->
-            if (task is TutorialTask.Actions && task.match(command)) actions[i]++
+            if (task is TutorialTask.Actions && task.match(command) && (!task.afterOthers || othersDone(i))) actions[i]++
         }
         checkOrganism()
         onChanged?.invoke()

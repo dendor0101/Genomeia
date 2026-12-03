@@ -1,5 +1,8 @@
 package io.github.some_example_name.old.features.editor.dialog
 
+import io.github.some_example_name.old.editor.tutorial.TutorialSkill
+import io.github.some_example_name.old.editor.tutorial.TutorialTargets
+import io.github.some_example_name.old.features.editor.tutorialButton
 import io.github.some_example_name.old.core.ui.hint
 import com.kotcrab.vis.ui.widget.VisDialog
 import com.kotcrab.vis.ui.widget.VisTable
@@ -54,8 +57,8 @@ class ActionDialog(
     /** Верх слайдера радиуса: крупнее места для дочери нет. */
     private val radiusLimit = maxChildRadius ?: CellPlacement.CHILD_RADIUS_MAX
 
-    /** Кружок «как будет выглядеть клетка»; секции крутят на нём стрелку направления. */
-    override var circleWidget: CircleWidget? = null
+    /** Клетка «как будет выглядеть» (CellPreviewWidget); секции крутят на ней стрелку направления. */
+    override var cellPreview: CellPreviewWidget? = null
         private set
 
     /** Прокрутка с содержимым: окно не больше экрана (core/ui/DialogFit.kt). */
@@ -99,13 +102,14 @@ class ActionDialog(
                 val toCellType = cellChoices[choice]
                 actionSystem.setUpDefaultActionData(fromCellType.key, toCellType.key)
 
-                //Настройка угла и цвета в зависимости от типа клетки
+                //Настройка угла, цвета и типа превью в зависимости от типа клетки
                 if (fromCellType.isDirected && !toCellType.isDirected) {
-                    circleWidget?.setAngle(null)
+                    cellPreview?.setAngle(null)
                 } else if (!fromCellType.isDirected && toCellType.isDirected) {
-                    circleWidget?.setAngle(actionSystem.angleParent)
+                    cellPreview?.setAngle(actionSystem.angleParent)
                 }
-                circleWidget?.setCircleColor(actionSystem.getCellColor())
+                cellPreview?.setCellType(toCellType.key)
+                cellPreview?.setCellColor(actionSystem.getCellColor())
 
                 //Перерисовка UI
                 dynamicContent?.clearChildren()
@@ -114,7 +118,11 @@ class ActionDialog(
                 dialog.packToScreen(scroll)
                 dialog.centerWindow()
             }
-        ) { left() }.hint(bundle.get("editor.hint.cellType"))
+        ) { left() }.hint(bundle.get("editor.hint.cellType")).also {
+            // Проводник обучения подсвечивает список и нужный пункт по ключу (TutorialGuide).
+            it.name = TutorialTargets.CELL_TYPE
+            it.userObject = cellChoices.map { c -> c.key }
+        }
         row()
 
         dynamicContent = visTable { }
@@ -149,9 +157,10 @@ class ActionDialog(
             if (actionDialogType == ActionDialogType.MUTATION) {
                 //Как сейчас выглядит клетка в текущем тике
                 val cellType = clickedCell.actual?.cellType ?: throw Exception("actual cellType can't be null")
-                visCircleWidget(
-                    initialColor = clickedCell.actual.color ?: throw Exception("color is null"),
-                    initialDirectedAngle = if (cellList.byKey(cellType).isDirected) {
+                visCellPreview(
+                    cellTypeKey = cellType,
+                    cellColor = clickedCell.actual.color ?: throw Exception("color is null"),
+                    angle = if (cellList.byKey(cellType).isDirected) {
                         actionSystem.angleParent + (clickedCell.angleDirected ?: 0f)
                     } else null
                 ).hint(bundle.get("editor.hint.previewNow"))
@@ -160,9 +169,10 @@ class ActionDialog(
             }
 
             //Как будет вылгядеть клетка после создания при divide
-            circleWidget = visCircleWidget(
-                initialColor = actionSystem.action.color ?: clickedCell.actual?.color ?: throw Exception("color is null"),
-                initialDirectedAngle = if (actionSystem.isDirected) actionSystem.angleParent + actionSystem.angleDirected else null
+            cellPreview = visCellPreview(
+                cellTypeKey = actionSystem.cellType,
+                cellColor = actionSystem.action.color ?: clickedCell.actual?.color ?: throw Exception("color is null"),
+                angle = if (actionSystem.isDirected) actionSystem.angleParent + actionSystem.angleDirected else null
             ).hint(bundle.get("editor.hint.preview"))
         }
         row()
@@ -184,10 +194,10 @@ class ActionDialog(
                     initColor = actionSystem.action.color ?: clickedCell.actual?.color ?: throw Exception("color is null"),
                     onFinished = {
                         actionSystem.action = actionSystem.action.copy(color = it)
-                        circleWidget?.setCircleColor(it)
+                        cellPreview?.setCellColor(it)
                     }
                 )
-            }).hint(bundle.get("editor.hint.cellColor"))
+            }).hint(bundle.get("editor.hint.cellColor")).tutorialButton(TutorialSkill.CELL_COLOR, TutorialTargets.CELL_COLOR)
 
             visTextButton(
                 text = when (actionDialogType) {
@@ -220,7 +230,13 @@ class ActionDialog(
                         ActionDialogType.CHANGE_REMOVE -> "editor.hint.change"
                     }
                 )
-            )
+            ).let {
+                when (actionDialogType) {
+                    ActionDialogType.DIVIDE -> it.tutorialButton(TutorialSkill.DIVIDE, TutorialTargets.DIVIDE)
+                    ActionDialogType.MUTATION -> it.tutorialButton(TutorialSkill.MUTATE, TutorialTargets.MUTATE)
+                    ActionDialogType.CHANGE_REMOVE -> it.also { b -> b.name = TutorialTargets.CHANGE }
+                }
+            }
 
             if (actionDialogType == ActionDialogType.CHANGE_REMOVE) {
                 visTextButton(
@@ -229,7 +245,7 @@ class ActionDialog(
                         onRemove?.invoke()
                         fadeOut()
                     }
-                ).hint(bundle.get("editor.hint.remove"))
+                ).hint(bundle.get("editor.hint.remove")).tutorialButton(TutorialSkill.CHANGE_REMOVE, TutorialTargets.REMOVE)
             }
         }.wrapIfNarrow() // три кнопки в строку шире узкого экрана телефона
 
@@ -244,6 +260,7 @@ class ActionDialog(
                     fadeOut()
                 }
             ) { center() }.hint(bundle.get("editor.hint.cancelMutation"))
+                .tutorialButton(TutorialSkill.CHANGE_REMOVE, TutorialTargets.CANCEL_MUTATION)
         }
     }
 

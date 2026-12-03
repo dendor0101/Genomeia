@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.editor
 
+import io.github.some_example_name.old.core.PlatformTuning
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Input
@@ -100,8 +101,9 @@ class GenomeEditorScreen(
             // На телефоне кнопки мыши нет: «правым кликом» там считается нажатие в режиме
             // «повторить последнее действие», а в режиме нейросвязей клик всегда левый.
             // Решается здесь, а не в обработчике: команда не должна зависеть от платформы.
-            val isDesktop = Gdx.app.type == Application.ApplicationType.Desktop
-            val isLeftClick = if (isDesktop) isLeft else isNeuralLinking || !isRightClick
+            // Мышь — по вводу, а не по типу приложения: в вебе на ПК правая кнопка тоже повторяет действие.
+            val hasMouse = !PlatformTuning.isTouchUi
+            val isLeftClick = if (hasMouse) isLeft else isNeuralLinking || !isRightClick
             editorLogicSystem.putUiCommand(TapScreen(x, y, isLeftClick, isNeuralLinking))
         },
         onFling = {
@@ -152,6 +154,7 @@ class GenomeEditorScreen(
     private fun startTutorial(): TutorialPanel? {
         if (!isTutorial) {
             editorLogicSystem.tutorial = null
+            composeGenomeEditor.tutorial = null
             return null
         }
         // История прошлого генома к учебному не относится, а задания считают её правки.
@@ -167,10 +170,20 @@ class GenomeEditorScreen(
             onNext = { editorLogicSystem.putUiCommand(TutorialNextStep) },
             onFinish = { navigationCommandsManager.performCommand(GoReplace(GoMenu)) }
         )
-        tutorial.onChanged = panel::refresh
+        composeGenomeEditor.tutorial = tutorial
+        // Шаг сменился или задание выполнено — панель и доступные кнопки (TutorialGate.kt).
+        tutorial.onChanged = {
+            panel.refresh()
+            composeGenomeEditor.applyTutorialGate()
+        }
         tutorialInputBridge = panel.inputBridge.also(stage::addActor)
+        tutorialHighlight = TutorialHighlight(tutorial, camera).also(stage::addActor)
         return panel
     }
+
+    /** Подсветка обучения: что нажать сейчас. Последней на сцене, над окнами и мостом панели. */
+    private var tutorialHighlight: TutorialHighlight? = null
+
 
     override fun render(delta: Float) {
         Gdx.gl.glClearColor(0.10f, 0.12f, 0.14f, 1f)
@@ -192,12 +205,12 @@ class GenomeEditorScreen(
             state.lastTick = lastTick
         }
 
-        val disabledUndo = commandEditorStackManager.undoStack.isEmpty()
+        val disabledUndo = commandEditorStackManager.undoStack.isEmpty() || !composeGenomeEditor.undoAllowed
         if (composeGenomeEditor.undoButton.isDisabled != disabledUndo) {
             composeGenomeEditor.undoButton.isDisabled = disabledUndo
         }
 
-        val disabledRedo = commandEditorStackManager.redoStack.isEmpty()
+        val disabledRedo = commandEditorStackManager.redoStack.isEmpty() || !composeGenomeEditor.undoAllowed
         if (composeGenomeEditor.redoButton.isDisabled != disabledRedo) {
             composeGenomeEditor.redoButton.isDisabled = disabledRedo
         }
@@ -222,7 +235,8 @@ class GenomeEditorScreen(
 
         // На десктопе режим нейросвязей — пока зажат Ctrl. Команда только на смену
         // состояния: опрос каждый кадр, а журналу нужно нажатие, а не кадр.
-        if (Gdx.app.type == Application.ApplicationType.Desktop) {
+        // По вводу, а не по типу приложения: в вебе на ПК Ctrl тоже проводит нейросвязи.
+        if (!PlatformTuning.isTouchUi) {
             val ctrl = !typing && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
             if (ctrl != isNeuralLinking) editorLogicSystem.putUiCommand(SetNeuralLinking(ctrl))
         }
@@ -239,8 +253,12 @@ class GenomeEditorScreen(
         // Окна добавляются на сцену позже моста — он поднимается над ними. toFront у того,
         // кто уже последний, ничего не делает.
         tutorialInputBridge?.toFront()
+        tutorialHighlight?.toFront()
 
         stage.act(delta)
+        // Раскрытый список (SelectBox) в своём act() поднимает себя наверх каждый кадр — подсветка обучения встаёт над
+        // ним уже после: иначе рамка пункта списка оказывалась под самим списком.
+        tutorialHighlight?.toFront()
         stage.draw()
     }
 
@@ -299,7 +317,10 @@ class GenomeEditorScreen(
 
     override fun dispose() {
         if (tutorial != null && editorLogicSystem.tutorial === tutorial) editorLogicSystem.tutorial = null
+        // Палитру обучения поставил GoTutorial; вне обучения — полный список клеток.
+        if (isTutorial) DIGenomeEditorContainer.cellPalette = io.github.some_example_name.old.cells.base.CellPalette.FULL
         composeGenomeEditor.dispose()
+        tutorialHighlight?.dispose()
         stage.dispose()
         shape.dispose()
     }

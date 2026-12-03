@@ -45,7 +45,7 @@ class ColorPicker(
         setupTitleSize(game)
 
         val style = style as ColorPickerStyle
-        picker = BasicColorPicker(game, style.pickerStyle, listener)
+        picker = BasicColorPicker(game, style.pickerStyle, listener).also { it.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.COLOR_PICKER }
         picker.setColor(colorInit)
 
         isModal = true
@@ -92,6 +92,8 @@ class ColorPicker(
             game.applyCustomFont(it)
             it.labelCell.pad(10f * density).padLeft(35f * density).padRight(35f * density)
             okButton = it
+            // Проводник обучения подсвечивает «Ok» (TutorialGuide).
+            it.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.COLOR_OK
             table.add(it).align(Align.center)
             it.addListener(object : ChangeListener() {
                 override fun changed(event: ChangeEvent, actor: Actor) {
@@ -158,6 +160,9 @@ class ColorPicker(
 //    fun restoreLastColor() {
 //        picker.restoreLastColor()
 //    }
+
+    /** Цвет, выбранный в палитре сейчас (до «Ok»): по нему проводник обучения решает, что подсветить. */
+    val pickedColor: Color get() = picker.color
 
     override fun setColor(newColor: Color) {
         picker.setColor(newColor)

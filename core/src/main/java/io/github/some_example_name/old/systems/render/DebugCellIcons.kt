@@ -12,6 +12,7 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.render.RenderFrame
 import io.github.some_example_name.render.RenderMode
 import io.github.some_example_name.render.pack.CellInstanceBuffer
+import io.github.some_example_name.render.pack.OverlayInstanceBuffer
 
 /**
  * Значки типов клеток — клетка так, как её рисует отладочный шейдер мира (DebugCellPalette:
@@ -74,6 +75,56 @@ class DebugCellIcons(
             TextureRegionDrawable(TextureRegion(output.colorBufferTexture).apply { flip(false, true) })
         }
     }
+
+    /**
+     * Клетка типа [cellType] своего цвета [color] (Color.toIntBits) под углом [angle] (радианы, null — без
+     * направления) со стрелкой, жгутиком или лучом, как на поле редактора, — в новую текстуру без фона; её
+     * освобождает вызывающий. Клетка радиуса 0.5 в поле ±[extent]. Только для [transparent] = true.
+     *
+     * Окно клетки в редакторе генома показывает так, какой станет клетка (CellPreviewWidget): прежде там был свой
+     * кружок, на клетку поля не похожий (отзыв тестера 02.12.2026).
+     */
+    fun customIcon(cellType: Int, color: Int, angle: Float?, extent: Float): Texture {
+        check(transparent) { "значок со своим цветом — только без фона" }
+        val cos = if (angle != null) kotlin.math.cos(angle) else 1f
+        val sin = if (angle != null) kotlin.math.sin(angle) else 0f
+        cells.begin(1)
+        cells.putCell(
+            x = 0f, y = 0f, color = color,
+            angleCos = cos, angleSin = sin, radius = 0.5f, energy = 0f,
+            cellType = cellType, noiseSeed = 0, look = palette.look(cellType, action = 0f)
+        )
+        overlay.begin()
+        if (angle != null) {
+            when {
+                palette.isEye(cellType) ->
+                    palette.writeEyeRay(overlaySink, cellType, 0f, 0f, cos, sin, 0.5f, range = extent, signal = 0f)
+                palette.hasFlagellum(cellType) ->
+                    palette.writeFlagellum(overlaySink, cellType, 0f, 0f, cos, sin, 0.5f, signal = 0f, seed = 0)
+                palette.hasArrow(cellType) ->
+                    palette.writeArrow(overlaySink, 0f, 0f, cos, sin, 0.5f, signal = 0f)
+            }
+        }
+        val projection = frame.cameraProjection
+        frame.cameraProjection = customProjection.setToOrtho2D(-extent, -extent, 2f * extent, 2f * extent)
+        frame.cells = cells.end()
+        frame.overlay = overlay.end()
+        val output = FrameBuffer(Pixmap.Format.RGBA8888, sizePx, sizePx, false)
+        try {
+            DIGameGlobalContainer.worldRenderer.renderOffscreen(frame, output)
+            return readStraightAlpha(output)
+        } finally {
+            output.dispose()
+            frame.overlay = null
+            frame.cameraProjection = projection
+        }
+    }
+
+    private val overlay = OverlayInstanceBuffer()
+    private val overlaySink = DebugCellPalette.OverlaySink { x0, y0, x1, y1, color, params ->
+        overlay.put(x0, y0, x1, y1, color, params)
+    }
+    private val customProjection = Matrix4()
 
     /**
      * Снимок без фона — в текстуру с обычной (непремноженной) альфой. GL читает строки снизу

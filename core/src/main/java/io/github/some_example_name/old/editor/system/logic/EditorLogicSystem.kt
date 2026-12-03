@@ -1,5 +1,7 @@
 package io.github.some_example_name.old.editor.system.logic
 
+import io.github.some_example_name.old.editor.tutorial.TutorialSkill
+import io.github.some_example_name.old.editor.tutorial.skillOf
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.OrthographicCamera
 import io.github.some_example_name.old.core.DIGameGlobalContainer
@@ -85,11 +87,22 @@ class EditorLogicSystem(
      */
     fun putUiCommand(command: UiEditorCommands) =
         SessionJournal.execute(CommandSource.EDITOR, command) {
+            // Обучение: умение ещё не показано — команда не выполняется (TutorialGate.kt). Здесь, а не в кнопках:
+            // так закрыты и жесты, и горячие клавиши, и повтор .bug проходит ту же проверку.
+            if (tutorial?.blocks(it, grabbingCell = grabbedCellIndex != -1) == true) return@execute
             tutorial?.beforeCommand(it)
             applyCommand(it)
             dropStaleNeuralLinkStart()
+            closeLockedDialog()
             tutorial?.afterCommand(it)
         }
+
+    /** Касание клетки открыло окно действия, которого обучение ещё не показало, — окна нет. */
+    private fun closeLockedDialog() {
+        val tutorial = tutorial ?: return
+        val dialog = uiScreenCommands ?: return
+        if (!tutorial.allows(skillOf(dialog))) uiScreenCommands = null
+    }
 
     private fun applyCommand(command: UiEditorCommands) {
         when (command) {
@@ -103,7 +116,9 @@ class EditorLogicSystem(
                     clickY = command.y
                 )
 
-                if (clickedCell != null && clickedCell.second) {
+                // Перетаскивать клетку обучение учит на шаге «Перемещение»; до него жест на клетке двигает камеру.
+                val canMove = tutorial?.allows(TutorialSkill.MOVE) != false
+                if (clickedCell != null && clickedCell.second && canMove) {
                     grabbedCellIndex = clickedCell.first
                     lastGrabbedCellX = particleEntity.x(grabbedCellIndex)
                     lastGrabbedCellY = particleEntity.y(grabbedCellIndex)
@@ -120,6 +135,7 @@ class EditorLogicSystem(
                 if (grabbedCellIndex == -1) {
                     if (isDruggingCamera) {
                         camera.translate(command.deltaX, command.deltaY, 0f)
+                        keepCameraOnField()
                     }
                 } else {
                     moveCellManager.movingCell(command)
@@ -231,9 +247,31 @@ class EditorLogicSystem(
                 camera.zoom = command.zoom
                 camera.position.x = command.x
                 camera.position.y = command.y
-                camera.update()
+                keepCameraOnField()
             }
         }
+    }
+
+    /**
+     * Камера — в пределах поля редактора (квадрат gridWidth × gridHeight): отдалить можно, пока квадрат целиком
+     * в окне, и край вида за квадрат не уходит. Отзыв тестера 02.12.2026: организм легко было увести с экрана и
+     * потерять.
+     *
+     * Только вид: касания пишутся в координатах поля (TapScreen, TouchDown), поэтому повтор журнала с другим
+     * размером окна ведёт себя так же, хотя камера в нём ограничивается по-своему.
+     */
+    private fun keepCameraOnField() {
+        val fieldW = DIGenomeEditorContainer.gridWidth.toFloat()
+        val fieldH = DIGenomeEditorContainer.gridHeight.toFloat()
+        if (camera.viewportWidth > 0f && camera.viewportHeight > 0f) {
+            val maxZoom = minOf(fieldW / camera.viewportWidth, fieldH / camera.viewportHeight)
+            if (camera.zoom > maxZoom) camera.zoom = maxZoom
+        }
+        val halfW = camera.viewportWidth * camera.zoom / 2f
+        val halfH = camera.viewportHeight * camera.zoom / 2f
+        camera.position.x = if (2f * halfW >= fieldW) fieldW / 2f else camera.position.x.coerceIn(halfW, fieldW - halfW)
+        camera.position.y = if (2f * halfH >= fieldH) fieldH / 2f else camera.position.y.coerceIn(halfH, fieldH - halfH)
+        camera.update()
     }
 
     /**

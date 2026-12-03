@@ -102,8 +102,11 @@ class GenomeManager(
 }
 
 
+/** Имя нового генома (getEmptyGenome): обучение просит сохранить под своим (TutorialGuide). */
+const val DEFAULT_GENOME_NAME = "User genome"
+
 fun getEmptyGenome() = Genome(
-    name = "User genome",
+    name = DEFAULT_GENOME_NAME,
     version = 24,
     stageInstruction = mutableListOf(
         GenomeStage(

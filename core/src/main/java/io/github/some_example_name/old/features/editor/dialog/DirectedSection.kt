@@ -53,7 +53,7 @@ object DirectedSection : CellEditorSection {
 
                     val radianAngle = angle * (Math.PI.toFloat() / 180f)
                     actionSystem.action = actionSystem.action.copy(angleDirected = radianAngle)
-                    dialog.circleWidget?.setAngle(radianAngle + actionSystem.angleParent)
+                    dialog.cellPreview?.setAngle(radianAngle + actionSystem.angleParent)
                 }
             ) {
                 // Уже своих 140 пикселей на узком экране: кнопки по краям остаются целыми.

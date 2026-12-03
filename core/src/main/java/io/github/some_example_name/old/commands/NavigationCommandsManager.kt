@@ -9,6 +9,7 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.DISimulationContainer
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
+import io.github.some_example_name.old.editor.tutorial.TutorialSteps
 import io.github.some_example_name.old.features.levels.editor.LevelInfo
 import io.github.some_example_name.old.journal.CommandSource
 import io.github.some_example_name.old.journal.SessionJournal
@@ -135,7 +136,12 @@ class NavigationCommandsManager {
         is GoGenomeEditor -> ({ GenomeEditorScreen(command.genomeName) })
         GoGenomes -> ::GenomesScreen
         GoGuide -> ::GuideScreen
-        GoTutorial -> ({ GenomeEditorScreen(genomeName = null, isTutorial = true) })
+        GoTutorial -> ({
+            // В списке типов — только клетки обучения (автор, 03.12.2026: проще найти нужную). Формулы — все: их
+            // список короткий. Полная палитра вернётся, когда экран обучения закроется (GenomeEditorScreen.dispose).
+            DIGenomeEditorContainer.cellPalette = CellPalette.only(TutorialSteps.CELL_TYPES, Formulas.all().map { it.key }.toSet())
+            GenomeEditorScreen(genomeName = null, isTutorial = true)
+        })
         GoSettings -> ::SettingsScreen
         is GoWorldEditor -> ({ WorldEditorScreen(command.seed, levelMap = command.levelMap) })
         GoSupport -> ::SupportScreen

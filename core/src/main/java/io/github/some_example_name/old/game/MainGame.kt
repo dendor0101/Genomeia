@@ -1,6 +1,8 @@
 package io.github.some_example_name.old.game
 
 import io.github.some_example_name.old.core.ui.uiDensity
+import io.github.some_example_name.old.core.ui.BOLD_CHARS
+import io.github.some_example_name.old.core.ui.addBoldGlyphs
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Game
 import com.badlogic.gdx.Gdx
@@ -138,6 +140,16 @@ class MyGame(
         val desiredLargeSize = ((if (mobile) 18 else 24) * fontDensity).toInt()
         parameter.size = max(MIN_GEN_SIZE, desiredLargeSize)
         largeFont = generator.generateFont(parameter)
+        // Жирные стрелки для текста обучения (core/ui/BoldGlyphs.kt): тот же размер, ложный жирный, как у buttonFont.
+        run {
+            val characters = parameter.characters
+            parameter.characters = BOLD_CHARS
+            parameter.borderWidth = 1.2f
+            parameter.borderColor = Color.WHITE
+            largeFont.addBoldGlyphs(generator.generateFont(parameter))
+            parameter.borderWidth = 0f
+            parameter.characters = characters
+        }
         if (desiredLargeSize < MIN_GEN_SIZE) {
             largeFont.data.setScale(desiredLargeSize.toFloat() / MIN_GEN_SIZE.toFloat())
         }

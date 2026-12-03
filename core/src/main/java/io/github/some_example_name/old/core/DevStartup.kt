@@ -33,7 +33,9 @@ import io.github.some_example_name.old.core.log.ActionLog
  *                            можно несколько: 30:800x900;60:1600x700. Проверка того, что
  *                            экран перестраивает вёрстку под новый размер окна.
  *   genomeia.clickAt         кадр:x,y — клик левой кнопкой в точке окна (x вправо, y вниз,
- *                            в пикселях), через «;» можно несколько; кадр:x,y:move — только
+ *                            в пикселях), через «;» можно несколько; кадр:x,y:down|drag|up —
+ *                            перетаскивание по кадрам, кадр:x,y:scroll:N — колесо, кадр:x,y:right —
+ *                            правый клик; кадр:x,y:move — только
  *                            навести мышь. Проверка окон и переходов без рук.
  *
  * genomeia.width/height читает лаунчер (Lwjgl3Launcher), а не этот объект.
@@ -138,11 +140,23 @@ object DevStartup {
             val x = xy.getOrNull(0)?.trim()?.toIntOrNull() ?: continue
             val y = xy.getOrNull(1)?.trim()?.toIntOrNull() ?: continue
             val input = Gdx.input.inputProcessor ?: continue
-            Gdx.app.log("DevStartup", "Клик: $x,$y ${parts.getOrNull(2) ?: ""}")
-            input.mouseMoved(x, y)
-            if (parts.getOrNull(2)?.trim() == "move") continue
-            input.touchDown(x, y, 0, Input.Buttons.LEFT)
-            input.touchUp(x, y, 0, Input.Buttons.LEFT)
+            val mode = parts.getOrNull(2)?.trim()
+            Gdx.app.log("DevStartup", "Клик: $x,$y ${mode ?: ""}")
+            // Жесты по шагам (проверка обучения без рук, 03.12.2026): down / drag / up — перетаскивание по кадрам,
+            // scroll:N — колесо, right — правый клик.
+            when (mode) {
+                "move" -> input.mouseMoved(x, y)
+                "down" -> input.touchDown(x, y, 0, Input.Buttons.LEFT)
+                "drag" -> input.touchDragged(x, y, 0)
+                "up" -> input.touchUp(x, y, 0, Input.Buttons.LEFT)
+                "scroll" -> { input.mouseMoved(x, y); input.scrolled(0f, parts.getOrNull(3)?.trim()?.toFloatOrNull() ?: 1f) }
+                "right" -> { input.mouseMoved(x, y); input.touchDown(x, y, 0, Input.Buttons.RIGHT); input.touchUp(x, y, 0, Input.Buttons.RIGHT) }
+                else -> {
+                    input.mouseMoved(x, y)
+                    input.touchDown(x, y, 0, Input.Buttons.LEFT)
+                    input.touchUp(x, y, 0, Input.Buttons.LEFT)
+                }
+            }
         }
     }
 
