@@ -31,14 +31,35 @@ class Sucker(cellTypeId: Int) : Cell(
 
                 cellEntity.energy[cellIndex] += subRadius * subRadius * cellEntity.substrateSettings.data.amountOfFoodEnergy * 4
             } else {
+                // ВЗАИМНАЯ ТЯГА. Присоска и еда тянутся друг к другу: скорость сближения та же, что
+                // раньше (PULL_RATE от расстояния), но делится обратно массам, так что импульс пары
+                // не меняется. Раньше скорость прибавлялась только еде — сила без противодействия:
+                // крупная еда, прижатая тягой к соседним клеткам, толкала тело, и организм с едой
+                // в присоске катался по всей карте (отчёт игрока 32639343 04.12.2026).
+                // Массы — квадраты радиусов: так их считает и физика (r² на среднюю площадь
+                // клетки мира, у клеток и у свободной еды одинаково; игра setMass не зовёт).
+                // Писать в частицу присоски из этой стадии можно так же, как в еду: пару
+                // обрабатывает один воркер, соседние куски сетки идут в другой половине стадии.
                 val cellX = cellEntity.getX(cellIndex)
                 val cellY = cellEntity.getY(cellIndex)
                 val subX = particleEntity.x(particleIndexCollided)
                 val subY = particleEntity.y(particleIndexCollided)
+                val pullX = (cellX - subX) * PULL_RATE
+                val pullY = (cellY - subY) * PULL_RATE
+                val cellMass = cellRadius * cellRadius
+                val subMass = subRadius * subRadius
+                val invTotalMass = 1f / (cellMass + subMass)
+                val subShare = cellMass * invTotalMass
+                val cellShare = subMass * invTotalMass
 
-                particleEntity.addVelocity(particleIndexCollided, (cellX - subX) * 0.025f, (cellY - subY) * 0.025f)
+                particleEntity.addVelocity(particleIndexCollided, pullX * subShare, pullY * subShare)
+                cellEntity.addVelocity(cellIndex, -pullX * cellShare, -pullY * cellShare)
             }
         }
     }
 
+    private companion object {
+        /** Доля расстояния, которую пара присоска–еда закрывает скоростью сближения за тик. */
+        const val PULL_RATE = 0.025f
+    }
 }
