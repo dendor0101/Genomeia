@@ -11,6 +11,7 @@ import io.github.some_example_name.old.commands.GoReplace
 import io.github.some_example_name.old.commands.GoSimulation
 import io.github.some_example_name.old.core.DIGameGlobalContainer.navigationCommandsManager
 import io.github.some_example_name.old.core.color_picker.ColorPicker
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
 import io.github.some_example_name.old.editor.system.logic.DivideDialog
 import io.github.some_example_name.old.editor.system.logic.EditorLogicSystem
 import io.github.some_example_name.old.editor.system.logic.ExportGenome
@@ -180,8 +181,9 @@ fun Stage.saveDialog(
                 // Отдельной командой уже мира: при повторе её подаст запись, на экран мира.
                 (game.screen as? GenomeEditorCaller)?.onGenomeSaved(name)
             } else {
+                // Стадия редактора едет с испытанием: выход из мира вернёт на неё (GoSimulation.editorTick).
                 navigationCommandsManager.performCommand(
-                    GoReplace(GoSimulation(world = null, genomeName = name))
+                    GoReplace(GoSimulation(world = null, genomeName = name, editorTick = DIGenomeEditorContainer.currentTick))
                 )
             }
         },

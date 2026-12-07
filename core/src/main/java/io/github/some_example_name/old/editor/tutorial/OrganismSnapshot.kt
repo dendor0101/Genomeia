@@ -26,10 +26,15 @@ class OrganismSnapshot internal constructor(
     /** Коэффициент c формулы нейрона (у ненейронной клетки — 0). */
     val c: FloatArray,
     /** Куда клетка отдаёт сигнал: номера клеток снимка. */
-    private val outgoing: Array<IntArrayList>
+    private val outgoing: Array<IntArrayList>,
+    /** Коэффициент a формулы нейрона (у ненейронной клетки — 0): у y = ax + b с a < 0 сигнал переворачивается. */
+    val a: FloatArray = FloatArray(cellTypes.size),
 ) {
 
     val size: Int get() = cellTypes.size
+
+    /** Нейросвязей в теле: каждая записана один раз — у клетки, откуда идёт сигнал. */
+    val linkCount: Int get() = outgoing.sumOf { it.size }
 
     fun count(cellType: String): Int = cellTypes.count { it == cellType }
 
@@ -105,8 +110,43 @@ class OrganismSnapshot internal constructor(
     fun count(cellType: String, cells: BooleanArray): Int =
         cellTypes.indices.count { cells[it] && cellTypes[it] == cellType }
 
+    /**
+     * С каким знаком сигнал из [from] доходит до каждой клетки: [PLUS] — как есть, [MINUS] — перевёрнутым (через
+     * нечётное число клеток [inverts]), оба бита — и так, и так (входы складываются и гасят друг друга), 0 — не доходит.
+     * Обход по парам «клетка, знак»: каждая пара не больше раза, так что круги в проводке не страшны.
+     */
+    fun polarityFrom(from: List<Int>, inverts: (Int) -> Boolean): IntArray {
+        val reached = IntArray(size)
+        // Знак выхода клетки: бит 1 — выход «как у источника», бит 2 — перевёрнутый. Источник выдаёт «как есть».
+        val sent = IntArray(size)
+        val queue = ArrayDeque<Int>()
+        for (cell in from) if (sent[cell] and PLUS == 0) { sent[cell] = sent[cell] or PLUS; queue.addLast(cell * 2) }
+        while (queue.isNotEmpty()) {
+            val item = queue.removeFirst()
+            val cell = item / 2
+            val sign = if (item % 2 == 0) PLUS else MINUS
+            val next = outgoing[cell]
+            for (i in 0 until next.size) {
+                val to = next.getInt(i)
+                reached[to] = reached[to] or sign
+                val out = if (inverts(to)) PLUS + MINUS - sign else sign
+                if (sent[to] and out == 0) {
+                    sent[to] = sent[to] or out
+                    queue.addLast(to * 2 + if (out == PLUS) 0 else 1)
+                }
+            }
+        }
+        return reached
+    }
+
     companion object {
         const val NEURON = "neuron"
+
+        /** Знак сигнала в [polarityFrom]: как у источника. */
+        const val PLUS = 1
+
+        /** Знак сигнала в [polarityFrom]: перевёрнутый. */
+        const val MINUS = 2
 
         fun of(cellEntity: CellEntity, neuralLinkEntity: NeuralLinkEntity): OrganismSnapshot {
             val alive = cellEntity.aliveList
@@ -126,6 +166,10 @@ class OrganismSnapshot internal constructor(
                 val cellIndex = alive.getInt(position)
                 if (cellEntity.isNeural[cellIndex]) cellEntity.getC(cellIndex) else 0f
             }
+            val a = FloatArray(alive.size) { position ->
+                val cellIndex = alive.getInt(position)
+                if (cellEntity.isNeural[cellIndex]) cellEntity.getA(cellIndex) else 0f
+            }
 
             val outgoing = Array(alive.size) { IntArrayList() }
             val links = neuralLinkEntity.aliveList
@@ -135,7 +179,7 @@ class OrganismSnapshot internal constructor(
                 val b = positionOf[neuralLinkEntity.links2[link]] ?: continue
                 if (neuralLinkEntity.isLink1NeuralDirected[link]) outgoing[b].add(a) else outgoing[a].add(b)
             }
-            return OrganismSnapshot(types, formulaKeys, c, outgoing)
+            return OrganismSnapshot(types, formulaKeys, c, outgoing, a)
         }
     }
 }

@@ -13,6 +13,7 @@ import io.github.some_example_name.old.commands.GoGenomes
 import io.github.some_example_name.old.commands.GoGuide
 import io.github.some_example_name.old.commands.GoLevelEditor
 import io.github.some_example_name.old.commands.GoTutorial
+import io.github.some_example_name.old.commands.GoTutorialContinue
 import io.github.some_example_name.old.commands.GoMenu
 import io.github.some_example_name.old.commands.GoReplace
 import io.github.some_example_name.old.commands.GoSettings
@@ -103,6 +104,7 @@ object CommandRegistry {
         t<GoGenomes>(112),
         t<GoGuide>(113),
         t<GoTutorial>(114),
+        t<GoTutorialContinue>(117),
         t<GoCampaign>(115),
         t<GoLevelEditor>(116),
 
@@ -185,6 +187,7 @@ object CommandRegistry {
         t<SimulationIntent.TapWorld>(625),
         t<SimulationIntent.SetGenomeColors>(626),
         t<SimulationIntent.SetShowNeuralLinks>(627),
+        t<SimulationIntent.TutorialNextStep>(628),
 
         // --- Касания мира ---
         t<PlayerCommand.TouchDown>(700),

@@ -12,9 +12,19 @@ const LERP_PARALLEL_MIN: usize = 4096;
 /// Записей в куске воркера (`ParallelMuscles.LERP_CHUNK`).
 const LERP_CHUNK: usize = 2048;
 
-/// `strongerScale`: сильнейшая мышца из двух — множитель дальше от 1, при равном удалении — меньший.
+/// `isSeam`: команды по разные стороны от 1 — одна мышца сжимается, другая расслабляется (шов двух мышц в
+/// противофазе, закон с 07.12.2026 — разбор в MuscleDriver.kt). Без шва выбор ниже прежний побитово.
+#[inline(always)]
+pub fn is_seam(a: f32, b: f32) -> bool {
+    (a < 1.0f32 && b > 1.0f32) || (a > 1.0f32 && b < 1.0f32)
+}
+
+/// `strongerScale`: сильнейшая мышца из двух — множитель дальше от 1, при равном удалении — меньший; на шве — сжатие.
 #[inline(always)]
 pub fn stronger_scale(a: f32, b: f32) -> f32 {
+    if is_seam(a, b) {
+        return if a < b { a } else { b };
+    }
     let da = (a - 1.0f32).abs();
     let db = (b - 1.0f32).abs();
     if da > db || (da == db && a <= b) {
@@ -24,10 +34,12 @@ pub fn stronger_scale(a: f32, b: f32) -> f32 {
     }
 }
 
-/// `weakerScale`: слабейшая мышца из двух — множитель ближе к 1, при равном удалении — больший.
+/// `weakerScale`: слабейшая мышца из двух — множитель ближе к 1, при равном удалении — больший; на шве — 1.
 #[inline(always)]
 pub fn weaker_scale(a: f32, b: f32) -> f32 {
-    if stronger_scale(a, b) == a && a != b {
+    if is_seam(a, b) {
+        1.0
+    } else if stronger_scale(a, b) == a && a != b {
         b
     } else {
         a

@@ -4,7 +4,7 @@
 
 use crate::jmath::{maxf, minf, sqrtf};
 use crate::params::MUSCLE_MAX_PULL;
-use crate::solver::muscles::stronger_scale;
+use crate::solver::muscles::{is_seam, stronger_scale};
 use crate::state::BodyState;
 
 #[inline(always)]
@@ -67,17 +67,22 @@ fn driving_fiber_index_at(v: usize, src_of: &[i32], fx_len: usize) -> i32 {
     }
 }
 
+/// `drivingEndAt`: конец связи, чей действующий множитель — множитель связи; `None` — шов (множитель связи 1, её не
+/// ведёт ни один конец, `isSeam`).
 #[inline(always)]
-fn driving_end_at(a: usize, b: usize, eff: &[f32]) -> usize {
+fn driving_end_at(a: usize, b: usize, eff: &[f32]) -> Option<usize> {
     if a >= eff.len() || b >= eff.len() {
-        return a;
+        return Some(a);
     }
     let ea = eff[a];
     let eb = eff[b];
+    if is_seam(ea, eb) {
+        return None;
+    }
     if stronger_scale(ea, eb) == ea && ea != eb {
-        b
+        Some(b)
     } else {
-        a
+        Some(a)
     }
 }
 
@@ -87,7 +92,11 @@ fn driving_end_at(a: usize, b: usize, eff: &[f32]) -> usize {
 pub fn link_fiber_c2_at(c: usize, ca: &[i32], cb: &[i32], eff: &[f32], src_of: &[i32], fx: &[f32], fy: &[f32], bx: &[f32], by: &[f32]) -> f32 {
     let i = ca[c] as usize;
     let j = cb[c] as usize;
-    let f = driving_fiber_index_at(driving_end_at(i, j, eff), src_of, fx.len());
+    let d = match driving_end_at(i, j, eff) {
+        Some(d) => d,
+        None => return 1.0, // шов: связь не ведёт ни одна мышца — волокна нет
+    };
+    let f = driving_fiber_index_at(d, src_of, fx.len());
     if f < 0 {
         return 1.0;
     }
@@ -120,7 +129,14 @@ pub fn triangle_fiber_at(t: usize, ta: &[i32], tb: &[i32], tc: &[i32], bone: &[i
     if i0 >= eff.len() || i1 >= eff.len() || i2 >= eff.len() {
         return false;
     }
+    // Шов (`isSeam`): множитель треугольника 1, его не ведёт ни одна вершина — волокна нет.
+    if is_seam(eff[i0], eff[i1]) {
+        return false;
+    }
     let mut d = if stronger_scale(eff[i0], eff[i1]) == eff[i0] && eff[i0] != eff[i1] { i1 } else { i0 };
+    if is_seam(eff[d], eff[i2]) {
+        return false;
+    }
     if stronger_scale(eff[d], eff[i2]) == eff[d] && eff[d] != eff[i2] {
         d = i2;
     }

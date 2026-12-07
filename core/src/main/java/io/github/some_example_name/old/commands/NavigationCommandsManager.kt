@@ -9,6 +9,8 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.DISimulationContainer
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
+import io.github.some_example_name.old.editor.tutorial.TutorialGenome
+import io.github.some_example_name.old.editor.tutorial.TutorialSession
 import io.github.some_example_name.old.editor.tutorial.TutorialSteps
 import io.github.some_example_name.old.features.levels.editor.LevelInfo
 import io.github.some_example_name.old.journal.CommandSource
@@ -66,6 +68,8 @@ class NavigationCommandsManager {
             staleWorldStart(navigationCommands)
             return
         }
+        // До сборки экрана: экран читает сеанс обучения, а сеанс меняют только переходы.
+        TutorialSession.onNavigate(navigationCommands)
         val target = when (navigationCommands) {
             is Menu -> navigationCommands
             is GoReplace -> navigationCommands.target
@@ -133,14 +137,22 @@ class NavigationCommandsManager {
     private fun screenFactory(command: Menu): (() -> Screen)? = when (command) {
         GoMenu -> ::MenuScreen
         GoEcoSystem -> ::EcoSystemScreen
-        is GoGenomeEditor -> ({ GenomeEditorScreen(command.genomeName) })
+        is GoGenomeEditor -> ({ GenomeEditorScreen(command.genomeName, startTick = command.tick) })
         GoGenomes -> ::GenomesScreen
         GoGuide -> ::GuideScreen
-        GoTutorial -> ({
-            // В списке типов — только клетки обучения (автор, 03.12.2026: проще найти нужную). Формулы — все: их
-            // список короткий. Полная палитра вернётся, когда экран обучения закроется (GenomeEditorScreen.dispose).
-            DIGenomeEditorContainer.cellPalette = CellPalette.only(TutorialSteps.CELL_TYPES, Formulas.all().map { it.key }.toSet())
-            GenomeEditorScreen(genomeName = null, isTutorial = true)
+        GoTutorial, is GoTutorialContinue -> ({
+            // В списке типов — только клетки обучения (автор, 03.12.2026: проще найти нужную), в списке формул — только
+            // формулы обучения (06.12.2026). Полная палитра вернётся, когда экран обучения закроется
+            // (GenomeEditorScreen.dispose).
+            DIGenomeEditorContainer.cellPalette = CellPalette.only(TutorialSteps.CELL_TYPES, TutorialSteps.FORMULAS)
+            // Из мира — с испытанным геномом, кроме шага, который начинается с новой зиготы.
+            val tutorial = TutorialSession.tutorial
+            val continued = command as? GoTutorialContinue
+            val genome = continued?.genomeName?.takeIf { tutorial?.step?.genome != TutorialGenome.ZYGOTE }
+            // Испытанный геном — на той стадии, с которой его уводили в мир (автор, 06.12.2026); новая зигота — с начала.
+            val tick = if (genome != null) continued?.tick ?: 0 else 0
+            // Сеанс обучения кончился (вернулся в редактор, а шагов редактора дальше нет) — обычный редактор.
+            GenomeEditorScreen(genomeName = genome, isTutorial = tutorial != null, startTick = tick)
         })
         GoSettings -> ::SettingsScreen
         is GoWorldEditor -> ({ WorldEditorScreen(command.seed, levelMap = command.levelMap) })
@@ -157,7 +169,7 @@ class NavigationCommandsManager {
         is GoSimulation -> ({
             applyLevel(command.level)
             // Карта уровня — внутри LevelInfo, в GoSimulation.world её не дублируем.
-            SimulationScreen(command.level?.world ?: command.world, command.genomeName, command.savedWorld)
+            SimulationScreen(command.level?.world ?: command.world, command.genomeName, command.savedWorld, command.editorTick)
         })
     }
 

@@ -63,10 +63,14 @@ class GoWorldEditor(
     override val detail get() = if (levelMap != null) "$seed, level" else seed
 }
 
+/**
+ * Редактор генома [genomeName] на стадии [tick]: из мира — на той, с которой геном ушёл испытываться (GoSimulation.editorTick,
+ * автор 06.12.2026: раньше редактор после испытания всегда открывался на стадии 0). Записи без [tick] — стадия 0.
+ */
 @Serializable
-class GoGenomeEditor(val genomeName: String?) : Menu() {
+class GoGenomeEditor(val genomeName: String?, val tick: Int = 0) : Menu() {
     override val name get() = "GoGenomeEditor"
-    override val detail get() = genomeName ?: "new"
+    override val detail get() = (genomeName ?: "new") + if (tick > 0) ", tick=$tick" else ""
 }
 
 /** Экран «Геномы»: свои и встроенные геномы с превью, переход в редактор, импорт. */
@@ -85,6 +89,18 @@ object GoGuide : Menu() {
 @Serializable
 object GoTutorial : Menu() {
     override val name get() = "GoTutorial"
+}
+
+/**
+ * Назад в редактор обучения из мира («Назад в редактор» на шагах мира): тот же сеанс обучения (TutorialSession).
+ * [genomeName] — испытанный геном: с ним редактор и открывается, игрок собирает своё дальше, на стадии [tick] — той, с
+ * которой геном ушёл в мир (как у GoGenomeEditor). Шаг, который начинается с новой зиготы (TutorialGenome.ZYGOTE — после
+ * испытания готовой рыбки), не берёт ни имя, ни стадию.
+ */
+@Serializable
+class GoTutorialContinue(val genomeName: String?, val tick: Int = 0) : Menu() {
+    override val name get() = "GoTutorialContinue"
+    override val detail get() = (genomeName ?: "new") + if (tick > 0) ", tick=$tick" else ""
 }
 
 @Serializable
@@ -134,12 +150,18 @@ class GoSimulation(
      * именно уровень — нет, и повтор .bug поднимает уровень обычной симуляцией.
      * null — обычная симуляция.
      */
-    val level: LevelInfo? = null
+    val level: LevelInfo? = null,
+    /**
+     * Испытание генома [genomeName] из редактора: стадия, на которой редактор стоял. Выход из мира возвращает в редактор
+     * на неё (SimulationScreen.exit -> GoGenomeEditor/GoTutorialContinue). Едет в команде, а не в памяти экрана: так её
+     * получает и повтор .bug.
+     */
+    val editorTick: Int = 0
 ) : Menu() {
     override val name get() = "GoSimulation"
     override val detail
         get() = listOfNotNull(world?.detail, genomeName, savedWorld?.let { "save=$it" },
-            level?.let { "level=${it.nameKey}" })
+            level?.let { "level=${it.nameKey}" }, editorTick.takeIf { it > 0 }?.let { "tick=$it" })
             .joinToString(", ").ifEmpty { "-" }
 }
 
@@ -170,6 +192,7 @@ fun navigationCommandByName(name: String): NavigationCommands? = when (name.trim
     GoGenomes.name -> GoGenomes
     GoGuide.name -> GoGuide
     GoTutorial.name -> GoTutorial
+    "GoTutorialContinue" -> GoTutorialContinue(null)
     "GoSimulation" -> GoSimulation(world = null, genomeName = null)
     GoLevelEditor.name -> GoLevelEditor
     GoCampaign.name -> GoCampaign

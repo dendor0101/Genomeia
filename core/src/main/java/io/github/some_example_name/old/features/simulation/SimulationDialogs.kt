@@ -100,6 +100,8 @@ class SimulationMenuDialog(
         // --- Действия: окно закрывается до действия, чтобы не висело над новым экраном ---
         fun action(key: String, label: String = bundle.get(key), block: () -> Unit) {
             val button = makeStyledButton(label, game, textures).onChange { fadeOut(); block() }
+            // Выход подсвечивает обучение в мире: «Назад в редактор».
+            if (key == "button.exit") button.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.WORLD_EXIT
             options.add(button).row()
         }
         action("button.restart", block = onRestart)

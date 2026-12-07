@@ -134,6 +134,23 @@ fun makeStyledIconButton(
     return VisImageButton(style).also { it.image.setScaling(Scaling.fit) }
 }
 
+/**
+ * Кнопка-значок в рамке makeStyledButton со значком своего цвета: [tint] умножается на цвета значка — белый значок
+ * становится цвета [tint] («Отменить» красная, «Вернуть» зелёная), цветной с Color.WHITE остаётся своих цветов.
+ * Недоступная — значок серый. [toggle] — переключатель: включённый на подсвеченной подложке, как у makeStyledButton.
+ */
+fun makeTintedIconButton(icon: TextureRegion, textures: MutableList<Texture>, tint: Color, toggle: Boolean = false): VisImageButton {
+    val style = VisImageButton.VisImageButtonStyle()
+    style.up   = makeStyledNP(BTN_UP,  Color(STYLE_BEIGE).also { it.a = 0.75f }, textures)
+    style.over = makeStyledNP(BTN_OVR, Color(STYLE_BEIGE), textures)
+    style.down = makeStyledNP(BTN_DWN, Color.WHITE, textures)
+    if (toggle) style.checked = makeStyledNP(BTN_CHK, Color.WHITE, textures)
+    val drawable = TextureRegionDrawable(icon)
+    style.imageUp = drawable.tint(tint)
+    style.imageDisabled = drawable.tint(Color(0.45f, 0.45f, 0.45f, 0.6f))
+    return VisImageButton(style).also { it.image.setScaling(Scaling.fit) }
+}
+
 // ── Dialog window rounded corners ───────────────────────────────────────────
 
 private var _dialogBgDrawable: NinePatchDrawable? = null

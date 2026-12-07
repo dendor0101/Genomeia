@@ -22,6 +22,11 @@ import io.github.some_example_name.old.core.ui.visTable
 import io.github.some_example_name.old.core.ui.visTextButton
 import io.github.some_example_name.old.core.ui.w
 import io.github.some_example_name.old.editor.tutorial.EditorTutorial
+import io.github.some_example_name.old.editor.tutorial.LikenessBody
+import io.github.some_example_name.old.editor.tutorial.TutorialFish
+import io.github.some_example_name.old.editor.tutorial.TutorialLikeness
+import com.badlogic.gdx.graphics.Texture
+import com.kotcrab.vis.ui.widget.VisImage
 import kotlin.math.min
 
 /**
@@ -49,8 +54,22 @@ class TutorialPanel(
      */
     val inputBridge: Actor = InputBridge()
 
+    /**
+     * Вертикальный экран (телефон в руке): панель сверху во всю ширину и не выше трети экрана
+     * (ComposeGenomeEditor). Сбоку она там была узкой колонкой на полэкрана высотой и закрывала
+     * поле, где растёт организм (отзыв автора 06.12.2026 со скриншотом телефона).
+     *
+     * Горизонтальный — справа сверху, не шире трети экрана и высотой по своему тексту (автор, тот же день): раньше она
+     * брала до 56% ширины и всю высоту между кнопками, даже когда текста на три строки.
+     */
+    val isPortrait get() = h > w
+
     /** Не `width`: внутри лямбд DSL это имя берётся у таблицы-получателя (а там 0). */
-    private val panelWidth get() = min(w * 0.56f, 420.dp())
+    private val panelWidth
+        // Вертикальный: 8 dp — отступы ячейки панели по бокам (ComposeGenomeEditor), 12 dp — поля фона панели.
+        // Горизонтальный: треть экрана вместе с полями фона; 420 dp — предел строки на широком мониторе, длиннее
+        // читать трудно.
+        get() = if (isPortrait) w - 20.dp() else min(w / 3f - 12.dp(), 420.dp())
 
     fun resize() {
         composedStep = -1
@@ -63,6 +82,12 @@ class TutorialPanel(
     /** Шаг, для которого собран текст; -1 — ещё не собран. */
     private var composedStep = -1
 
+    /**
+     * Картинки задания со звёздочкой этого шага; освобождаются при смене шага и с панелью ([dispose]). Объявлены до
+     * init: он собирает первый шаг, а поле ниже init было бы ещё null.
+     */
+    private val pictures = ArrayList<Texture>()
+
     init {
         refresh()
     }
@@ -72,14 +97,54 @@ class TutorialPanel(
         composeTasks()
     }
 
+    fun dispose() {
+        pictures.forEach { it.dispose() }
+        pictures.clear()
+    }
+
+    /**
+     * ЗАДАНИЕ СО ЗВЁЗДОЧКОЙ (автор, 06.12.2026): на шаге «Сигналы», где начинается сборка своего организма, — образец,
+     * рыбка из начала обучения; на последнем шаге — образец, тело игрока и насколько оно похоже (TutorialLikeness).
+     * Тело игрока — из редактора: обучение заканчивается там.
+     */
+    private fun VisTable.likeness(stepId: String) {
+        if (stepId != "signals" && stepId != "finish") return
+        val sample = TutorialFish.likenessBody()
+        val pictureW = if (stepId == "finish") min((panelWidth - 40.dp()) / 2f, 180.dp()) else min(panelWidth - 20.dp(), 220.dp())
+        val pictureH = pictureW / 2f
+        fun picture(body: LikenessBody): Texture =
+            likenessPicture(body, (pictureW * 2).toInt(), (pictureH * 2).toInt()).also { pictures += it }
+        val yours = if (stepId == "finish") editorLikenessBody() else null
+        visTable(cellInit = { padTop(6.dp()) }) {
+            defaults().pad(2.dp())
+            add(VisImage(picture(sample))).size(pictureW, pictureH)
+            if (yours != null) add(VisImage(picture(yours))).size(pictureW, pictureH)
+            row()
+            visLabel(bundle.get("tutorial.likeness.sample"), textColor = MUTED, font = game.mediumFont)
+            if (yours != null) visLabel(bundle.get("tutorial.likeness.yours"), textColor = MUTED, font = game.mediumFont)
+        }
+        row()
+        if (yours != null) {
+            val result = TutorialLikeness.compare(sample, yours)
+            visLabel(bundle.format("tutorial.likeness.result", result.total), textColor = STAR, font = game.largeFont).setWrap(true)
+            row()
+            visLabel(bundle.format("tutorial.likeness.parts", result.cells, result.links, result.shape), textColor = MUTED).setWrap(true)
+            row()
+        }
+    }
+
     private fun composeStep() {
         composedStep = tutorial.stepIndex
         val step = tutorial.step
+        dispose()
 
         root.clearChildren()
         root.visTable(cellInit = { grow() }, backgroundColor = BACKGROUND) {
             pad(6.dp())
-            visScrollPane({ width(panelWidth).minHeight(0f).growY() }, scrollingDisabledX = true) {
+            // Полоса прокрутки видна сразу и всё время, пока текст шага не уместился целиком (автор, 06.12.2026): иначе
+            // она проявлялась только при касании, и на телефоне никто не догадывался, что текст продолжается ниже.
+            // Без forceScroll: уместился текст — полосы нет.
+            visScrollPane({ width(panelWidth).minHeight(0f).growY() }, fadeScrollBars = false, scrollingDisabledX = true) {
                 top()
                 // Отступ слева: прокрутка режет по краю содержимого, и у «О» в «Обучение» мелким шрифтом срезался
                 // край глифа (отзыв автора 03.12.2026).
@@ -92,8 +157,9 @@ class TutorialPanel(
                 row()
                 visLabel(boldMarkup(platformText("tutorial." + step.id + ".text"))).setWrap(true)
                 row()
+                likeness(step.id)
                 tasks = visTable { }
-            }
+            }.setForceScroll(false, false)
             row()
             footer = visTable { }
         }
@@ -130,6 +196,11 @@ class TutorialPanel(
 
         lateinit var next: VisTextButton
         footer.clearChildren()
+        // Дальше обучение идёт на другом экране: туда ведёт кнопка экрана, о которой говорит текст шага, а не «Далее».
+        if (!tutorial.hasNextButton) {
+            tasks.invalidateHierarchy()
+            return
+        }
         next = footer.visTextButton(
             bundle.get(if (tutorial.isLastStep) "tutorial.finish" else "tutorial.next"),
             onClick = {
@@ -191,6 +262,9 @@ class TutorialPanel(
         val BACKGROUND = Color(0.08f, 0.09f, 0.10f, 0.88f)
         val MUTED = Color(0.65f, 0.62f, 0.56f, 1f)
         val DONE = Color(0.55f, 0.85f, 0.45f, 1f)
+
+        /** Итог задания со звёздочкой — золотом. */
+        val STAR = Color(1f, 0.84f, 0.35f, 1f)
 
         /** Рамка заданий. Одна на процесс, как фон всплывающих подсказок (hoverPopup). */
         val tasksFrame: NinePatchDrawable by lazy {

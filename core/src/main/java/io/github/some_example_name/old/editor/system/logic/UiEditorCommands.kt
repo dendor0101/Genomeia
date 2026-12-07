@@ -173,11 +173,17 @@ class TryToDivide(
 /**
  * Режим нейросвязей: Ctrl на десктопе, кнопка на телефоне. Выключение сбрасывает
  * начатую связь — клетку, с которой её начали тянуть.
+ *
+ * @param pairs связь — парой касаний: источник, приёмник, и выбор сброшен (кнопка телефона). Без него (Ctrl на ПК)
+ *   клики идут цепочкой — каждая связь от прошлой клетки, пока Ctrl зажат: отпустил — цепочка кончилась. Кнопка же
+ *   остаётся включённой, и цепочкой касание источника второй связи тянуло связь от приёмника первой (прохождение
+ *   обучения на эмуляторе 06.12.2026: вместо «cos -> мышца» ещё и «мышца -> cos»). Решается при создании команды, по
+ *   тому, чем включили режим: обработчик от платформы не зависит. Старые записи без поля — цепочкой, как и были.
  */
 @Serializable
-class SetNeuralLinking(val enabled: Boolean): UiEditorCommands {
+class SetNeuralLinking(val enabled: Boolean, val pairs: Boolean = false): UiEditorCommands {
     override val name get() = "SetNeuralLinking"
-    override val detail get() = enabled.toString()
+    override val detail get() = if (pairs) "$enabled pairs" else enabled.toString()
 }
 
 /** Телефон: нажатие повторяет последнее действие вместо диалога (аналог правого клика). */

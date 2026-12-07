@@ -126,6 +126,31 @@ class RustParityTest {
         }
     }
 
+    /**
+     * Шов двух мышц в противофазе (закон с 07.12, MuscleDriver.isSeam): ряды 2 и 3 — мышцы вплотную, команды
+     * симметрично вокруг 1, у ряда 2 — волокно. Сверяются выбор действующего множителя (на шве — сжатие), множители
+     * связей и треугольников шва (1) и выбор волокна (на шве — нет): всё это входит в отпечаток (RustDigest).
+     */
+    @Test
+    fun antiphaseSeamMatches() {
+        RustScenes.Pair().use { p ->
+            p.k.addBody(body()); p.r.addBody(body())
+            for (c in 28 until 38) { p.k.setCellFiber(c, 1f, 0f); p.r.setCellFiber(c, 1f, 0f) }
+            var seamTicks = 0
+            for (t in 0 until 160) {
+                if (t % 4 == 0) {
+                    val s = (1.0 + 0.4 * StrictMath.sin(2.0 * StrictMath.PI * t / 40.0)).toFloat()
+                    for (c in 28 until 38) { p.k.setCellScale(c, s); p.r.setCellScale(c, s) }
+                    for (c in 42 until 52) { p.k.setCellScale(c, 2f - s); p.r.setCellScale(c, 2f - s) }
+                }
+                p.step("шов")
+                val st = p.k.state
+                if ((0 until st.conCount).any { isSeam(st.cellScaleEff[st.conA[it]], st.cellScaleEff[st.conB[it]]) }) seamTicks++
+            }
+            assertTrue("шва почти не было: тиков $seamTicks", seamTicks > 40)
+        }
+    }
+
     @Test
     fun tearingKicksMatch() {
         RustScenes.Pair().use { p ->

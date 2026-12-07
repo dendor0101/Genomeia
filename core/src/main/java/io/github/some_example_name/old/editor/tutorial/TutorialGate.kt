@@ -114,4 +114,15 @@ object TutorialTargets {
     const val COLOR_OK = "tutorial-color-ok"
     const val SAVE_NAME = "tutorial-save-name"
     const val SAVE_TEST = "tutorial-save-test"
+    const val SLIDER = "tutorial-slider"
+    const val START = "tutorial-start"
+
+    /** «Меню» узкой вёрстки редактора: в нём «Сохранить геном». */
+    const val EDITOR_MENU = "editor-tools"
+
+    // Мир (WorldTutorialGuide).
+    const val WORLD_MENU = "tutorial-world-menu"
+    const val WORLD_EXIT = "tutorial-world-exit"
+    const val WORLD_KEYS = "tutorial-world-keys"
+    const val WORLD_KEY_W = "tutorial-world-key-w"
 }

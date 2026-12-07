@@ -39,6 +39,11 @@ import io.github.some_example_name.old.commands.GoGenomeEditor
 import io.github.some_example_name.old.commands.GoMenu
 import io.github.some_example_name.old.commands.GoReplace
 import io.github.some_example_name.old.commands.GoSettings
+import io.github.some_example_name.old.commands.GoTutorialContinue
+import io.github.some_example_name.old.editor.tutorial.TutorialSession
+import io.github.some_example_name.old.editor.tutorial.TutorialTargets
+import io.github.some_example_name.old.features.editor.TutorialHighlight
+import io.github.some_example_name.old.features.editor.TutorialPanel
 import io.github.some_example_name.old.commands.Menu
 import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.ui.ConfirmDialog
@@ -76,7 +81,9 @@ class SimulationScreen(
     val world: WorldSpec?,
     val genomeName: String?,
     /** Слот сохранённого мира: мир загружается из него, см. MapSave. */
-    val savedWorld: String? = null
+    val savedWorld: String? = null,
+    /** Испытание генома из редактора: стадия редактора, на которую вернёт выход (GoSimulation.editorTick). */
+    private val editorTick: Int = 0
 ) : Screen, ReplayTarget, GenomeEditorCaller {
 
     private val simulationSystem = DISimulationContainer.simulationSystem
@@ -189,6 +196,31 @@ class SimulationScreen(
      */
     private val keyboardKeys = BooleanArray(ControllerKeys.KEY_CODES.size)
 
+    // --- Обучение в мире (TutorialSession): испытание готовой рыбки. Без обучения всё это null. ---
+    private var tutorialPanel: TutorialPanel? = null
+    private var tutorialBridge: Actor? = null
+    private var tutorialHighlight: TutorialHighlight? = null
+    private var onTutorialChanged: (() -> Unit)? = null
+
+    /** Панель, мост ввода и подсветка обучения, если оно идёт в мире. Зовётся раз, при первом показе. */
+    private fun startTutorial() {
+        val tutorial = TutorialSession.tutorial
+        if (!TutorialSession.inWorld || tutorial == null) return
+        val panel = TutorialPanel(
+            tutorial = tutorial,
+            onNext = { viewModel.handle(SimulationIntent.TutorialNextStep) },
+            // Последний шаг обучения — в редакторе: «Завершить» здесь не бывает.
+            onFinish = {}
+        )
+        tutorialPanel = panel
+        val onChanged = { panel.refresh() }
+        onTutorialChanged = onChanged
+        tutorial.onChanged = onChanged
+        tutorialBridge = panel.inputBridge.also(stage::addActor)
+        val guide = WorldTutorialGuide(tutorial)
+        tutorialHighlight = TutorialHighlight(guide::target, camera = null).also(stage::addActor)
+    }
+
     override fun show() {
         if (isStarted) {
             returnFromScreenOnTop()
@@ -224,6 +256,7 @@ class SimulationScreen(
         levelHud = Table().apply { isVisible = false }
         levelHud.background = makeStyledNP(HUD_FILL, HUD_BORDER, levelHudTextures)
 
+        startTutorial()
         rebuildMenu()
         currentScreenWidth = Gdx.graphics.width
         currentScreenHeight = Gdx.graphics.height
@@ -375,8 +408,12 @@ class SimulationScreen(
                 GoBack
             } else if (genomeName == null) {
                 GoReplace(GoMenu)
+            } else if (TutorialSession.inWorld) {
+                // Испытание в обучении: назад — в редактор обучения, с испытанным геномом и на той же стадии (после
+                // готовой рыбки — с новой зиготой, это решает шаг: GoTutorialContinue).
+                GoReplace(GoTutorialContinue(genomeName.replace(".json", ""), editorTick))
             } else {
-                GoReplace(GoGenomeEditor(genomeName.replace(".json", "")))
+                GoReplace(GoGenomeEditor(genomeName.replace(".json", ""), editorTick))
             }
         )
     }
@@ -491,6 +528,9 @@ class SimulationScreen(
         renderSystem.render()
         LevelOverlay.draw(shapeRenderer, camera, overlayHud)
 
+        // Окна добавляются на сцену позже — мост панели обучения и подсветка поднимаются над ними.
+        tutorialBridge?.toFront()
+        tutorialHighlight?.toFront()
         stage.act(Gdx.graphics.deltaTime)
         // Кнопка «Меню»/провал в stage.act могла выполнить GoReplace/GoBack и уничтожить
         // экран; scene2d тогда уже освобождён, рисовать его нельзя.
@@ -529,6 +569,7 @@ class SimulationScreen(
 
         currentScreenWidth = width
         currentScreenHeight = height
+        tutorialPanel?.resize()
         rebuildMenu()
         // Размер панели настроек мира — от окна: открытая строится заново, с той же вкладкой.
         val view = rulesView
@@ -550,6 +591,10 @@ class SimulationScreen(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        // Обучение живёт дальше (TutorialSession); слушатель снимаем, только если его не сменил следующий экран.
+        TutorialSession.tutorial?.let { if (it.onChanged === onTutorialChanged) it.onChanged = null }
+        tutorialHighlight?.dispose()
+        tutorialPanel?.dispose()
         UserPreferences.flushOptical(force=true)
         viewModel.stopWorld()
         renderSystem.dispose()
@@ -689,7 +734,7 @@ class SimulationScreen(
 
         // --- Сверху: слева меню и геном, справа инструмент и пауза ---
         val topBar = Table()
-        topBar.add(iconButton(icons.menu).hint(bundle.get("button.menu")).onClick { showMenu() })
+        topBar.add(iconButton(icons.menu).apply { name = TutorialTargets.WORLD_MENU }.hint(bundle.get("button.menu")).onClick { showMenu() })
             .size(size).padRight(pad)
         // Геномы выбирают только в обычном мире: у теста генома он один.
         if (viewModel.isSandbox) {
@@ -736,7 +781,18 @@ class SimulationScreen(
         // --- Посередине — мир; экранная клавиатура контроллера, если включена ---
         val keyboardShown = simulationSystem.simulationData.showControllerKeys
         if (keyboardShown) root.add(controllerNumbers()).growX().left().padTop(pad).row()
-        root.add().grow().row()
+        val panel = tutorialPanel?.root
+        if (panel != null && tutorialPanel?.isPortrait == true) {
+            // Обучение на вертикальном экране — сверху во всю ширину, не выше трети экрана (как в редакторе).
+            root.add(panel).minHeight(0f).maxHeight(stage.height / 3f).growX().top().padLeft(4f * density).padRight(4f * density).row()
+            root.add().grow().row()
+        } else if (panel != null) {
+            // Пустое место ввод не перехватывает: касания идут в мир. Панель справа сверху, высотой по своему тексту
+            // (как в редакторе); не уместился текст — прокручивается внутри.
+            root.add(panel).minHeight(0f).expand().top().right().padRight(4f * density).row()
+        } else {
+            root.add().grow().row()
+        }
         val bottomKeyboard = if (keyboardShown) controllerKeyboard() else null
         if (bottomKeyboard != null) root.add(bottomKeyboard).growX().bottom().left().padBottom(pad).row()
 
@@ -793,6 +849,7 @@ class SimulationScreen(
         button.add(keys).expand().center()
 
         button.isChecked = simulationSystem.simulationData.showControllerKeys
+        button.name = TutorialTargets.WORLD_KEYS
         button.hint(DIGameGlobalContainer.bundle.get("button.controllerKeys"))
         button.onClick {
             // Панель пересоберёт эффект RebuildMenu: клавиатуру надо показать или спрятать.
@@ -944,7 +1001,7 @@ class SimulationScreen(
         // Строка 2: W                    ↑   (W над S, ↑ над ↓)
         val row2 = Table()
         row2.defaults().height(keySize)
-        row2.add(controllerKeyButton("W=10", index = 10))
+        row2.add(controllerKeyButton("W=10", index = 10).apply { name = TutorialTargets.WORLD_KEY_W })
             .padLeft(keySize + 8f * density)
             .width(keySize)
             .left()

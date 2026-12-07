@@ -2,9 +2,11 @@ package io.github.some_example_name.old.journal
 
 import com.badlogic.gdx.graphics.Color
 import io.github.some_example_name.old.commands.GameCommand
+import io.github.some_example_name.old.commands.GoGenomeEditor
 import io.github.some_example_name.old.commands.GoMenu
 import io.github.some_example_name.old.commands.GoReplace
 import io.github.some_example_name.old.commands.GoSimulation
+import io.github.some_example_name.old.commands.GoTutorialContinue
 import io.github.some_example_name.old.commands.GoWorldEditor
 import io.github.some_example_name.old.commands.NavigationCommands
 import io.github.some_example_name.old.commands.PlayerCommand
@@ -13,6 +15,7 @@ import io.github.some_example_name.old.editor.system.Axial
 import io.github.some_example_name.old.editor.system.SquareGrid
 import io.github.some_example_name.old.editor.system.logic.CtrlZ
 import io.github.some_example_name.old.editor.system.logic.DivideDialog
+import io.github.some_example_name.old.editor.system.logic.SetNeuralLinking
 import io.github.some_example_name.old.editor.system.logic.SetSymmetry
 import io.github.some_example_name.old.editor.system.logic.TapScreen
 import io.github.some_example_name.old.editor.system.logic.TryToDivide
@@ -191,6 +194,53 @@ class CommandRegistryTest {
         val tap = roundTrip(TapScreen(1f, 2f, isLeft = false, isCtrl = true)) as TapScreen
         assertEquals(false, tap.isLeft)
         assertEquals(true, tap.isCtrl)
+    }
+
+    /**
+     * Режим нейросвязей с кнопки телефона — парой касаний (поле pairs, 06.12.2026). Записи до поля — только enabled
+     * (поле 1, varint): читаются цепочкой, как и проводились; Ctrl на ПК пишется теми же байтами, что и раньше.
+     */
+    @Test
+    fun `режим нейросвязей — старые записи без поля pairs читаются цепочкой`() {
+        val (id, old) = assertNotNull(CommandRegistry.encode(SetNeuralLinking(true)))
+        assertContentEquals(byteArrayOf(8, 1), old, "Ctrl на ПК — те же байты, что до поля pairs")
+        val decoded = assertNotNull(CommandRegistry.decode(id, byteArrayOf(8, 1))) as SetNeuralLinking
+        assertEquals(true, decoded.enabled)
+        assertEquals(false, decoded.pairs)
+
+        val pairs = roundTrip(SetNeuralLinking(true, pairs = true)) as SetNeuralLinking
+        assertEquals(true, pairs.enabled)
+        assertEquals(true, pairs.pairs)
+    }
+
+    /**
+     * Из мира — в редактор на ту стадию, с которой геном ушёл испытываться (06.12.2026): стадия едет в GoSimulation.editorTick
+     * и в GoGenomeEditor/GoTutorialContinue.tick. Записи до этих полей — только имя генома: читаются со стадией 0, как
+     * редактор тогда и открывался; стадия 0 пишется теми же байтами.
+     */
+    @Test
+    fun `переходы между редактором и миром — записи без стадии читаются со стадией 0`() {
+        val fish = "fish".toByteArray()
+        val nameField1 = byteArrayOf(0x0A, fish.size.toByte()) + fish
+        val nameField2 = byteArrayOf(0x12, fish.size.toByte()) + fish
+
+        val (editorId, editorBytes) = assertNotNull(CommandRegistry.encode(GoGenomeEditor("fish")))
+        assertContentEquals(nameField1, editorBytes)
+        assertEquals(0, (CommandRegistry.decode(editorId, nameField1) as GoGenomeEditor).tick)
+
+        val (tutorialId, tutorialBytes) = assertNotNull(CommandRegistry.encode(GoTutorialContinue("fish")))
+        assertContentEquals(nameField1, tutorialBytes)
+        assertEquals(0, (CommandRegistry.decode(tutorialId, nameField1) as GoTutorialContinue).tick)
+
+        val (simulationId, simulationBytes) = assertNotNull(CommandRegistry.encode(GoSimulation(world = null, genomeName = "fish")))
+        assertContentEquals(nameField2, simulationBytes)
+        assertEquals(0, (CommandRegistry.decode(simulationId, nameField2) as GoSimulation).editorTick)
+
+        assertEquals(7, (roundTrip(GoGenomeEditor("fish", tick = 7)) as GoGenomeEditor).tick)
+        assertEquals(7, (roundTrip(GoTutorialContinue("fish", tick = 7)) as GoTutorialContinue).tick)
+        assertEquals(7, (roundTrip(GoSimulation(world = null, genomeName = "fish", editorTick = 7)) as GoSimulation).editorTick)
+        val replaced = roundTrip(GoReplace(GoTutorialContinue("fish", tick = 7))) as GoReplace
+        assertEquals(7, (replaced.target as GoTutorialContinue).tick)
     }
 
     @Test

@@ -63,6 +63,8 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
     override var isRightClick = false
     /** Режим нейросвязей: Ctrl на десктопе, кнопка на телефоне. Меняется командой SetNeuralLinking. */
     var isNeuralLinking = false
+    /** Связи парой касаний, а не цепочкой (SetNeuralLinking.pairs): кнопка телефона. */
+    var linkInPairs = false
     var previousCtrlClicked = -1
     var linkColor: Color = Color.CYAN
 

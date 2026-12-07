@@ -12,7 +12,8 @@ import kotlin.math.sqrt
  * Множитель связи — слабейший из действующих множителей её концов, треугольника — слабейший из трёх; действующий
  * множитель клетки — сильнейший из её собственного и соседей по треугольнику (MuscleDriver.effectiveSource); волокно
  * берётся у клетки-источника этого сильнейшего (cellScaleSrc). Так кольцо ткани, которое сокращается вместе с
- * мышцей, сокращается по её же волокну, а на стыке двух мышц — по волокну той, что задаёт множитель.
+ * мышцей, сокращается по её же волокну, а на стыке двух мышц — по волокну той, что задаёт множитель. На шве (одна
+ * мышца сжимается, другая расслабляется, MuscleDriver.isSeam) множитель связи и треугольника 1 — волокна у них нет.
  *
  * Сжатие (s < 1) — F = s вдоль волокна и s^−k поперёк (k = BodyState.fiberThicken): длины связей и площадь от одного
  * F, поэтому согласованы — ткань не дерётся сама с собой. Ведут его ядра решателя: у связи хранится cos² угла к
@@ -94,11 +95,15 @@ internal inline fun drivingFiberIndexAt(v: Int, srcOf: IntArray, fx: FloatArray)
     return if (src in 0 until fx.size) src else -1
 }
 
-/** Конец связи (a, b), чей действующий множитель ([eff]) — множитель связи (слабейший; при равных — первый). */
+/**
+ * Конец связи (a, b), чей действующий множитель ([eff]) — множитель связи (слабейший; при равных — первый); -1 — шов
+ * (концы по разные стороны от 1, множитель связи 1, её не ведёт ни один: MuscleDriver.isSeam).
+ */
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun drivingEndAt(a: Int, b: Int, eff: FloatArray): Int {
     if (a >= eff.size || b >= eff.size) return a
     val ea = eff[a]; val eb = eff[b]
+    if (isSeam(ea, eb)) return -1
     return if (strongerScale(ea, eb) == ea && ea != eb) b else a
 }
 
@@ -110,7 +115,9 @@ internal inline fun drivingEndAt(a: Int, b: Int, eff: FloatArray): Int {
 internal inline fun linkFiberC2At(c: Int, ca: IntArray, cb: IntArray, eff: FloatArray, srcOf: IntArray,
                                   fx: FloatArray, fy: FloatArray, bx: FloatArray, by: FloatArray): Float {
     val i = ca[c]; val j = cb[c]
-    val f = drivingFiberIndexAt(drivingEndAt(i, j, eff), srcOf, fx)
+    val d = drivingEndAt(i, j, eff)
+    if (d < 0) return 1f // шов: связь не ведёт ни одна мышца — волокна нет
+    val f = drivingFiberIndexAt(d, srcOf, fx)
     if (f < 0) return 1f
     val x = fx[f]; val y = fy[f]
     if (x == 0f && y == 0f) return 1f
@@ -128,8 +135,11 @@ internal inline fun triangleFiberAt(t: Int, ta: IntArray, tb: IntArray, tc: IntA
     val i0 = ta[t]; val i1 = tb[t]; val i2 = tc[t]
     if (bone[i0] >= 0 || bone[i1] >= 0 || bone[i2] >= 0) return false
     if (i0 >= eff.size || i1 >= eff.size || i2 >= eff.size) return false
-    // Тот же выбор, что weakerScale(weakerScale(e0, e1), e2) в triangleCellScale.
+    // Тот же выбор, что weakerScale(weakerScale(e0, e1), e2) в triangleCellScale; шов (MuscleDriver.isSeam) — множитель
+    // треугольника 1, его не ведёт ни одна вершина: волокна нет.
+    if (isSeam(eff[i0], eff[i1])) return false
     var d = if (strongerScale(eff[i0], eff[i1]) == eff[i0] && eff[i0] != eff[i1]) i1 else i0
+    if (isSeam(eff[d], eff[i2])) return false
     if (strongerScale(eff[d], eff[i2]) == eff[d] && eff[d] != eff[i2]) d = i2
     val f = drivingFiberIndexAt(d, srcOf, fx)
     return f >= 0 && (fx[f] != 0f || fy[f] != 0f)

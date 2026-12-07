@@ -28,9 +28,13 @@ import io.github.some_example_name.old.editor.system.control.LeftRightClickManag
 import io.github.some_example_name.old.editor.system.control.TryActionManager
 import io.github.some_example_name.old.editor.system.simulation.EditorSimulationSystem
 import io.github.some_example_name.old.editor.tutorial.EditorTutorial
+import io.github.some_example_name.old.editor.tutorial.TutorialFish
+import io.github.some_example_name.old.editor.tutorial.TutorialGenome
+import io.github.some_example_name.old.editor.tutorial.TutorialStage
 import io.github.some_example_name.old.entities.CellEntity
 import io.github.some_example_name.old.entities.LinkEntity
 import io.github.some_example_name.old.entities.ParticleEntity
+import io.github.some_example_name.old.systems.genomics.genome.getEmptyGenome
 import io.github.some_example_name.old.systems.genomics.genome.saveGenome
 import io.github.some_example_name.old.systems.physics.GridManager
 import kotlin.system.measureNanoTime
@@ -214,6 +218,7 @@ class EditorLogicSystem(
 
             is SetNeuralLinking -> {
                 isNeuralLinking = command.enabled
+                DIGenomeEditorContainer.linkInPairs = command.pairs
                 if (!command.enabled) previousCtrlClicked = -1
             }
 
@@ -241,7 +246,14 @@ class EditorLogicSystem(
                 DIGameGlobalContainer.game.multiPlatformFileProvider.exportGenome("genomes/${command.genomeName}.genome")
             }
 
-            TutorialNextStep -> tutorial?.nextStep()
+            TutorialNextStep -> tutorial?.let { tutorial ->
+                val before = tutorial.stepIndex
+                tutorial.nextStep()
+                if (tutorial.stepIndex != before) {
+                    tutorial.step.genome?.let(::showTutorialGenome)
+                    tutorial.step.stage?.let(::showTutorialStage)
+                }
+            }
 
             is ZoomCamera -> {
                 camera.zoom = command.zoom
@@ -250,6 +262,34 @@ class EditorLogicSystem(
                 keepCameraOnField()
             }
         }
+    }
+
+    /**
+     * Шаг обучения кладёт в редактор свой геном (готовую рыбку, TutorialFish): как при открытии редактора — с первой
+     * стадии и с пустой историей правок. По команде TutorialNextStep, поэтому повтор .bug приходит к тому же геному.
+     */
+    private fun showTutorialGenome(genome: TutorialGenome) {
+        dropGrab()
+        previousCtrlClicked = -1
+        val cells = DIGenomeEditorContainer.cellList
+        editorSimulationSystem.useGenome(when (genome) {
+            // Имя — только подсказка в окне сохранения: в команду SaveGenome уходит то, что оставит игрок.
+            TutorialGenome.FISH -> TutorialFish.genome(DIGameGlobalContainer.bundle.get("tutorial.fish.name")) { key ->
+                if (cells.containsKey(key)) cells.byKey(key).defaultColor else null
+            }
+            TutorialGenome.ZYGOTE -> getEmptyGenome()
+        })
+        commandEditorStackManager.clear()
+        currentTick = 0
+        restartSimulation()
+        DIGenomeEditorContainer.editorRenderSystem.isUpdateBuffer = true
+    }
+
+    /** Шаг обучения начинается на своей стадии: взрослая рыбка целиком или зигота перед ползунком. */
+    private fun showTutorialStage(stage: TutorialStage) {
+        dropGrab()
+        currentTick = if (stage == TutorialStage.LAST) lastTick else 0
+        DIGenomeEditorContainer.editorRenderSystem.isUpdateBuffer = true
     }
 
     /**
