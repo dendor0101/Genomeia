@@ -313,6 +313,33 @@ class EditorCommandsTest {
         )
     }
 
+    /**
+     * Отчёт 05ff14a7525e, 07.12.2026: на стадии, где клетка мутирует, проложил нейросвязь и убрал её — мутация клетки
+     * пропала. Снятие последней связи обнуляло мутацию целиком, а в ней ещё тип клетки.
+     */
+    @Test
+    fun `neural - связь у мутирующей клетки проложена и снята, мутация остаётся`() {
+        val harness = EditorHarness(baseGenome())
+        // Стадия 3: клетка 0 мутирует в мышцу; связь 0 -> 2 пишется в её мутацию.
+        harness.execute(
+            AddNeuralLinkCommand(
+                cellFrom = cellAt(harness.stages, 3, 0), cellTo = cellAt(harness.stages, 3, 2), color = CYAN,
+                linkIndex = -1, linkStoredAtTo = false, stageInstruction = harness.stages, currentTick = 3
+            )
+        )
+        assertEquals(
+            baseGenome().withAction(3, 0, CellAction(mutate = Action(cellType = "muscle", physicalLink = mapOf(2 to neural(2))))),
+            harness.stages, "связь проложена"
+        )
+        harness.execute(
+            AddNeuralLinkCommand(
+                cellFrom = cellAt(harness.stages, 3, 0), cellTo = cellAt(harness.stages, 3, 2), color = CYAN,
+                linkIndex = 0, linkStoredAtTo = false, stageInstruction = harness.stages, currentTick = 3
+            )
+        )
+        assertEquals(baseGenome(), harness.stages, "связь снята — мутация в мышцу на месте")
+    }
+
     /** Геном, где на средней стадии нет ничего, кроме одной нейросвязи. */
     private fun genomeWithLinkOnlyStage() = listOf(
         stage(0 to CellAction(divide = divideOf(1, 0f, "leaf", 0 to link()))),
