@@ -110,11 +110,11 @@ class AddNeuralLinkCommand(
                     else -> currentLinks + (otherCellId to linkData)
                 }
 
-                val newMutate = if (newLinks.isEmpty()) {
-                    null
-                } else {
-                    (oldMutate ?: Action()).copy(physicalLink = newLinks)
-                }
+                // Мутация — это не только связи: тип, цвет, формула, параметры. Без связей она уходит, только если в ней
+                // больше ничего нет (такую «пустую» мутацию для связи заводит сама эта команда). Прежде снятие последней
+                // связи обнуляло мутацию целиком — проложил и убрал нейросвязь, и мутация клетки на этой стадии пропала
+                // (отчёт 05ff14a7525e, 07.12.2026).
+                val newMutate = (oldMutate ?: Action()).copy(physicalLink = newLinks).takeUnless { it == Action() }
 
                 val newAction = when (newMutate) {
                     null if oldAction?.divide == null -> null

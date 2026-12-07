@@ -61,10 +61,16 @@ class Producer(cellTypeId: Int): Cell(
         val finalCos = angleCos[cellIndex]
         val finalSin = angleSin[cellIndex]
 
-        // За радиусом родителя: центр внутри чужого радиуса в физике — глубокое проникновение,
-        // при прежних 0.05 продюсер и зигота погибали на первом же тике (убивает обеих).
-        val x = getX(cellIndex) + finalCos * ZYGOTE_OFFSET
-        val y = getY(cellIndex) + finalSin * ZYGOTE_OFFSET
+        // Вплотную к краю родителя, без перекрытия: радиус продюсера плюс радиус зиготы, как еда у Excreta.
+        // При 0.05 от центра физика убивала обеих (центр внутри чужого радиуса — глубокое проникновение). При 1.1
+        // наибольшего радиуса (до 07.12.2026) зигота рождалась внахлёст с продюсером, на ~15% суммы радиусов касания:
+        // решатель разводил пару за один подшаг, а при 20 подшагах на тик это скорость в разы больше обычной —
+        // зигота улетала (1.5 за тик), тело продюсера получало толчок назад (0.5 на клетку), и с каждой зиготой
+        // продюсер разгонялся, как ракета (отчёт 05ff14a7525e: «вместо потомка кусок еды и сильно ускоряется»).
+        // Радиус касания в физике не больше игрового радиуса, поэтому сумма игровых радиусов перекрытия не даёт.
+        val offset = getRadius(cellIndex) + radius
+        val x = getX(cellIndex) + finalCos * offset
+        val y = getY(cellIndex) + finalSin * offset
 
         val isMorphogenesis = false
         val pheromoneType = -1
@@ -90,11 +96,6 @@ class Producer(cellTypeId: Int): Cell(
 
         neuronImpulseOutput[cellIndex] = 1f
         energy[cellIndex] -= energy[cellIndex]
-    }
-
-    private companion object {
-        /** Длина компактной связи редактора: чуть больше наибольшего радиуса клетки. */
-        const val ZYGOTE_OFFSET = PARTICLE_MAX_RADIUS * 1.1f
     }
 }
 
