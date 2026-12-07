@@ -106,8 +106,11 @@ class GenomeEditorScreen(
             // «повторить последнее действие», а в режиме нейросвязей клик всегда левый.
             // Решается здесь, а не в обработчике: команда не должна зависеть от платформы.
             // Мышь — по вводу, а не по типу приложения: в вебе на ПК правая кнопка тоже повторяет действие.
+            // В режиме нейросвязей (зажат Ctrl или нажата кнопка) клик левый и с мышью: на Mac Ctrl+клик — это системный
+            // правый клик, он приходил правой кнопкой, а правый клик с Ctrl редактор не берёт — связь не начиналась
+            // (отчёт 0ebf3a3419d5, 07.12.2026, веб на Mac M1).
             val hasMouse = !PlatformTuning.isTouchUi
-            val isLeftClick = if (hasMouse) isLeft else isNeuralLinking || !isRightClick
+            val isLeftClick = if (hasMouse) isLeft || isNeuralLinking else isNeuralLinking || !isRightClick
             editorLogicSystem.putUiCommand(TapScreen(x, y, isLeftClick, isNeuralLinking))
         },
         onFling = {
