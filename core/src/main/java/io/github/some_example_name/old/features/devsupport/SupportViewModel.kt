@@ -38,7 +38,7 @@ class SupportViewModel {
     // Идентификаторы и старые команды поддержки сохранены для воспроизведения журналов.
     val links = linkedMapOf(
         "youtube" to "https://www.youtube.com/@Genomeia-project",
-        "discord" to "https://discord.com/invite/HRajjtbENs",
+        "discord" to io.github.some_example_name.old.features.menu.CommunityLink.DISCORD_URL,
         "tiktok" to "https://www.tiktok.com/@genomeia",
         "itch" to "https://genomeia-project.itch.io/genomeia",
         "github" to "https://github.com/dendor0101/Genomeia",
