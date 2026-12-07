@@ -539,5 +539,18 @@ internal fun BodyState.removeBody(first: Int, count: Int) {
     val ct = contacts
     if (ct != null) for (v in first until end) ct.dropFromContacts(v)
     refreshSurface()
+    // КЛЕТКА БЕЗ СВЯЗЕЙ ВЫХОДИТ ИЗ КАСАНИЙ САМА, как в killIncidentEdges. refreshSurface пересчитывает поверхность только у
+    // концов погашенных рёбер, а у одинокой клетки (зигота до первого деления, оторванная клетка) рёбер нет: она оставалась
+    // вершиной касаний — мёртвой, с нулевой обратной массой, то есть «неподвижной» и бессмертной. Любая клетка, чей центр
+    // подходил к ней вплотную, получала заявку на гибель глубоким касанием, а сама точка не умирала никогда: невидимое место,
+    // где гибнет всё, что его коснётся (отчёт игрока 61e470b2df3a, 07.12.2026: «зиготу съели, и всё, что касается этого
+    // места, умирает»). Остальные клетки тела refreshSurface уже вывел (они мертвы), поэтому проверка по active задевает только
+    // одиноких: удаление тела без них идёт побитово как прежде.
+    for (v in first until end) {
+        if (!localSurface.active[v]) continue
+        localSurface.update(v)
+        surfaceOne[0] = v
+        ct?.updateSurface(localSurface, surfaceOne, 1)
+    }
     structureVersion++
 }
