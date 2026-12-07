@@ -274,6 +274,8 @@ class SimulationScreen(
         // перед победой, иначе всплывало первым в следующем запуске).
         DIGameGlobalContainer.luaEnv.env.resetPopups()
         val started = viewModel.startWorld()
+        // Кнопки собраны выше, с паузой прежнего мира, а новый мир её снимает (startWorld).
+        applyEffect(SimulationEffect.PauseChanged)
         // Размер сетки известен только теперь: его задаёт рецепт или сохранение мира.
         camera.position.set(DISimulationContainer.gridWidth / 2f, DISimulationContainer.gridHeight / 2f, 0f)
         camera.update()

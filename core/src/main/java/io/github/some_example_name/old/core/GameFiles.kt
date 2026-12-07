@@ -64,6 +64,9 @@ object GameFiles {
 
     fun genomeFile(name: String): FileHandle = GameFilePaths.child(genomesDir(), "$name.genome")
 
+    /** Можно ли сохранить геном под именем [name] — без исключения, для диалога сохранения (см. [genomeFile]). */
+    fun isValidGenomeName(name: String): Boolean = name.isNotEmpty() && GameFilePaths.isValidFileName("$name.genome")
+
     private fun localDataRoot(): FileHandle {
         if (Gdx.app.type == Application.ApplicationType.Desktop) {
             // При открытии .map рабочий каталог задаёт проводник, а не игра.
