@@ -135,6 +135,29 @@ class RustWorldOpsParityTest {
         }
     }
 
+    /**
+     * Удаление тела из одной клетки (зигота до деления) — она выходит из касаний в обоих движках одинаково, и решётка,
+     * проходящая через её место, идёт побитово (RemovedLoneCellTest: прежде такая точка убивала всё, что её коснётся).
+     */
+    @Test
+    fun removeLoneCellBodyMatches() {
+        RustScenes.Pair(contacts = true).use { p ->
+            val h = link * kotlin.math.sqrt(3.0f) / 2f
+            val lattice = RustScenes.lattice(4, 3, x0 = 1f, y0 = 1f)
+            val lone = RustScenes.lattice(1, 1, x0 = 1f + 10f * link, y0 = 1f + h)
+            both(p, { it.addBody(lattice) }, { it.addBody(lattice) })
+            val id = both(p, { it.addBody(lone) }, { it.addBody(lone) })
+            p.step("одинокая клетка")
+            p.k.removeBody(id); p.r.removeBody(id)
+            p.check("удалена одинокая клетка")
+            for (t in 0 until 120) {
+                for (k in 0 until 12) { p.k.setVelocity(k, 0.6f, 0f); p.r.setVelocity(k, 0.6f, 0f) }
+                p.step("решётка через место удалённой клетки")
+            }
+            assertEquals("в решётке погибли клетки", 0, (0 until 12).count { p.k.state.cellDead[it] })
+        }
+    }
+
     @Test
     fun snapshotRoundTripsBothWays() {
         RustScenes.Pair(contacts = true).use { p ->

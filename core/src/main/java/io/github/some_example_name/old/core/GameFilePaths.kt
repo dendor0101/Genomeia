@@ -10,12 +10,18 @@ class ReplayFileException(message: String) : IllegalArgumentException(message)
 object GameFilePaths {
     private val windowsDevice = Regex("""(?i:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])""")
 
+    /** Знаки, которых не бывает в имени файла (Windows строже всех). Поле имени в диалоге их не принимает. */
+    const val FORBIDDEN_CHARS = "\\/:*?\"<>|"
+
+    fun isForbiddenChar(c: Char): Boolean = c < ' ' || c in FORBIDDEN_CHARS
+
+    /** Годится ли [name] в имя файла — та же проверка, что в [fileName], но без исключения: для диалогов ввода имени. */
+    fun isValidFileName(name: String): Boolean =
+        !(name.isEmpty() || name == "." || name == ".." || name.endsWith('.') || name.endsWith(' ') ||
+            name.any(::isForbiddenChar) || windowsDevice.matches(name.substringBefore('.').trimEnd()))
+
     fun fileName(name: String): String {
-        if (name.isEmpty() || name == "." || name == ".." || name.endsWith('.') || name.endsWith(' ') ||
-            name.any { it < ' ' || it in "\\/:*?\"<>|" } ||
-            windowsDevice.matches(name.substringBefore('.').trimEnd())) {
-            throw ReplayFileException("Недопустимое имя файла: $name")
-        }
+        if (!isValidFileName(name)) throw ReplayFileException("Недопустимое имя файла: $name")
         return name
     }
 

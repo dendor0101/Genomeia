@@ -142,7 +142,7 @@ class FormulaGraph(private val font: BitmapFont) : Widget() {
             rect(batch, mx - s / 2, my - s / 2, s, s, MARKER)
 
             val xValue = if (overTime) xs[count - 1] else markerX
-            text(batch, "x = ${format(xValue)}", min(mx + 6.dp(), x + width - 120.dp()), baseY + 18.dp(), INPUT)
+            text(batch, "x = ${format(xValue)}", max(x + 4.dp(), min(mx + 6.dp(), x + width - 120.dp())), baseY + 18.dp(), INPUT)
             text(batch, "y = ${format(markerY)}", baseX + 6.dp(), my + 18.dp(), MARKER)
         }
 
@@ -159,7 +159,10 @@ class FormulaGraph(private val font: BitmapFont) : Widget() {
         font.color = oldFont
     }
 
-    private fun px(v: Float) = x + (v - minX) / (maxX - minX) * width
+    // Зажат в окно строго (слева от графика — числа ползунков): вход x бывает за окном — сумма двух входов по -10 даёт
+    // -20 при окне -10..10, и отметка с пунктиром и подписью «x = …» уезжала из графика под ползунок «Вход 1» (отчёт
+    // e079eb5aa684, 07.12.2026). Отметка на рамке и подпись со значением говорят, что вход за краем.
+    private fun px(v: Float) = x + ((v - minX) / (maxX - minX)).coerceIn(0f, 1f) * width
     private fun py(v: Float) = y + ((v - minY) / (maxY - minY)).coerceIn(-0.02f, 1.02f) * height
 
     private fun series(batch: Batch, values: FloatArray, color: Color, thickness: Float) {

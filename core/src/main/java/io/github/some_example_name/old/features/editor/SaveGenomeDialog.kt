@@ -13,6 +13,8 @@ import com.kotcrab.vis.ui.widget.VisTable
 import com.kotcrab.vis.ui.widget.VisTextButton
 import com.kotcrab.vis.ui.widget.VisTextField
 import io.github.some_example_name.old.core.DIGameGlobalContainer.bundle
+import io.github.some_example_name.old.core.GameFilePaths
+import io.github.some_example_name.old.core.GameFiles
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.ui.setupTitleSize
 import io.github.some_example_name.old.core.ui.dp
@@ -50,21 +52,33 @@ class SaveGenomeDialog(
         var saveToFileAndTestButton: VisTextButton? = null
         var saveToFileButton: VisTextButton? = null
         var exportButton: VisTextButton? = null
+        var shareButton: VisTextButton? = null
         // Сохранение обучение показывает на шаге «Франкенштейн»: до него кнопки сохранения серые, остаётся только выход
         // в меню без сохранения (TutorialGate.kt). Иначе «Сохранить и протестировать» ушло бы в мир без генома.
         val saveLocked = !tutorialAllows(TutorialSkill.SAVE)
+
+        // ИМЯ, КОТОРОЕ НЕ СТАНЕТ ФАЙЛОМ, НЕ СОХРАНЯЕТСЯ. Игрок назвал геном «???», и сохранение роняло игру: имя файла
+        // проверяет GameFilePaths и бросает исключение (так и надо для имён из журнала повтора), а диалог его не ловил
+        // (отчёт e76c18c23bc3, 07.12.2026). Запрещённые знаки поле не принимает вовсе, а то, что фильтром не поймать
+        // (точка или пробел в конце, CON и подобные), гасит кнопки — по той же проверке, что у файла.
+        fun updateButtons(text: String) {
+            val isDisabled = !GameFiles.isValidGenomeName(text) || saveLocked
+            saveToFileButton?.isDisabled = isDisabled
+            saveToFileAndTestButton?.isDisabled = isDisabled
+            exportButton?.isDisabled = isDisabled
+            shareButton?.isDisabled = isDisabled
+        }
 
         visTable ( {growX().expandX()}) {
             visLabel(bundle.get("button.name")) {
                 pad(8.dp())
             }.hint(bundle.get("editor.hint.genomeName"))
 
-            genomeNameField = visTextField(text = genomeName, onTextChange = { text ->
-                val isDisabled = text.isEmpty() || saveLocked
-                saveToFileButton?.isDisabled = isDisabled
-                saveToFileAndTestButton?.isDisabled = isDisabled
-                exportButton?.isDisabled = isDisabled
-            }) {
+            genomeNameField = visTextField(
+                text = genomeName,
+                textFieldFilter = { _, c -> !GameFilePaths.isForbiddenChar(c) },
+                onTextChange = ::updateButtons,
+            ) {
                 growX().expandX()
             }.hint(bundle.get("editor.hint.genomeName")).also { it?.name = TutorialTargets.SAVE_NAME }
         }
@@ -124,16 +138,12 @@ class SaveGenomeDialog(
 //                    }
 //                }
             })
+            shareButton = share
             if (saveLocked) share.setTutorialLocked(true)
         }
         row()
 
-
-
-        val isDisabled = (genomeNameField?.text?.isEmpty() ?: false) || saveLocked
-        saveToFileButton?.isDisabled = isDisabled
-        saveToFileAndTestButton?.isDisabled = isDisabled
-        exportButton?.isDisabled = isDisabled
+        updateButtons(genomeNameField?.text ?: "")
         if (saveLocked) listOfNotNull(saveToFileButton, saveToFileAndTestButton, exportButton).forEach { it.setTutorialLocked(true) }
     }
 

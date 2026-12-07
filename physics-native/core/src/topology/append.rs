@@ -583,6 +583,20 @@ impl BodyState {
             }
         }
         self.refresh_surface();
+        // Клетка без связей выходит из касаний сама, как в kill_incident_edges: refresh_surface пересчитывает только концы
+        // погашенных рёбер, а одинокая (зигота до деления) оставалась мёртвой «неподвижной» вершиной, убивавшей всё, что её
+        // коснётся (отчёт 61e470b2df3a, 07.12.2026). Подробно — BodyAppend.kt, removeBody.
+        for v in first..end {
+            if !self.local_surface.active[v] {
+                continue;
+            }
+            self.surface_update(v);
+            if let Some(ct) = self.contacts.as_mut() {
+                let ctx = contact_ctx!(self);
+                let one = [v as i32];
+                ct.update_surface(&self.local_surface, &one, 1, &ctx);
+            }
+        }
         self.structure_version = self.structure_version.wrapping_add(1);
     }
 }
