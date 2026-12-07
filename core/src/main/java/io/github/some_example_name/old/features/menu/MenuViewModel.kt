@@ -145,6 +145,16 @@ sealed interface MenuIntent : GameCommand {
         override val name get() = "RateGame"
     }
 
+    /**
+     * Ссылка на сообщество в углу меню. [service] — «telegram» или «discord»: выбран экраном по
+     * языку игры до команды (CommunityLink.forLanguage), повтор настройки не читает.
+     */
+    @Serializable
+    data class OpenCommunity(val service: String) : MenuIntent {
+        override val name get() = "OpenCommunity"
+        override val detail get() = service
+    }
+
     companion object {
         /** Кнопка нового мира: сид решается здесь, чтобы ехать в команде. */
         fun openWorldEditor(): OpenWorldEditor = OpenWorldEditor(WorldEditorIntent.newSeed().seed)
@@ -250,6 +260,11 @@ class MenuViewModel(
             is MenuIntent.RateGame -> {
                 RatePrompt.onRated()
                 if (!BugReplay.isActive) Gdx.net.openURI(ITCH_RATE_URL)
+            }
+
+            is MenuIntent.OpenCommunity -> {
+                val url = CommunityLink.url(intent.service) ?: return
+                if (!BugReplay.isActive) Gdx.net.openURI(url)
             }
         }
     }

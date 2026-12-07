@@ -125,6 +125,7 @@ object CommandRegistry {
         // 213 занят: MenuIntent.OpenLevelEditor из PR 38, убран до выхода (редактор уровней
         // открывается со страницы кампании командой GoLevelEditor). Номер не переиспользовать.
         t<MenuIntent.RateGame>(214),
+        t<MenuIntent.OpenCommunity>(215),
 
         // --- Настройки ---
         t<SettingsIntent.SelectTab>(300),

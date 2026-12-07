@@ -100,6 +100,9 @@ sounds/pik2.mp3
 sounds/pik3.mp3
 sounds/pik4.mp3
 sounds/pik5.mp3
+ui/community/SOURCES.md
+ui/community/discord.png
+ui/community/telegram.png
 ui/i18n/MyBundle.properties
 ui/i18n/MyBundle_de.properties
 ui/i18n/MyBundle_es.properties

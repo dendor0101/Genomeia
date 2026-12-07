@@ -30,6 +30,7 @@ import io.github.some_example_name.old.core.ui.visTextButton
 import io.github.some_example_name.old.core.ui.w
 import io.github.some_example_name.old.game.applyCustomFontMedium
 import io.github.some_example_name.old.core.PlatformTuning
+import io.github.some_example_name.old.features.settings.GlobalSettings
 
 class MenuScreen : VisDslScreen(
     background = Color(0f, 0f, 0f, 1f),
@@ -57,6 +58,12 @@ class MenuScreen : VisDslScreen(
      */
     private val rateCorner = VisTable().apply { setFillParent(true) }
 
+    /** Рамка и иконки ссылки на сообщество — как [rateBannerStyle], один раз на экран. */
+    private val communityStyle by lazy { CommunityLinkStyle(extraTextures) }
+
+    /** Такой же слой, как [rateCorner], для ссылки на сообщество в левом нижнем углу. */
+    private val communityCorner = VisTable().apply { setFillParent(true) }
+
     /**
      * Какой [RatePrompt.isVisible] был при последней сборке. Плашка гаснет посреди запуска
      * (нажали её, отправили отчёт, авто-отправка краша на старте) — кадр сверяет и пересобирает.
@@ -65,6 +72,7 @@ class MenuScreen : VisDslScreen(
 
     init {
         stage.addActor(rateCorner)
+        stage.addActor(communityCorner)
         menuViewModel.onMapImportFailed = ::showImportFailed
         menuViewModel.renderSystem.mode = backgroundBudget.mode
         menuViewModel.startMenuSimulation()
@@ -140,12 +148,37 @@ class MenuScreen : VisDslScreen(
                 row()
             }
 
+            val community = CommunityLink.forLanguage(GlobalSettings.currentLanguageTag)
+            if (!composeCommunityCorner(community)) {
+                communityLink(communityStyle, community) { openCommunity(community) }.padTop(10f * uiDensity).padBottom(6f * uiDensity)
+                row()
+            }
+
             visLabel(text = GameVersion.NAME, font = game.mediumFont, textColor = STYLE_BEIGE_BLACK)
             row()
         }
     }
 
     private fun rateGame() = menuViewModel.handle(MenuIntent.RateGame)
+
+    private fun openCommunity(service: String) = menuViewModel.handle(MenuIntent.OpenCommunity(service))
+
+    /**
+     * Ссылка на сообщество — в левом нижнем углу, true; на узком экране (телефон в портрете) угол
+     * налез бы на столбец кнопок, тогда false, и compose() ставит её под столбцом. Как
+     * [composeRateCorner], пересобирается при смене размера и языка — а с языком меняется и сервис.
+     */
+    private fun composeCommunityCorner(service: String): Boolean {
+        communityCorner.clearChildren()
+        val d = uiDensity
+        // Столбец меню ~190 dp по центру, кнопка ~200 dp: слева нужно ~95 + 200 + 16 dp с запасом.
+        val inCorner = w >= COMMUNITY_CORNER_MIN_WIDTH_DP * d
+        if (inCorner) {
+            communityCorner.bottom().left().pad(16f * d)
+            communityCorner.communityLink(communityStyle, service) { openCommunity(service) }
+        }
+        return inCorner
+    }
 
     /**
      * Широкий экран — плашка оценки в правом нижнем углу, true. Узкий — false, и compose()
@@ -263,5 +296,8 @@ class MenuScreen : VisDslScreen(
         /** Ширина плашки оценки в углу и наименьшая ширина экрана для угла, в dp. */
         const val CORNER_WIDTH_DP = 300f
         const val CORNER_MIN_WIDTH_DP = 830f
+
+        /** Наименьшая ширина экрана для ссылки на сообщество в углу, в dp. */
+        const val COMMUNITY_CORNER_MIN_WIDTH_DP = 640f
     }
 }
