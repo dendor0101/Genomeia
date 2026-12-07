@@ -232,7 +232,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 2, 0),
             color = CYAN,
             linkIndex = -1,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
             stageInstruction = stages,
             currentTick = 2
         )
@@ -257,7 +257,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 2, 3, isPhantom = true),
             color = CYAN,
             linkIndex = -1,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
             stageInstruction = stages,
             currentTick = 2
         )
@@ -275,7 +275,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 2, 3, isPhantom = true),
             color = CYAN,
             linkIndex = 0,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
             stageInstruction = stages,
             currentTick = 2
         )
@@ -291,7 +291,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 4, 5),
             color = CYAN,
             linkIndex = -1,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
             stageInstruction = stages,
             currentTick = 4
         )
@@ -307,7 +307,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 4, 3),
             color = CYAN,
             linkIndex = 2,
-            isLink1NeuralDirected = true,
+            linkStoredAtTo = true,
             stageInstruction = stages,
             currentTick = 4
         )
@@ -330,7 +330,28 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 1, 0, parentId = -1),
             color = CYAN,
             linkIndex = 3,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
+            stageInstruction = stages,
+            currentTick = 1
+        )
+    }
+
+    /**
+     * Та же связь 1 -> 0, но клик сначала по приёмнику (0), потом по источнику (1): связь записана у второй нажатой
+     * клетки, и снимается она так же. Раньше снятие искало запись у первой нажатой, связь оставалась, а в мутацию
+     * приёмника писалось пустое «удалить» (отзыв автора 06.12.2026).
+     */
+    @Test
+    fun `neural - связь этой стадии снимается и кликом сначала по приёмнику`() = checkCommand(
+        initial = ::genomeWithLinkOnlyStage,
+        expected = genomeWithLinkOnlyStage().let { listOf(it[0], it[2]) }
+    ) { stages ->
+        AddNeuralLinkCommand(
+            cellFrom = cellAt(stages, 1, 0, parentId = -1),
+            cellTo = cellAt(stages, 1, 1, parentId = 0),
+            color = CYAN,
+            linkIndex = 3,
+            linkStoredAtTo = true,
             stageInstruction = stages,
             currentTick = 1
         )
@@ -346,7 +367,7 @@ class EditorCommandsTest {
             cellTo = cellAt(stages, 5, 5),
             color = CYAN,
             linkIndex = -1,
-            isLink1NeuralDirected = false,
+            linkStoredAtTo = false,
             stageInstruction = stages,
             currentTick = 5
         )

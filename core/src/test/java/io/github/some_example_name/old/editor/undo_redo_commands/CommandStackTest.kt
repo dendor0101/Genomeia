@@ -45,7 +45,7 @@ class CommandStackTest {
                 cellTo = cellAt(harness.stages, 2, 0),
                 color = CYAN,
                 linkIndex = -1,
-                isLink1NeuralDirected = false,
+                linkStoredAtTo = false,
                 stageInstruction = harness.stages,
                 currentTick = 2
             )

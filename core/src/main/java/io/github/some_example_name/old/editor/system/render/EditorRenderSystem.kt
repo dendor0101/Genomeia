@@ -7,6 +7,7 @@ import com.badlogic.gdx.graphics.OrthographicCamera
 import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import io.github.some_example_name.old.cells.base.CellTypeList
 import io.github.some_example_name.old.cells.eyeData
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.currentTick
 import io.github.some_example_name.old.editor.entities.CellReplay
@@ -64,6 +65,12 @@ class EditorRenderSystem(
     private val frame = RenderFrame()
 
     private val palette = DebugCellPalette(cellList)
+
+    /**
+     * Зигота без стрелки направления (автор, 06.12.2026): в редакторе её поворот ни на что не влияет — дочери кладутся
+     * по углу деления, — а стрелка из центра сбивала с толку.
+     */
+    private val zygoteType = cellList.indexOfKey("zygote")
 
     /** Оверлей пишется прямо в буфер инстансов: у редактора нет второго потока. */
     private val overlaySink = DebugCellPalette.OverlaySink { x0, y0, x1, y1, color, params ->
@@ -138,7 +145,7 @@ class EditorRenderSystem(
             // Редактор феромоны не рисует: в записи роста их нет.
             // Каждый кадр, а не только при isUpdateBuffer: связи и стрелки идут за живыми
             // позициями частиц.
-            overlay = fillOverlay()
+            overlay = fillOverlay(touchedCellX, touchedCellY)
             // Заливки между клетками в редакторе нет: в позе покоя клетки и так закрывают
             // свои треугольники почти целиком.
             areaIndices = null
@@ -245,13 +252,14 @@ class EditorRenderSystem(
      * шага). У клетки, которую сейчас тащат, стрелки нет, а её нейросвязи пропадают, пока
      * она далеко от соседа.
      */
-    private fun fillOverlay(): java.nio.ByteBuffer {
+    private fun fillOverlay(pointerX: Float, pointerY: Float): java.nio.ByteBuffer {
         overlayBuffer.begin()
         val grabbed = DIGenomeEditorContainer.grabbedCellIndex
 
         cellReplay.forEachInTick(currentTick) { cellType, index, _, angleCos, angleSin, _ ->
             if (index == grabbed) return@forEachInTick
             val type = cellType.toInt()
+            if (type == zygoteType) return@forEachInTick
             val x = particleEntity.x(index)
             val y = particleEntity.y(index)
             val radius = particleEntity.radius[index]
@@ -273,7 +281,34 @@ class EditorRenderSystem(
         if (showBoundary) writePairs(mesh.boundary, OverlayInstanceBuffer.KIND_EDGE, DebugCellPalette.BOUNDARY_COLOR)
 
         if (showNeuralLinks) writeNeuralLinks()
+        writePendingLink(pointerX, pointerY)
         return overlayBuffer.end()
+    }
+
+    /**
+     * Связь, которую тянут (Ctrl + клик по источнику), — тем же рисунком, что проведённые нейросвязи, цветом новой связи:
+     * от источника к курсору, а над клеткой — к её центру. Раньше — тонкая линия ShapeRenderer в пиксель (автор,
+     * 06.12.2026: «рисовать сразу нейросвязь так, как она выглядит, когда уже поставлена»).
+     *
+     * Только с мышью: на телефоне палец не «ведёт» связь, а касается приёмника, и линия к последнему касанию тянулась бы
+     * куда попало — там связь появляется, только когда проведена.
+     */
+    private fun writePendingLink(pointerX: Float, pointerY: Float) {
+        if (PlatformTuning.isTouchUi) return
+        val from = DIGenomeEditorContainer.previousCtrlClicked
+        if (from == -1 || cellReplay.getCellIndex(DIGenomeEditorContainer.nextStageTick, from) == null) return
+        var toX = pointerX
+        var toY = pointerY
+        DIGenomeEditorContainer.cellSearchManager.getClickedCellIndex(pointerX, pointerY)?.let { hit ->
+            if (hit.first != from) { toX = particleEntity.x(hit.first); toY = particleEntity.y(hit.first) }
+        }
+        palette.writeNeuralLink(
+            overlaySink,
+            particleEntity.x(from), particleEntity.y(from), toX, toY,
+            DIGenomeEditorContainer.linkColor.toIntBits(),
+            signal = 0f,
+            seed = from
+        )
     }
 
     private fun writeNeuralLinks() {

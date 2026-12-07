@@ -45,8 +45,7 @@ import io.github.some_example_name.old.commands.GoReplace
 import io.github.some_example_name.old.core.DIGameGlobalContainer.navigationCommandsManager
 import io.github.some_example_name.old.editor.system.logic.TutorialNextStep
 import io.github.some_example_name.old.editor.tutorial.EditorTutorial
-import io.github.some_example_name.old.editor.tutorial.OrganismSnapshot
-import io.github.some_example_name.old.editor.tutorial.TutorialSteps
+import io.github.some_example_name.old.editor.tutorial.TutorialSession
 
 data class GenomeEditorData(
     var currentTick: Int,
@@ -59,7 +58,12 @@ data class GenomeEditorData(
  */
 class GenomeEditorScreen(
     val genomeName: String?,
-    val isTutorial: Boolean = false
+    val isTutorial: Boolean = false,
+    /**
+     * Стадия, на которой открыться: из мира — та, с которой геном ушёл испытываться (GoGenomeEditor.tick,
+     * GoTutorialContinue.tick). Дальше последней стадии генома — последняя (restartSimulation).
+     */
+    private val startTick: Int = 0
 ) : Screen, ReplayTarget {
 
     private val renderSystem = DIGenomeEditorContainer.editorRenderSystem
@@ -119,7 +123,8 @@ class GenomeEditorScreen(
 
     override fun show() {
         editorSimulationSystem.reinitGenome(genomeName)
-        currentTick = 0
+        // Раньше всегда 0: после испытания в мире игрок оказывался на стадии 0, хотя уходил с другой (автор, 06.12.2026).
+        currentTick = startTick
         // Редактор открывается с чистым режимом нейросвязей: состояние живёт в контейнере
         // и иначе пережило бы прошлый заход.
         isNeuralLinking = false
@@ -140,7 +145,8 @@ class GenomeEditorScreen(
             editorSimulationSystem,
             editorLogicSystem,
             renderSystem,
-            sidePanel = tutorialPanel?.root
+            sidePanel = tutorialPanel?.root,
+            sidePanelOnTop = tutorialPanel?.isPortrait == true
         )
         // Свежая вёрстка показывает тик 0: пусть render заново выставит тик и шкалу.
         state.currentTick = -1
@@ -148,20 +154,19 @@ class GenomeEditorScreen(
     }
 
     /**
-     * Обучение — только в редакторе, открытом командой GoTutorial; обычный редактор
-     * снимает прошлое обучение: контейнер редактора общий для всех заходов.
+     * Обучение — только в редакторе, открытом командой GoTutorial или GoTutorialContinue; обычный редактор
+     * снимает прошлое обучение: контейнер редактора общий для всех заходов. Само обучение живёт в сеансе
+     * (TutorialSession): оно переживает этот экран, когда игрок уходит испытывать рыбку в мир.
      */
     private fun startTutorial(): TutorialPanel? {
-        if (!isTutorial) {
+        val tutorial = if (isTutorial) TutorialSession.tutorial else null
+        if (tutorial == null) {
             editorLogicSystem.tutorial = null
             composeGenomeEditor.tutorial = null
             return null
         }
         // История прошлого генома к учебному не относится, а задания считают её правки.
         commandEditorStackManager.clear()
-        val tutorial = EditorTutorial(TutorialSteps.all) {
-            OrganismSnapshot.of(DIGenomeEditorContainer.cellEntity, DIGenomeEditorContainer.neuralLinkEntity)
-        }
         this.tutorial = tutorial
         editorLogicSystem.tutorial = tutorial
 
@@ -172,14 +177,20 @@ class GenomeEditorScreen(
         )
         composeGenomeEditor.tutorial = tutorial
         // Шаг сменился или задание выполнено — панель и доступные кнопки (TutorialGate.kt).
-        tutorial.onChanged = {
+        val onChanged = {
             panel.refresh()
             composeGenomeEditor.applyTutorialGate()
         }
+        onTutorialChanged = onChanged
+        tutorial.onChanged = onChanged
         tutorialInputBridge = panel.inputBridge.also(stage::addActor)
-        tutorialHighlight = TutorialHighlight(tutorial, camera).also(stage::addActor)
+        val guide = TutorialGuide(tutorial)
+        tutorialHighlight = TutorialHighlight(guide::target, camera).also(stage::addActor)
         return panel
     }
+
+    /** Слушатель обучения этого экрана: при уходе снимается, только если его не сменил следующий экран. */
+    private var onTutorialChanged: (() -> Unit)? = null
 
     /** Подсветка обучения: что нажать сейчас. Последней на сцене, над окнами и мостом панели. */
     private var tutorialHighlight: TutorialHighlight? = null
@@ -188,6 +199,16 @@ class GenomeEditorScreen(
     override fun render(delta: Float) {
         Gdx.gl.glClearColor(0.10f, 0.12f, 0.14f, 1f)
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT)
+        // Сначала диапазон, потом значение: иначе значение обрезается прежним концом шкалы. Так ползунок оставался
+        // в начале, когда обучение открывало готовую рыбку сразу на последней стадии (тик 10 при шкале 0..1).
+        if (state.lastTick != lastTick) {
+            composeGenomeEditor.isProgrammaticChange = true
+            composeGenomeEditor.timeSlider.setRange(0f, lastTick.toFloat())
+            composeGenomeEditor.isProgrammaticChange = false
+            state.lastTick = lastTick
+            state.currentTick = -1
+        }
+
         if (state.currentTick != currentTick) {
             state.currentTick = currentTick
 
@@ -198,22 +219,16 @@ class GenomeEditorScreen(
             renderSystem.isUpdateBuffer = true
         }
 
-        if (state.lastTick != lastTick) {
-            composeGenomeEditor.isProgrammaticChange = true
-            composeGenomeEditor.timeSlider.setRange(0f, lastTick.toFloat())
-            composeGenomeEditor.isProgrammaticChange = false
-            state.lastTick = lastTick
-        }
-
         val disabledUndo = commandEditorStackManager.undoStack.isEmpty() || !composeGenomeEditor.undoAllowed
         if (composeGenomeEditor.undoButton.isDisabled != disabledUndo) {
             composeGenomeEditor.undoButton.isDisabled = disabledUndo
         }
 
-        val disabledRedo = commandEditorStackManager.redoStack.isEmpty() || !composeGenomeEditor.undoAllowed
+        val disabledRedo = commandEditorStackManager.redoStack.isEmpty() || !composeGenomeEditor.redoAllowed
         if (composeGenomeEditor.redoButton.isDisabled != disabledRedo) {
             composeGenomeEditor.redoButton.isDisabled = disabledRedo
         }
+        composeGenomeEditor.syncModes()
 
         camera.update()
 
@@ -317,9 +332,13 @@ class GenomeEditorScreen(
 
     override fun dispose() {
         if (tutorial != null && editorLogicSystem.tutorial === tutorial) editorLogicSystem.tutorial = null
+        // Обучение живёт дальше (TutorialSession), а панель этого экрана — нет. Новый экран (мир) уже открыт и мог
+        // поставить свой слушатель — его не трогаем.
+        tutorial?.let { if (it.onChanged === onTutorialChanged) it.onChanged = null }
         // Палитру обучения поставил GoTutorial; вне обучения — полный список клеток.
         if (isTutorial) DIGenomeEditorContainer.cellPalette = io.github.some_example_name.old.cells.base.CellPalette.FULL
         composeGenomeEditor.dispose()
+        tutorialPanel?.dispose()
         tutorialHighlight?.dispose()
         stage.dispose()
         shape.dispose()

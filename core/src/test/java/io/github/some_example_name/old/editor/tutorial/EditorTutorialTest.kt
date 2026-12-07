@@ -1,10 +1,12 @@
 package io.github.some_example_name.old.editor.tutorial
 
+import com.badlogic.gdx.graphics.Color
 import io.github.some_example_name.old.editor.system.logic.CtrlY
 import io.github.some_example_name.old.editor.system.logic.CtrlZ
 import io.github.some_example_name.old.editor.system.logic.TapScreen
 import io.github.some_example_name.old.editor.system.logic.TutorialNextStep
 import io.github.some_example_name.old.editor.system.logic.UiEditorCommands
+import io.github.some_example_name.old.editor.undo_redo_commands.AddNeuralLinkCommand
 import io.github.some_example_name.old.editor.undo_redo_commands.DivideCellCommand
 import io.github.some_example_name.old.editor.undo_redo_commands.EditorHarness
 import io.github.some_example_name.old.editor.undo_redo_commands.baseGenome
@@ -60,6 +62,7 @@ class EditorTutorialTest {
 
     private val tap = TapScreen(0f, 0f, isLeft = true, isCtrl = false)
     private val rightTap = TapScreen(0f, 0f, isLeft = false, isCtrl = false)
+    private val ctrlTap = TapScreen(0f, 0f, isLeft = true, isCtrl = true)
 
     @Test
     fun `правки считаются, отмена снимает, повтор возвращает`() {
@@ -90,6 +93,103 @@ class EditorTutorialTest {
         assertEquals(0, t.progress(0))
         t.command(rightTap) { divide("leaf") }
         assertEquals(1, t.progress(0))
+    }
+
+    /**
+     * Шаг отмены (автор, 06.12.2026): 5 отмен, потом 5 возвратов, и на это время ничего другого — новая правка очистила бы
+     * стек возврата. Здесь по 2, на настоящем стеке истории.
+     */
+    @Test
+    fun `отмена и возврат — настоящие, по очереди и без других правок`() {
+        val t = tutorial(listOf(
+            TutorialStep("prep"),
+            TutorialStep(
+                "undo", listOf(
+                    TutorialTask.History("undo", 2, redo = false),
+                    TutorialTask.History("redo", 2, redo = true, afterOthers = true),
+                ),
+                only = setOf(TutorialSkill.UNDO)
+            ),
+            TutorialStep("end"),
+        ))
+        // Пустая история: нажатие ничего не отменяет и не засчитывается.
+        t.command(TutorialNextStep)
+        assertEquals(1, t.stepIndex)
+        t.command(CtrlZ)
+        assertEquals(0, t.progress(0))
+
+        // Правки — до шага, с первого шага заново.
+        val fresh = tutorial(listOf(
+            TutorialStep("prep"),
+            TutorialStep(
+                "undo", listOf(
+                    TutorialTask.History("undo", 2, redo = false),
+                    TutorialTask.History("redo", 2, redo = true, afterOthers = true),
+                ),
+                only = setOf(TutorialSkill.UNDO)
+            ),
+            TutorialStep("end"),
+        ))
+        repeat(3) { fresh.command(tap) { divide("leaf") } }
+        fresh.command(TutorialNextStep)
+        assertTrue(fresh.blocks(tap, grabbingCell = false), "на шаге отмены правки закрыты")
+        assertTrue(fresh.blocks(rightTap, grabbingCell = false), "и повтор тоже")
+        assertTrue(fresh.blocks(CtrlY, grabbingCell = false), "возврат — только после отмен")
+        assertFalse(fresh.blocks(CtrlZ, grabbingCell = false))
+
+        fresh.command(CtrlZ)
+        fresh.command(CtrlZ)
+        assertEquals(2, fresh.progress(0))
+        assertTrue(fresh.blocks(CtrlZ, grabbingCell = false), "лишняя отмена закрыта: правка осталась бы в стеке возврата")
+        assertFalse(fresh.blocks(CtrlY, grabbingCell = false))
+
+        fresh.command(CtrlY)
+        fresh.command(CtrlY)
+        assertTrue(fresh.isStepDone)
+        assertTrue(fresh.blocks(CtrlY, grabbingCell = false))
+        assertEquals(0, harness.stack.redoStack.size, "всё отменённое вернулось")
+        assertEquals(3, harness.stack.undoStack.size)
+    }
+
+    /**
+     * Шаг «Цвет и удаление связи» (автор, 06–07.12.2026): три связи новым цветом, потом снять все связи тела — и новые, и
+     * цепочку прошлого шага. Шаг — настоящий, из TutorialSteps; правки — настоящие команды связей через стек истории
+     * (стадия 4 baseGenome), а взрослое тело подменяет тест: какие связи в нём остались.
+     */
+    @Test
+    fun `шаг цвета связи - снять все связи тела, и цепочку прошлого шага`() {
+        val chain = listOf(0 to 1, 1 to 2, 2 to 3)
+        val colored = listOf(3 to 4, 4 to 5, 5 to 0)
+        var links = chain
+        val t = tutorial(
+            listOf(TutorialSteps.all.first { it.id == "link_color" }),
+            organism = { snapshot("leaf", "leaf", "leaf", "leaf", "leaf", "leaf", links = links) }
+        )
+        fun edit(from: Int, to: Int, remove: Boolean) = t.command(ctrlTap) {
+            val stages = harness.stages
+            harness.execute(
+                AddNeuralLinkCommand(
+                    cellFrom = cellAt(stages, 4, from),
+                    cellTo = cellAt(stages, 4, to),
+                    color = Color(1f, 0f, 1f, 1f),
+                    linkIndex = if (remove) 0 else -1,
+                    linkStoredAtTo = false,
+                    stageInstruction = stages,
+                    currentTick = 4
+                )
+            )
+        }
+        assertFalse(t.isDone(1), "цепочка прошлого шага на месте")
+
+        for ((a, b) in colored) { links = links + (a to b); edit(a, b, remove = false) }
+        assertTrue(t.isDone(0))
+        assertFalse(t.isDone(1))
+
+        for ((a, b) in colored) { links = links - (a to b); edit(a, b, remove = true) }
+        assertFalse(t.isStepDone, "сняли только новые — цепочку прошлого шага тоже снимать")
+
+        for ((a, b) in chain) { links = links - (a to b); edit(a, b, remove = true) }
+        assertTrue(t.isStepDone)
     }
 
     @Test

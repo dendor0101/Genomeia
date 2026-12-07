@@ -98,14 +98,22 @@ private class MapRunner(private val game: MyGame, private val root: File, privat
 
 /**
  * Кусок клетки [cell] — только чтение, после тика (completedTickObserver): частицы мира физики, связанные с её частицей
- * живыми связями. Строка на тик: тик, частиц, масса, центр масс и его скорость в связях (за тик), спит ли организм.
+ * живыми связями. Строка на тик: тик, частиц, масса, центр масс и его скорость в связях (за тик), спит ли организм,
+ * дрожь — наибольшее и среднее по частицам куска ускорение относительно центра масс, связей за тик² (07.12.2026, отчёт
+ * «почему так дёргается организм»: рывок мышц внутренний, центр масс его почти не видит). Тик, на котором сменилось
+ * число частиц мира (рождение, гибель, уплотнение — номера могли сдвинуться), дрожь не меряет: 0.
  */
 private class PieceTrack(private val cell: Int, out: File) {
     private val log = PrintWriter(out.bufferedWriter(), true).also {
-        it.println("тик\tчастиц\tмасса\tцм_x\tцм_y\tv_x\tv_y\t|v|\tспит")
+        it.println("тик\tчастиц\tмасса\tцм_x\tцм_y\tv_x\tv_y\t|v|\tспит\tдрожь_макс\tдрожь_ср")
         println("Кусок клетки $cell → $out")
     }
     private var parent = IntArray(0)
+    private var prevVx = FloatArray(0)
+    private var prevVy = FloatArray(0)
+    private var prevN = -1
+    private var prevCvx = 0.0
+    private var prevCvy = 0.0
 
     private fun find(i: Int): Int {
         var r = i
@@ -142,8 +150,22 @@ private class PieceTrack(private val cell: Int, out: File) {
         val toLinksPerTick = DT / link
         val cvx = vx / m * toLinksPerTick; val cvy = vy / m * toLinksPerTick
         val asleep = s.sleep.isAsleep(s.organismOf[p0])
-        log.println(String.format(Locale.ROOT, "%d\t%d\t%.3f\t%.4f\t%.4f\t%.5f\t%.5f\t%.5f\t%s",
-            tick, count, m, x / m / link, y / m / link, cvx, cvy, Math.hypot(cvx, cvy), if (asleep) "да" else "нет"))
+        var shakeMax = 0.0; var shakeSum = 0.0
+        if (n == prevN) {
+            val acx = cvx - prevCvx; val acy = cvy - prevCvy
+            for (i in 0 until n) {
+                if (s.cellDead[i] || find(i) != root || s.restInvMass[i] == 0.0f) continue
+                val a = Math.hypot((s.vx[i] - prevVx[i]) * toLinksPerTick - acx, (s.vy[i] - prevVy[i]) * toLinksPerTick - acy)
+                shakeSum += a
+                if (a > shakeMax) shakeMax = a
+            }
+        }
+        if (prevVx.size < n) { prevVx = FloatArray(n); prevVy = FloatArray(n) }
+        System.arraycopy(s.vx, 0, prevVx, 0, n); System.arraycopy(s.vy, 0, prevVy, 0, n)
+        prevN = n; prevCvx = cvx; prevCvy = cvy
+        log.println(String.format(Locale.ROOT, "%d\t%d\t%.3f\t%.4f\t%.4f\t%.5f\t%.5f\t%.5f\t%s\t%.5f\t%.5f",
+            tick, count, m, x / m / link, y / m / link, cvx, cvy, Math.hypot(cvx, cvy), if (asleep) "да" else "нет",
+            shakeMax, shakeSum / count))
     }
 
     fun close() = log.close()

@@ -65,6 +65,15 @@ object SessionJournal {
     @Volatile
     var simTick: (() -> Int)? = null
 
+    /**
+     * Тик мира, которым помечена выполняемая сейчас UI-команда ([execute]; -1 — мира нет или команды нет). В повторе
+     * .bug — тик из записи, а не живой: повтор подаёт команду, когда мир дошёл до её тика или позже (BugReplay.gateOpen),
+     * и живой тик там бывает больше. По нему обучение меряет удержание клавиши (TutorialTask.Hold) одинаково у игрока и в
+     * повторе. Только поток рендера.
+     */
+    var commandTick = -1
+        private set
+
     /** Глубина вложенности [execute] — только поток рендера, см. JournalEntry.nested. */
     private var depth = 0
 
@@ -143,20 +152,25 @@ object SessionJournal {
             ActionLog.record(source.label, command, coalesce = source != CommandSource.NAVIGATION)
         }
         val clock = simTick
+        val tick = clock?.invoke() ?: -1
         writeEntry(
             channel = Channel.UI,
             source = source,
             nested = depth > 0,
             epoch = epoch,
-            tick = clock?.invoke() ?: -1,
+            tick = tick,
             command = command
         )
 
+        // Вложенная команда идёт в тике внешней: отметка — внешней.
+        val outer = depth == 0
+        if (outer) commandTick = if (BugReplay.isInjecting) BugReplay.injectedTick else tick
         depth++
         try {
             block(command)
         } finally {
             depth--
+            if (outer) commandTick = -1
         }
     }
 

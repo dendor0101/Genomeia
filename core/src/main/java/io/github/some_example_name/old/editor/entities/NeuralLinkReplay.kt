@@ -81,12 +81,15 @@ class NeuralLinkReplay(
         return if (o < 0) null else log.view(tick)!![o + ALIVE] != 0
     }
 
-    fun getIsLink1NeuralDirected(tick: Int, indexInTick: Int): Boolean? {
+    /**
+     * Первый конец (links1) живой связи [indexInTick] на тике [tick]; -1 — такой связи нет. Это клетка, чьё действие в
+     * геноме связь поставило: мутирующая (MutateManager) или новорождённая (DivideManager). У неё связь и снимается.
+     */
+    fun firstCell(tick: Int, indexInTick: Int): Int {
         val o = offset(tick, indexInTick)
-        if (o < 0) return null
+        if (o < 0) return -1
         val data = log.view(tick)!!
-        if (data[o + ALIVE] == 0) return null
-        return data[o + DIRECTED] != 0
+        return if (data[o + ALIVE] == 0) -1 else data[o + LINK1]
     }
 
     companion object {

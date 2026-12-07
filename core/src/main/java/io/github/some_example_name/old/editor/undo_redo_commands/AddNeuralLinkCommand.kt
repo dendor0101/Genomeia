@@ -13,7 +13,11 @@ class AddNeuralLinkCommand(
     val cellTo: EditorCell,
     val color: Color,
     val linkIndex: Int,
-    val isLink1NeuralDirected: Boolean,
+    /**
+     * Снимаемая связь ([linkIndex] != -1) записана у [cellTo]: он её первый конец в записи тика (NeuralLinkReplay.firstCell).
+     * Решает клик (LeftRightClickManager) по концам связи, а не по порядку нажатий — снять её можно с любого конца.
+     */
+    val linkStoredAtTo: Boolean,
     stageInstruction: MutableList<GenomeStage>,
     currentTick: Int
 ) : StageCommand(
@@ -85,8 +89,8 @@ class AddNeuralLinkCommand(
                 var otherCellId = cellTo.id
 
                 if (linkIndex != -1) {
-                    targetParentId = if (isLink1NeuralDirected) cellTo.id else cellFrom.id
-                    otherCellId = if (isLink1NeuralDirected) cellFrom.id else cellTo.id
+                    targetParentId = if (linkStoredAtTo) cellTo.id else cellFrom.id
+                    otherCellId = if (linkStoredAtTo) cellFrom.id else cellTo.id
                 }
 
                 val oldAction = stage.cellActions[targetParentId]

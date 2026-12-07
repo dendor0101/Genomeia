@@ -3,6 +3,7 @@ package io.github.some_example_name.old.editor.system.control
 import io.github.some_example_name.old.editor.undo_redo_commands.AddNeuralLinkCommand
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.currentTick
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.linkColor
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.linkInPairs
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.nextStageTick
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.previousCtrlClicked
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.uiScreenCommands
@@ -78,22 +79,29 @@ class LeftRightClickManager(
                 val cellTo = toEditorDataMapper.mapToEditorData(clickedIndex)
                 // Есть ли связь между ними на тике, который виден, — по записи тика (NeuralLinkReplay.findLink).
                 val neuralLinkIndex = neuralLinkReplay.findLink(nextStageTick, previousCtrlClicked, clickedIndex)
-                val isLink1NeuralDirected = neuralLinkIndex != -1 &&
-                    (neuralLinkReplay.getIsLink1NeuralDirected(nextStageTick, neuralLinkIndex) ?: throw Exception())
+                // У какой из двух клеток связь записана — по её концам, а не по порядку нажатий: снять связь можно кликом с
+                // любого конца. Раньше брался флаг направления сигнала, будто первый клик — всегда первый конец; клик
+                // сначала по второму концу искал запись не у той клетки, и связь этой же стадии оставалась (отзыв автора
+                // 06.12.2026: «удаление стало работать только по направлению нейролинка»).
+                val linkStoredAtTo = neuralLinkIndex != -1 &&
+                    neuralLinkReplay.firstCell(nextStageTick, neuralLinkIndex) == clickedIndex
 
                 commandEditorStackManager.executeCommand(
                     command = AddNeuralLinkCommand(
                         cellFrom = cellFrom,
                         cellTo = cellTo,
-                        isLink1NeuralDirected = isLink1NeuralDirected,
+                        linkStoredAtTo = linkStoredAtTo,
                         color = linkColor,
                         linkIndex = neuralLinkIndex,
                         stageInstruction = genomeStageInstruction,
                         currentTick = currentTick
                     )
                 )
+                // Кнопка телефона — парой касаний: связь проведена, выбор сброшен (SetNeuralLinking.pairs).
+                previousCtrlClicked = if (linkInPairs) -1 else clickedIndex
+            } else {
+                previousCtrlClicked = clickedIndex
             }
-            previousCtrlClicked = clickedIndex
         }
     }
 

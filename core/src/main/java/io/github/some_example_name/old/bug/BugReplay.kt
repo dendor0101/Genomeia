@@ -78,6 +78,10 @@ object BugReplay {
     var isInjecting = false
         private set
 
+    /** Тик мира поданной сейчас команды по записи (-1 — команда без мира); см. SessionJournal.commandTick. */
+    var injectedTick = -1
+        private set
+
     private var source: File? = null
     private var manifest: Map<String, String> = emptyMap()
     private var started = false
@@ -378,6 +382,7 @@ object BugReplay {
             return
         }
         isInjecting = true
+        injectedTick = entry.tick
         injectedSave = worldSaves[entry]
         try {
             val handled = when (command) {
@@ -403,6 +408,7 @@ object BugReplay {
         } finally {
             closingWorld = null
             injectedSave = null
+            injectedTick = -1
             isInjecting = false
         }
     }

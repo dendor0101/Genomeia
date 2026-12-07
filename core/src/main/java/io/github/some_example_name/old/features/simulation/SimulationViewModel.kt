@@ -3,6 +3,7 @@ package io.github.some_example_name.old.features.simulation
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.OrthographicCamera
 import io.github.some_example_name.old.commands.GameCommand
+import io.github.some_example_name.old.editor.tutorial.TutorialSession
 import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.DISimulationContainer
 import io.github.some_example_name.old.core.DEBUG_CHECKS
@@ -217,6 +218,12 @@ sealed interface SimulationIntent : GameCommand {
         override val detail get() = slot
     }
 
+    /** «Далее» на панели обучения в мире (TutorialSession): следующий шаг, если задания этого выполнены. */
+    @Serializable
+    data object TutorialNextStep : SimulationIntent {
+        override val name get() = "TutorialNextStep"
+    }
+
     /** Спрятать или вернуть интерфейс поверх мира (клавиши Z / Y). */
     @Serializable
     data class SetUiVisible(val visible: Boolean) : SimulationIntent {
@@ -351,7 +358,12 @@ class SimulationViewModel(
             handle(SimulationIntent.SetMicroscopeParameter(parameter.key,parameter.get(saved)))
     }
 
-    fun handle(intent: SimulationIntent) = SessionJournal.execute(CommandSource.SIMULATION, intent) { apply(it) }
+    fun handle(intent: SimulationIntent) = SessionJournal.execute(CommandSource.SIMULATION, intent) {
+        apply(it)
+        // Обучение в мире засчитывает задания по тем же командам — и при повторе .bug тоже. Тик — отметка команды в
+        // журнале: по нему меряется удержание клавиши.
+        if (TutorialSession.inWorld) TutorialSession.tutorial?.afterCommand(it, SessionJournal.commandTick)
+    }
 
     /**
      * Команда мира прямо в очередь (касание, убийство клетки). Это не UI-команда: в журнал её
@@ -521,6 +533,8 @@ class SimulationViewModel(
 
             is SimulationIntent.SaveWorld -> saveWorld(intent.slot)
             is SimulationIntent.SaveWorldFailed -> onEffect?.invoke(SimulationEffect.WorldSaved(false))
+
+            SimulationIntent.TutorialNextStep -> if (TutorialSession.inWorld) TutorialSession.tutorial?.nextStep()
 
             is SimulationIntent.SetUiVisible -> {
                 if (isUiVisible == intent.visible) return

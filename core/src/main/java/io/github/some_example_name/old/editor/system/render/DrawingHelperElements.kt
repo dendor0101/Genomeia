@@ -7,7 +7,7 @@ import com.badlogic.gdx.graphics.glutils.ShapeRenderer
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.currentTick
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.lastTick
-import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.linkColor
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.previousCtrlClicked
 import io.github.some_example_name.old.editor.entities.CellReplay
 import io.github.some_example_name.old.editor.system.CellSearchManager
@@ -127,6 +127,9 @@ class DrawingHelperElements(
             }
         }
 
+        // Начатая связь: кружок на источнике. Саму связь до курсора рисует оверлей тем же рисунком, что проведённые
+        // (EditorRenderSystem.writePendingLink), и только с мышью: на телефоне линия к последнему касанию тянулась бы
+        // куда попало (автор, 06.12.2026). Кружок на клетке под курсором — тоже только с мышью: у пальца наведения нет.
         if (previousCtrlClicked != -1 && cellReplay.getCellIndex(
                 DIGenomeEditorContainer.nextStageTick, previousCtrlClicked) != null) {
             val x = particleEntity.x(previousCtrlClicked)
@@ -135,10 +138,7 @@ class DrawingHelperElements(
             shapeRenderer.color = Color.CYAN
             shapeRenderer.circle(x, y,  0.125f, 32)
 
-            shapeRenderer.color = linkColor
-            shapeRenderer.line(x, y, touchedCellX, touchedCellY)
-
-            val clickedCell = cellSearchManager.getClickedCellIndex(
+            val clickedCell = if (PlatformTuning.isTouchUi) null else cellSearchManager.getClickedCellIndex(
                 clickX = touchedCellX,
                 clickY = touchedCellY
             )

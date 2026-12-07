@@ -98,7 +98,8 @@ class TutorialGateTest {
         fun unlockStep(skill: TutorialSkill) = steps.indexOfFirst { skill in it.unlocks }
         val index = steps.withIndex().associate { (i, s) -> s.id to i }
         assertEquals(index["camera"], unlockStep(TutorialSkill.CAMERA))
-        assertEquals(index["timeline"], unlockStep(TutorialSkill.TIMELINE))
+        // Шкалу времени учат на готовой рыбке (06.12.2026), до камеры.
+        assertEquals(index["slider"], unlockStep(TutorialSkill.TIMELINE))
         assertEquals(index["first_divide"], unlockStep(TutorialSkill.DIVIDE))
         assertEquals(index["repeat"], unlockStep(TutorialSkill.REPEAT))
         assertEquals(index["move"], unlockStep(TutorialSkill.MOVE))
@@ -108,7 +109,13 @@ class TutorialGateTest {
         assertEquals(index["remove"], unlockStep(TutorialSkill.CHANGE_REMOVE))
         assertEquals(index["neural_links"], unlockStep(TutorialSkill.NEURAL_LINKS))
         assertEquals(index["link_color"], unlockStep(TutorialSkill.LINK_COLOR))
-        assertEquals(index["frankenstein"], unlockStep(TutorialSkill.SAVE))
+        // «Сохранить» — на испытании рыбки, потом закрыто до «Франкенштейна»: иначе «Сохранить и протестировать»
+        // увело бы недоделанный организм в мир.
+        assertEquals(index["save_test"], unlockStep(TutorialSkill.SAVE))
+        assertEquals(index["camera"], steps.indexOfFirst { TutorialSkill.SAVE in it.locks })
+        assertTrue(TutorialSkill.SAVE in steps[index.getValue("frankenstein")].unlocks)
+        val tutorial = EditorTutorial(steps) { error("организм не нужен") }
+        assertTrue(tutorial.allows(TutorialSkill.SAVE).not())
         // Каждое умение, кроме окна «Опции», открывает какой-то шаг до последнего: иначе задание шага не выполнить.
         TutorialSkill.entries.filter { it != TutorialSkill.OPTIONS }.forEach {
             val at = unlockStep(it)

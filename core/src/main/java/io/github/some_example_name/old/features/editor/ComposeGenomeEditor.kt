@@ -10,6 +10,10 @@ import com.badlogic.gdx.scenes.scene2d.utils.ChangeListener
 import com.kotcrab.vis.ui.widget.VisDialog
 import com.kotcrab.vis.ui.widget.VisTable
 import io.github.some_example_name.old.core.ui.makeStyledIconButton
+import io.github.some_example_name.old.core.ui.makeTintedIconButton
+import io.github.some_example_name.old.core.ui.STYLE_BEIGE
+import com.badlogic.gdx.graphics.g2d.TextureRegion
+import com.badlogic.gdx.scenes.scene2d.ui.Button
 import io.github.some_example_name.old.core.ui.setupTitleSize
 import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.PlatformTuning
@@ -63,7 +67,6 @@ import io.github.some_example_name.old.core.ui.visSelectBox
 import io.github.some_example_name.old.core.ui.visSlider
 import io.github.some_example_name.old.core.ui.visTable
 import io.github.some_example_name.old.core.ui.visTextButton
-import io.github.some_example_name.old.core.ui.visToggleButton
 
 /**
  * Вёрстка редактора генома. Состояние редактора здесь не меняется: каждая кнопка
@@ -72,9 +75,11 @@ import io.github.some_example_name.old.core.ui.visToggleButton
 class ComposeGenomeEditor {
 
     private val icons = HudIcons()
+    private val editorIcons = EditorIcons()
     private val textures = mutableListOf<Texture>()
     fun dispose() {
         icons.dispose()
+        editorIcons.dispose()
         textures.forEach { it.dispose() }
     }
 
@@ -83,8 +88,12 @@ class ComposeGenomeEditor {
     lateinit var tickLabel: VisLabel
     lateinit var timeSlider: VisSlider
 
-    lateinit var undoButton: VisTextButton
-    lateinit var redoButton: VisTextButton
+    lateinit var undoButton: Button
+    lateinit var redoButton: Button
+
+    /** Кнопки-режимы для пальца (на ПК их нет): повтор последнего действия и нейросвязи. */
+    private var repeatToggle: Button? = null
+    private var neuralToggle: Button? = null
 
     /** Собранная вёрстка: при пересборке (смена размера окна) старая снимается со сцены. */
     private var rootTable: Actor? = null
@@ -102,22 +111,70 @@ class ComposeGenomeEditor {
         return this
     }
 
-    /** Погасить кнопки умений, которых обучение ещё не показало; вне обучения доступно всё. */
+    /**
+     * Погасить кнопки умений, которых обучение ещё не показало; вне обучения доступно всё. Включённый режим (повтор,
+     * нейросвязи) не гаснет: выключить его можно всегда (TutorialGate.skillOf), иначе он залип бы на шаге, где закрыт.
+     */
     fun applyTutorialGate() {
         val tutorial = tutorial
-        for ((actor, skill) in gated) actor.setTutorialLocked(tutorial != null && !tutorial.allows(skill))
+        for ((actor, skill) in gated) {
+            val on = actor is Button && (actor === repeatToggle || actor === neuralToggle) && actor.isChecked
+            actor.setTutorialLocked(tutorial != null && !tutorial.allows(skill) && !on)
+        }
     }
 
-    /** «Отменить» / «Повторить» доступны обучением (их ещё гасит пустая история — GenomeEditorScreen.render). */
-    val undoAllowed: Boolean get() = tutorial?.allows(TutorialSkill.UNDO) != false
+    /**
+     * «Отменить» / «Вернуть» доступны обучением (их ещё гасит пустая история — GenomeEditorScreen.render). На шаге отмены
+     * — по очереди: сначала отмены, потом возвраты (EditorTutorial.allowsHistory).
+     */
+    val undoAllowed: Boolean get() = tutorial?.let { it.allows(TutorialSkill.UNDO) && it.allowsHistory(redo = false) } != false
+    val redoAllowed: Boolean get() = tutorial?.let { it.allows(TutorialSkill.UNDO) && it.allowsHistory(redo = true) } != false
+
+    /**
+     * Кнопки-режимы показывают состояние редактора: его меняют и команды мимо кнопки (повтор .bug, выход из режима при
+     * смене шага), а запрещённое обучением нажатие не меняет вовсе. Без событий: иначе снова ушла бы команда.
+     */
+    fun syncModes() {
+        repeatToggle?.let { if (it.isChecked != isRightClick) it.isChecked = isRightClick }
+        neuralToggle?.let { if (it.isChecked != isNeuralLinking) it.isChecked = isNeuralLinking }
+    }
+
+    /** Кнопка-значок 48 dp: [onClick] — по нажатию (недоступная не нажимается). */
+    private fun VisTable.iconButton(icon: TextureRegion, tint: Color, onClick: () -> Unit): Button {
+        val button = makeTintedIconButton(icon, textures, tint)
+        button.imageCell.grow()
+        button.pad(7.dp())
+        button.addListener(object : ChangeListener() {
+            override fun changed(event: ChangeEvent?, actor: Actor?) = onClick()
+        })
+        add(button).size(48.dp())
+        return button
+    }
+
+    /** Кнопка-режим 48 dp: включена — на подсвеченной подложке; [onChange] — новое состояние от нажатия игрока. */
+    private fun VisTable.modeToggle(icon: TextureRegion, tint: Color, checked: Boolean, onChange: (Boolean) -> Unit): Button {
+        val button = makeTintedIconButton(icon, textures, tint, toggle = true)
+        button.imageCell.grow()
+        button.pad(6.dp())
+        button.isChecked = checked
+        // Состояние ставит syncModes без события: событие — только от нажатия.
+        button.setProgrammaticChangeEvents(false)
+        button.addListener(object : ChangeListener() {
+            override fun changed(event: ChangeEvent?, actor: Actor?) = onChange(button.isChecked)
+        })
+        add(button).size(48.dp())
+        return button
+    }
 
     fun composeGenomeEditor(
         stage: Stage,
         editorSimulationSystem: EditorSimulationSystem,
         editorLogicSystem: EditorLogicSystem,
         editorRenderSystem: EditorRenderSystem,
-        /** Панель справа над полем (обучение); null — поле свободно целиком. */
-        sidePanel: Actor? = null
+        /** Панель над полем (обучение); null — поле свободно целиком. */
+        sidePanel: Actor? = null,
+        /** Вертикальный экран: панель сверху во всю ширину и не выше трети экрана, а не справа. */
+        sidePanelOnTop: Boolean = false
     ) {
         // Ряд кнопок раскладывается по строкам один раз, по ширине окна в момент сборки
         // (visFlowRow), поэтому при смене размера окна вёрстка собирается заново.
@@ -125,6 +182,8 @@ class ComposeGenomeEditor {
         textures.forEach { it.dispose() }
         textures.clear()
         gated.clear()
+        repeatToggle = null
+        neuralToggle = null
         val rootTable = globalVisTable {
             setFillParent(true)
 
@@ -154,27 +213,8 @@ class ComposeGenomeEditor {
                         onApply = { editorLogicSystem.putUiCommand(SetSymmetry(it)) }
                     ).show(stage)
                 }).hint(bundle.get("editor.hint.symmetry")).gate(TutorialSkill.SYMMETRY)
-
-                // Кнопки для пальца: на ПК то же делают Ctrl и правая кнопка мыши. По вводу, а не по типу приложения —
-                // в вебе на телефоне и на iOS они нужны так же, как на Android (о них говорит обучение).
-                if (PlatformTuning.isTouchUi) {
-                    visToggleButton(
-                        text = bundle.get("button.neural-linking"),
-                        checked = isNeuralLinking,
-                        onCheckedChange = {
-                            editorLogicSystem.putUiCommand(SetNeuralLinking(it))
-                        }
-                    ).hint(bundle.get("editor.hint.neuralLinking")).gate(TutorialSkill.NEURAL_LINKS, TutorialTargets.NEURAL)
-
-                    visToggleButton(
-                        text = bundle.get("button.performLastAction"),
-                        checked = isRightClick,
-                        onCheckedChange = {
-                            editorLogicSystem.putUiCommand(SetRepeatLastAction(it))
-                        }
-                    ).hint(bundle.get("editor.hint.repeatLast")).gate(TutorialSkill.REPEAT, TutorialTargets.REPEAT)
-                }
-
+                // Режимы для пальца (повтор, нейросвязи) — не здесь, а внизу значками, у «Отменить»: в окне «Меню»
+                // телефона их не находили (автор, 06.12.2026).
             }
             // Редактор рисует только отладочным режимом и без фильтров (только оригинал),
             // поэтому вместо фильтра — галочки отладки, как в симуляции, без заливки и физики.
@@ -229,6 +269,12 @@ class ComposeGenomeEditor {
                             override fun getPrefHeight() = minOf(super.getPrefHeight(), viewport.worldHeight * .85f)
                         }
                         dialog.setupTitleSize(game)
+                        // «Меню» — только выбор: кнопка в нём открывает своё окно (сохранение, цвет, симметрия), а
+                        // само меню закрывается. Раньше оно оставалось открытым под выбранным окном и после него
+                        // закрывало поле, а крестика у него нет.
+                        for (actor in column.children) actor.addListener(object : ChangeListener() {
+                            override fun changed(event: ChangeEvent?, actor: Actor?) { dialog.hide() }
+                        })
                         val scroll = ScrollPane(column)
                         scroll.setScrollingDisabled(true, false)
                         dialog.contentTable.add(scroll).minSize(0f).grow()
@@ -252,8 +298,15 @@ class ComposeGenomeEditor {
 
             // Пустая ячейка ввод не перехватывает: нажатия идут в поле. Панель занимает
             // только свой размер и не налезает ни на кнопки, ни на шкалу времени.
-            if (sidePanel != null) {
-                add(sidePanel).minHeight(0f).fillY().expand().right().padRight(4.dp())
+            if (sidePanel != null && sidePanelOnTop) {
+                // Высота — по тексту шага, но не больше трети экрана: длинный текст прокручивается внутри.
+                add(sidePanel).minHeight(0f).maxHeight(stage.height / 3f).growX().top().padLeft(4.dp()).padRight(4.dp())
+                row()
+                add().expand().fill()
+            } else if (sidePanel != null) {
+                // Горизонтальный экран: справа сверху, высотой по тексту шага, а не на всю высоту между кнопками. Без
+                // растяжки ячейка всё равно не даст панели больше свободной высоты: длинный текст прокручивается внутри.
+                add(sidePanel).minHeight(0f).expand().top().right().padRight(4.dp())
             }
             else add().expand().fill()
             row()
@@ -266,18 +319,32 @@ class ComposeGenomeEditor {
             ) {
                 defaults().pad(2.dp()).center()
 
-                undoButton = visTextButton(bundle.get("button.undo"), onClick = {
+                // Загнутые стрелки, как в любых программах: отменить — красная, вернуть — зелёная (автор, 06.12.2026).
+                undoButton = iconButton(editorIcons.undo, UNDO_COLOR) {
                     editorLogicSystem.putUiCommand(CtrlZ)
-                }).hint(bundle.get("editor.hint.undo")).gate(TutorialSkill.UNDO, TutorialTargets.UNDO)
+                }.hint(bundle.get("editor.hint.undo")).gate(TutorialSkill.UNDO, TutorialTargets.UNDO)
+
+                redoButton = iconButton(editorIcons.redo, REDO_COLOR) {
+                    editorLogicSystem.putUiCommand(CtrlY)
+                }.hint(bundle.get("editor.hint.redo")).gate(TutorialSkill.UNDO, TutorialTargets.REDO)
 
                 tickLabel = visLabel(text = "${bundle.get("button.tick")}0", textColor = Color.WHITE, align = Align.center) {
                     expandX().fillX()
                     center()
                 }.hint(bundle.get("editor.hint.tick"))
 
-                redoButton = visTextButton(bundle.get("button.redo"), onClick = {
-                    editorLogicSystem.putUiCommand(CtrlY)
-                }).hint(bundle.get("editor.hint.redo")).gate(TutorialSkill.UNDO, TutorialTargets.REDO)
+                // Режимы для пальца: на ПК то же делают правая кнопка мыши и Ctrl. По вводу, а не по типу приложения —
+                // в вебе на телефоне и на iOS они нужны так же, как на Android (о них говорит обучение).
+                if (PlatformTuning.isTouchUi) {
+                    repeatToggle = modeToggle(editorIcons.repeat, STYLE_BEIGE, isRightClick) {
+                        editorLogicSystem.putUiCommand(SetRepeatLastAction(it))
+                    }.hint(bundle.get("editor.hint.repeatLast")).gate(TutorialSkill.REPEAT, TutorialTargets.REPEAT)
+
+                    neuralToggle = modeToggle(editorIcons.neural, Color.WHITE, isNeuralLinking) {
+                        // Кнопка остаётся включённой — связи парой касаний, а не цепочкой (SetNeuralLinking.pairs).
+                        editorLogicSystem.putUiCommand(SetNeuralLinking(it, pairs = true))
+                    }.hint(bundle.get("editor.hint.neuralLinking")).gate(TutorialSkill.NEURAL_LINKS, TutorialTargets.NEURAL)
+                }
             }
 
             row()
@@ -292,7 +359,7 @@ class ComposeGenomeEditor {
 
                 visTextButton("<<", onClick = {
                     editorLogicSystem.putUiCommand(GoToStartOfTimeLine)
-                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineStart")).gate(TutorialSkill.TIMELINE)
+                }) { width(48.dp()) }.hint(bundle.get("editor.hint.timelineStart")).gate(TutorialSkill.TIMELINE, TutorialTargets.START)
 
                 visTextButton("<", onClick = {
                     editorLogicSystem.putUiCommand(PrevTickButtonTap)
@@ -312,7 +379,7 @@ class ComposeGenomeEditor {
                     }
                 ) {
                     minWidth(0f).growX()
-                }.hint(bundle.get("editor.hint.timeline")).gate(TutorialSkill.TIMELINE)
+                }.hint(bundle.get("editor.hint.timeline")).gate(TutorialSkill.TIMELINE, TutorialTargets.SLIDER)
 
                 visTextButton(">", onClick = {
                     editorLogicSystem.putUiCommand(NextTickButtonTap)
@@ -327,5 +394,11 @@ class ComposeGenomeEditor {
         stage.root.addActorAt(0, rootTable)
         this.rootTable = rootTable
         applyTutorialGate()
+    }
+
+    private companion object {
+        /** «Отменить» — красная, «Вернуть» — зелёная (автор, 06.12.2026). Приглушённые, под бежевые рамки кнопок. */
+        val UNDO_COLOR = Color(0.95f, 0.42f, 0.38f, 1f)
+        val REDO_COLOR = Color(0.45f, 0.86f, 0.45f, 1f)
     }
 }
