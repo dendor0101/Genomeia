@@ -154,6 +154,17 @@ class WorldSettingsPanel(
     /** Рамка значка типа клетки, у которого что-то изменено. До init: значки строит уже первая вкладка. */
     private val changedFrame = makeStyledNP(BTN_FILL, Color.WHITE, textures)
 
+    /**
+     * НИЗКИЙ ЭКРАН (телефон в горизонтали): подзаголовок, «Сбросить всё» и подпись — внутри прокрутки, вверху и внизу
+     * списка, а постоянно на панели остаются только заголовок и вкладки. На высоте 360 dp они вместе съедали почти всю
+     * панель, и списку настроек оставалась полоска в одну строку (отчёт 05ff14a7525e, 08.12.2026: «интерфейс
+     * импосибыл в горизонтали»). Задаётся в init.
+     */
+    private var compact = false
+    private var subtitleRow: Actor? = null
+    private var resetRow: Actor? = null
+    private var footerRow: Actor? = null
+
     init {
         touchable = Touchable.enabled
         background = makeStyledNP(PANEL_FILL, Color(STYLE_BEIGE).also { it.a = 0.8f }, textures)
@@ -175,7 +186,9 @@ class WorldSettingsPanel(
         val subtitle = VisLabel(bundle.get("worldRules.subtitle")).also {
             game.applyCustomFontSmall(it); it.color = DIM; it.setWrap(true)
         }
-        add(subtitle).growX().padBottom(8f.dp()).row()
+        compact = panelHeight < COMPACT_HEIGHT_DP.dp()
+        subtitleRow = subtitle
+        if (!compact) add(subtitle).growX().padBottom(8f.dp()).row()
 
         // --- вкладки ---
         val tabRow = Table()
@@ -223,11 +236,15 @@ class WorldSettingsPanel(
             view.resetToStandard()
             syncControls()
         }
-        add(reset).growX().padTop(8f.dp()).row()
         val footer = VisLabel(bundle.get("worldRules.footer")).also {
             game.applyCustomFontSmall(it); it.color = DIM; it.setWrap(true); it.setAlignment(Align.center)
         }
-        add(footer).growX().padTop(4f.dp()).row()
+        resetRow = reset
+        footerRow = footer
+        if (!compact) {
+            add(reset).growX().padTop(8f.dp()).row()
+            add(footer).growX().padTop(4f.dp()).row()
+        }
 
         // Касание панели — панели, а не миру под ней. Колесо над панелью листает её, а не
         // приближает камеру: колесо сцена отдаёт тому, у кого фокус прокрутки.
@@ -262,9 +279,14 @@ class WorldSettingsPanel(
         sliders.clear()
         content.top().pad(2f.dp(), 0f, 2f.dp(), 4f.dp())
         content.defaults().growX()
+        if (compact) subtitleRow?.let { content.add(it).growX().minWidth(0f).padBottom(8f.dp()).row() }
         when (view.section) {
             RuleSection.CELLS -> showCells()
             else -> for (rule in WorldRule.entries) if (rule.section == view.section) worldRow(rule)
+        }
+        if (compact) {
+            resetRow?.let { content.add(it).growX().padTop(8f.dp()).row() }
+            footerRow?.let { content.add(it).growX().minWidth(0f).padTop(4f.dp()).row() }
         }
         scroll.scrollY = 0f
         scroll.updateVisualScroll()
@@ -539,6 +561,8 @@ class WorldSettingsPanel(
     private companion object {
         /** Наименьшая ширина панели; больше — если заголовку и вкладкам нужно больше. */
         const val PANEL_DP = 440f
+        /** Ниже этого панель компактная (см. compact): телефоны в горизонтали — 320…430 dp высоты экрана. */
+        const val COMPACT_HEIGHT_DP = 420f
         const val PAD_DP = 12f
         /** Значок выбранного типа рядом с его именем. */
         const val HEADER_ICON_DP = 48f

@@ -88,8 +88,14 @@ impl BodyState {
             }
             let dx = self.px[mover] - self.tick_jitter_x[mover];
             let dy = self.py[mover] - self.tick_jitter_y[mover];
-            let limit2 =
-                if self.cell_home_compliance.len() > sleeper && self.cell_home_compliance[sleeper] > 0.0 { ground2 } else { wake2 };
+            // Спящую частицу (еду) будит любое касание ткани организма: см. BodySleep.kt, noteSleepContacts.
+            let limit2 = if self.cell_home_compliance.len() > sleeper && self.cell_home_compliance[sleeper] > 0.0 {
+                ground2
+            } else if self.is_free[sleeper] && !self.is_free[mover] {
+                -1.0
+            } else {
+                wake2
+            };
             if dx * dx + dy * dy > limit2 {
                 // Пробуждение соседа — событие: тень острова откатывается и идёт с миром (island_run.rs).
                 if self.isl.shadow {
