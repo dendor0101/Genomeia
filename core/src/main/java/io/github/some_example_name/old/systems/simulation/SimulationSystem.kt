@@ -51,8 +51,10 @@ import io.github.some_example_name.old.journal.StateHashed
 import io.github.some_example_name.old.journal.WorldStopped
 import io.github.some_example_name.old.journal.WorldSaveCommitted
 import io.github.some_example_name.old.systems.rules.WorldRules
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
+import io.github.some_example_name.old.core.threads.SimulationLoop
+import io.github.some_example_name.old.core.threads.StageJob
+import io.github.some_example_name.old.core.threads.Threading
+import io.github.some_example_name.old.core.utils.PortableRandom
 
 class SimulationSystem(
     val gridManager: GridManager,
@@ -82,32 +84,26 @@ class SimulationSystem(
     val worldRules: WorldRules
 ) : MapSave.Host {
 
-    private var simulationThread: Thread? = null
+    /**
+     * Кто зовёт тики: свой поток на ПК и телефоне, кадр рендера в браузере (см. [Threading]).
+     * Тик целиком идёт под замком цикла, см. [betweenTicks].
+     */
+    private val loop: SimulationLoop = Threading.newLoop(simulationData)
 
-    /** Поток симуляции крутит тики: строить или очищать мир сейчас нельзя (см. SimulationViewModel.startWorld). */
-    val isThreadRunning: Boolean get() = threadManager.isRunning
+    /** Цикл тиков запущен (мир открыт и ещё не закрыт): строить или очищать мир сейчас нельзя (см. SimulationViewModel.startWorld). */
+    val isThreadRunning: Boolean get() = loop.isRunning
 
     fun startThread() {
-        if (!threadManager.isRunning) {
+        if (!loop.isRunning) {
             threadManager.ensureStarted()
-            threadManager.isRunning = true
-
-            // Поток симуляции — это воркер 0, он разбирает чанки наравне с остальными,
-            // поэтому получает ровно тот же приоритет. Разъехавшиеся приоритеты на
-            // спин-барьере дороже, чем низкий приоритет у всех сразу.
-            simulationThread = Thread {
-                PlatformTuning.onWorkerThreadStart(0)
-                // Мир к этому моменту уже построен (см. SimulationScreen.show), а сессия
-                // начинается в потоке симуляции, как и все последующие (рестарт, replay).
-                startSession()
-                threadManager.runUpdateLoop { updateTick() }
-            }.apply {
-                isDaemon = true
-                name = "Simulation-Main-Thread"
-            }
-            simulationThread?.start()
+            // Мир к этому моменту уже построен (см. SimulationScreen.show), а сессия
+            // начинается там же, где пойдут тики, как и все последующие (рестарт, replay).
+            loop.start(onStart = ::startSession, tick = ::updateTick)
         }
     }
+
+    /** Кадр экрана симуляции: цикл без своего потока (веб) считает здесь тики. */
+    fun frame() = loop.frame()
 
     // --- Performance Profiler ---
     //
@@ -123,17 +119,10 @@ class SimulationSystem(
      * (resetSessionInput): иначе повтор бага не смог бы повторить, какие клетки стресс
      * убил или разогнал.
      */
-    private val debugRandom = java.util.Random()
+    private val debugRandom = PortableRandom()
 
-    /**
-     * Тик целиком выполняется под этим локом, см. [betweenTicks].
-     *
-     * Честный: на максимальной скорости поток симуляции отпускает лок и тут же берёт снова,
-     * и нечестный лок мог бы раз за разом доставаться ему, а не ждущему сохранению.
-     */
     /** Read-only desktop instrumentation, installed and removed under betweenTicks. */
     var completedTickObserver: (() -> Unit)? = null
-    private val tickLock = ReentrantLock(true)
 
     /**
      * Выполнить [block], пока мир стоит между тиками.
@@ -142,37 +131,30 @@ class SimulationSystem(
      * цикл обновления крутит несколько тиков подряд, не проверяя её, и снимок мог попасть
      * в середину следующего тика — координаты из одного, списки живых из другого.
      */
-    override fun <T> betweenTicks(block: () -> T): T = tickLock.withLock(block)
+    override fun <T> betweenTicks(block: () -> T): T = loop.exclusive(block)
 
     /**
-     * Подождать, отпустив лок тика: окно уровня (Lua popup) держит поток симуляции, пока
-     * игрок его не закроет. Без этого поток рендера вставал бы на [betweenTicks] (пауза,
-     * касание мира) и окно закрыть было бы некому — игра висла. Lua зовётся в самом начале
-     * тика, до любых правок мира, поэтому всё, что сделают блоки betweenTicks за это время,
-     * видит тот же мир, что и между тиками.
+     * Окно уровня (Lua popup) ждёт игрока: пока [waiting], тиков нет. С потоком симуляции он
+     * стоит здесь, отпустив замок тика — иначе поток рендера вставал бы на [betweenTicks]
+     * (пауза, касание мира) и окно закрыть было бы некому. Lua зовётся в самом начале тика, до
+     * любых правок мира, поэтому всё, что сделают блоки betweenTicks за это время, видит тот
+     * же мир, что и между тиками. Без своего потока (веб) тик доходит до конца, и следующих
+     * нет, пока игрок не закроет окно (см. [SimulationLoop.waitForPlayer]).
      */
-    fun <T> waitOutsideTick(block: () -> T): T {
-        val held = if (tickLock.isHeldByCurrentThread) tickLock.holdCount else 0
-        repeat(held) { tickLock.unlock() }
-        try {
-            return block()
-        } finally {
-            repeat(held) { tickLock.lock() }
-        }
-    }
+    fun waitForPlayer(waiting: () -> Boolean) = loop.waitForPlayer(waiting)
 
-    fun updateTick() {
-        // Повтор бага держит мир на тике: сохранение мира ещё не случилось, или запись
-        // кончилась. Ждём вне лока — иначе само сохранение не смогло бы его взять.
-        if (BugReplay.isActive && BugReplay.mustHold(SessionJournal.epoch, simulationData.tickCounter)) {
-            try {
-                Thread.sleep(HOLD_SLEEP_MS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-            return
-        }
-        tickLock.withLock { tick() }
+    /** Условие [waitForPlayer] могло измениться (окно закрыли). */
+    fun wakeWaiters() = loop.wakeWaiters()
+
+    /**
+     * Один тик под замком цикла; false — тика не было: повтор бага держит мир на тике
+     * (сохранение мира ещё не случилось, или запись кончилась). Ждать цикл будет вне замка —
+     * иначе само сохранение не смогло бы его взять.
+     */
+    fun updateTick(): Boolean {
+        if (BugReplay.isActive && BugReplay.mustHold(SessionJournal.epoch, simulationData.tickCounter)) return false
+        loop.exclusive { tick() }
+        return true
     }
 
     private fun tick() {
@@ -411,9 +393,6 @@ class SimulationSystem(
         worldStats.links = linkEntity.aliveList.size
     }
 
-    /** Текущий поток — поток симуляции: только в нём исполняется Lua уровня. */
-    fun isSimulationThread(): Boolean = Thread.currentThread() === simulationThread
-
     fun processParticleCollision() {
         threadManager.runChunkStage(isOdd = true, stageId = Phase.COLLIDE) { start, end, threadId ->
             particlePhysicsSystem.processGridRangePhysics(start, end, threadId)
@@ -424,26 +403,13 @@ class SimulationSystem(
     }
 
     fun closeWorld() {
-        stopUpdateThread()
+        loop.stop()
         betweenTicks {
             completedTickObserver = null
             val tick = simulationData.tickCounter
             if (BugReplay.isActive) BugReplay.onWorldStopped(SessionJournal.epoch, tick)
             else SessionJournal.recordSim(CommandSource.SYSTEM, WorldStopped, SessionJournal.epoch, tick)
             dispose()
-        }
-    }
-
-    private fun stopUpdateThread() {
-        threadManager.stopSimulationLoop()
-
-        simulationThread?.let { thread ->
-            thread.interrupt()
-            try {
-                thread.join(1000)
-            } catch (e: InterruptedException) {
-                e.printStackTrace()
-            }
         }
     }
 
@@ -622,7 +588,7 @@ class SimulationSystem(
             physics = worldPhysics::hash,
             // Части хэша независимы — по воркерам. Замер 10.11, 97k клеток: хэш раз в 60 тиков шёл
             // ~140 мс в одном потоке (рывок каждые две секунды, 2.8% главного потока в среднем).
-            parallel = { n, job -> threadManager.executor.runChunks(n, Phase.WORLD_CMD, ParallelExecutor.ChunkJob { k, _ -> job(k) }) }
+            parallel = { n, job -> threadManager.executor.runChunks(n, Phase.WORLD_CMD, StageJob { k, _ -> job(k) }) }
         )
         // Генератор команд игрока (часть PlayerInput) в каждом запуске с новым сидом: на мир без команд он не влияет.
         if (tick == hashWatchTick) hashWatchReport = "%016x".format(stateHashNames.indices.filter { stateHashNames[it] != "PlayerInput" }.fold(0L) { h, k -> Fnv.long(h, state.parts[k]) })
@@ -732,9 +698,6 @@ class SimulationSystem(
          */
         const val DEBUG_VERIFY_PERIOD = 30
         val STATE_HASH_PERIOD = System.getProperty("genomeia.stateHashPeriod")?.toIntOrNull()?.coerceAtLeast(1) ?: 60
-
-        /** Сколько спать, пока повтор держит мир на тике. */
-        private const val HOLD_SLEEP_MS = 2L
 
         /** Скорость броска отладочного стресса: HALF_CHUNK_HEIGHT клеток мира за тик (x += vx · 7.5). */
         private const val FLING_SPEED = DISimulationContainer.HALF_CHUNK_HEIGHT / 7.5f

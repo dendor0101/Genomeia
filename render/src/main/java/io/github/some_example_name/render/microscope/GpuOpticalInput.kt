@@ -4,6 +4,7 @@ import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.GL30.*
 import com.badlogic.gdx.utils.BufferUtils
 import com.badlogic.gdx.utils.Disposable
+import io.github.some_example_name.render.GlTail
 import io.github.some_example_name.render.RenderFrame
 import io.github.some_example_name.render.pack.CellInstanceBuffer as Cells
 import java.nio.ByteBuffer
@@ -24,6 +25,9 @@ internal class GpuOpticalInput(materials:IntArray,private val draw:GpuOpticalDra
     private var indices=IntArray(0)
     private var packed=BufferUtils.newByteBuffer(0)
     private var map=BufferUtils.newIntBuffer(0)
+    /** Хвосты неполных строк для glTexSubImage2D — с нуля, см. GlTail. */
+    private var tailPacked:ByteBuffer?=null
+    private var tailMap:java.nio.IntBuffer?=null
     private var rows=0
     lateinit var table:OpticalTarget;private set
     val capacity get()=rows*256
@@ -74,14 +78,15 @@ internal class GpuOpticalInput(materials:IntArray,private val draw:GpuOpticalDra
             packed.flip();gl.glBindTexture(GL_TEXTURE_2D,raw)
             val full=count/128;val tail=count%128
             if(full>0)gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,0,1280,full,GL_RED_INTEGER,GL_UNSIGNED_INT,packed)
-            if(tail>0){packed.position(full*128*Cells.STRUCT_SIZE);gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,full,tail*10,1,GL_RED_INTEGER,GL_UNSIGNED_INT,packed)}
+            // Хвост — отдельным буфером с нуля (GlTail: веб не смотрит на position).
+            if(tail>0){tailPacked=GlTail.bytes(packed,full*128*Cells.STRUCT_SIZE,tail*Cells.STRUCT_SIZE,tailPacked);gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,full,tail*10,1,GL_RED_INTEGER,GL_UNSIGNED_INT,tailPacked)}
             source=input;sourceCount=n;sourceOffset=position
         }
         previousCount=count
         map.flip();gl.glBindTexture(GL_TEXTURE_2D,mapping)
         val full=count/256;val tail=count%256
         if(full>0)gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,0,256,full,GL_RGBA_INTEGER,GL_UNSIGNED_INT,map)
-        if(tail>0){map.position(full*256*4);gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,full,tail,1,GL_RGBA_INTEGER,GL_UNSIGNED_INT,map)}
+        if(tail>0){tailMap=GlTail.ints(map,full*256*4,tail*4,tailMap);gl.glTexSubImage2D(GL_TEXTURE_2D,0,0,full,tail,1,GL_RGBA_INTEGER,GL_UNSIGNED_INT,tailMap)}
         val activeRows=((count+255)/256).coerceAtLeast(1)
         table.bind();decode.use();decode.texture("uRaw",raw,0);decode.texture("uMapping",mapping,1)
         decode.i("uCount",count);decode.i("uRows",rows);decode.i("uActiveRows",activeRows)

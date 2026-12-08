@@ -1,0 +1,3 @@
+io.github.some_example_name.teavm.plugin.ExactNegationPlugin
+io.github.some_example_name.teavm.plugin.HeapAllocFixPlugin
+io.github.some_example_name.teavm.plugin.DownloadParallelismPlugin

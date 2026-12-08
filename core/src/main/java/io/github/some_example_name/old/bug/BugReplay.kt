@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.bug
 
+import io.github.some_example_name.old.core.localeOfTag
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import io.github.some_example_name.old.commands.GoBack
@@ -234,7 +235,7 @@ object BugReplay {
     fun applyEnvironment() {
         if (!isActive) return
         manifest["locale"]?.takeIf { it.isNotBlank() }?.let {
-            DIGameGlobalContainer.setLanguage(Locale.forLanguageTag(it))
+            DIGameGlobalContainer.setLanguage(localeOfTag(it))
         }
     }
 

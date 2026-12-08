@@ -14,6 +14,8 @@ public class IOSLauncher extends IOSApplication.Delegate {
 
     @Override
     protected IOSApplication createApplication() {
+        // Пул воркеров и поток симуляции (модуль :threads) — до игры, как на ПК и Android.
+        io.github.some_example_name.threads.Threads.INSTANCE.install();
         IOSApplicationConfiguration configuration = new IOSApplicationConfiguration();
         return new IOSApplication(new Main(), configuration);
     }

@@ -4,6 +4,7 @@ import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import io.github.some_example_name.old.core.GameFiles
+import io.github.some_example_name.old.core.HostServices
 import io.github.some_example_name.old.game.MyGame
 import io.github.some_example_name.old.systems.genomics.genome.decodeGenome
 import io.github.some_example_name.old.systems.genomics.genome.encodeGenome
@@ -115,8 +116,8 @@ object GenomeLibrary {
         val dirs = mutableListOf<FileHandle>()
         if (Gdx.app.type == Application.ApplicationType.Desktop) {
             runCatching {
-                val classes = File(MyGame::class.java.protectionDomain.codeSource.location.toURI())
-                dirs += Gdx.files.absolute(classes.parentFile.absolutePath).child(LEGACY_DIR)
+                val classes = HostServices.codeSourceOf(MyGame::class.java)
+                if (classes != null) dirs += Gdx.files.absolute(classes.parentFile.absolutePath).child(LEGACY_DIR)
             }
             dirs += GameFiles.gameDir.child(LEGACY_DIR)
         }

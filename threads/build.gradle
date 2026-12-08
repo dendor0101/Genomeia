@@ -1,0 +1,16 @@
+[compileJava, compileTestJava]*.options*.encoding = 'UTF-8'
+eclipse.project.name = appName + '-threads'
+
+// МНОГОПОТОЧНОСТЬ ИГРЫ: пул воркеров стадий (ParallelExecutor), поток симуляции с замком тика
+// (ThreadedSimulationLoop) и межпоточная очередь команд. :core знает только договоры
+// (core/threads: StageExecutor, SimulationLoop, Threading) и их однопоточные версии.
+//
+// Зачем отдельный модуль: :core собирается ещё и в браузер (TeaVM), где нет потоков,
+// AtomicIntegerArray, LockSupport и ReentrantLock, — сборка веба падала на одном их
+// упоминании. Теперь границу держит компилятор: в :core этих классов нет, а :teavm этот
+// модуль не подключает. Подключают лаунчеры ПК, Android и iOS (Threads.install()).
+//
+// Направление: платформы -> :threads -> :core.
+dependencies {
+  api project(':core')
+}

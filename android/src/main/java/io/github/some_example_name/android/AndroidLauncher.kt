@@ -112,6 +112,11 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         if (restartProcessIfStale()) return
 
         applyDevExtras()
+        // Пул воркеров и поток симуляции (модуль :threads) — до MyGame: контейнер симуляции
+        // берёт их при первом обращении. Без этого мир шёл бы в одном потоке, как в вебе.
+        io.github.some_example_name.threads.Threads.install()
+        // Выход процесса при краше без обработчика платформы — как было до HostServices.
+        io.github.some_example_name.old.core.HostServices.exitProcess = { code -> kotlin.system.exitProcess(code) }
         configureSimulationThreads()
 
         val config = AndroidApplicationConfiguration().apply {

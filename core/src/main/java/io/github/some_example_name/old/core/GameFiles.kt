@@ -102,8 +102,8 @@ object GameFiles {
      */
     fun settingsDir(): FileHandle {
         dataRoot?.let { return GameFilePaths.child(it, SETTINGS).apply { mkdirs() } }
-        val dir = if (Gdx.app.type == Application.ApplicationType.Desktop) {
-            val classes = File(MyGame::class.java.protectionDomain.codeSource.location.toURI())
+        val classes = if (Gdx.app.type == Application.ApplicationType.Desktop) HostServices.codeSourceOf(MyGame::class.java) else null
+        val dir = if (classes != null) {
             Gdx.files.absolute(classes.parentFile.absolutePath).child(SETTINGS)
         } else {
             Gdx.files.local(SETTINGS)
@@ -131,7 +131,7 @@ object GameFiles {
         if (Gdx.app.type == Application.ApplicationType.Desktop) gameDir.child(REPLAY_INBOX) else null
 
     private fun codeSourceOf(type: Class<*>): File? = runCatching {
-        File(type.protectionDomain.codeSource.location.toURI()).canonicalFile
+        HostServices.codeSourceOf(type)?.canonicalFile
     }.getOrNull()
 
     const val GENOMES = "genomes"

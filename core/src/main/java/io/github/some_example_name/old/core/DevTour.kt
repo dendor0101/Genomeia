@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.core
 
+import io.github.some_example_name.old.core.localeOfTag
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Input
@@ -93,7 +94,7 @@ object DevTour {
             Gdx.graphics.setWindowedMode(step.size.first, step.size.second)
         }
         if (step.lang != null && step.lang != previous?.lang) {
-            DIGameGlobalContainer.setLanguage(Locale.forLanguageTag(step.lang))
+            DIGameGlobalContainer.setLanguage(localeOfTag(step.lang))
             // Стартовое меню уже показано: перестроить его на новом языке.
             DIGameGlobalContainer.onLanguageChanged?.invoke()
         }

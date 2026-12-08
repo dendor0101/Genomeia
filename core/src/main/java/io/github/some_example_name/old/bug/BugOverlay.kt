@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.bug
 
+import io.github.some_example_name.old.core.FormFactor
 import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Application
@@ -273,7 +274,7 @@ object BugOverlay {
         val current = Gdx.input.inputProcessor
         if (current === input) return
         input.clear()
-        if (Gdx.app.type == Application.ApplicationType.Desktop) input.addProcessor(screenshotKeys)
+        if (FormFactor.isDesktopLike) input.addProcessor(screenshotKeys)
         input.addProcessor(stage)
         if (current != null) input.addProcessor(current)
         Gdx.input.inputProcessor = input

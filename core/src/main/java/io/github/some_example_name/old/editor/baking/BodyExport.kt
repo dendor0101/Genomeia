@@ -53,6 +53,13 @@ class BodyExport(
 
     companion object {
         private const val FILE_NAME = "body-export.txt"
+
+        /**
+         * Конец строки, как давал %n (на Windows — \r\n). Не %n в формате: Formatter веба (TeaVM)
+         * его не знает и падал с UnknownFormatConversionException — «Сохранить и тестировать»
+         * в браузере не работало (28.11).
+         */
+        private val NL: String = System.lineSeparator()
     }
 
     /**
@@ -90,7 +97,7 @@ class BodyExport(
             body.append(
                 String.format(
                     Locale.ROOT,
-                    "P %d %.4f %.4f %.4f %d %d %d%n",
+                    "P %d %.4f %.4f %.4f %d %d %d",
                     genomeId,
                     cellEntity.getX(cellIndex),
                     cellEntity.getY(cellIndex),
@@ -99,7 +106,7 @@ class BodyExport(
                     isBone,
                     isMuscle
                 )
-            )
+            ).append(NL)
         }
 
         if (cells == 0) return null
@@ -132,7 +139,7 @@ class BodyExport(
             val hi = maxOf(idA, idB).toLong()
             if (!seen.add((lo shl 32) or hi)) continue
 
-            linksText.append(String.format(Locale.ROOT, "L %d %d%n", idA, idB))
+            linksText.append(String.format(Locale.ROOT, "L %d %d", idA, idB)).append(NL)
             links++
         }
 

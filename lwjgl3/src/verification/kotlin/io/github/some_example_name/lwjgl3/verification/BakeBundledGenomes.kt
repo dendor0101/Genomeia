@@ -34,6 +34,8 @@ import kotlin.system.exitProcess
  * умолчанию assets/genomes. Ненулевой код — хоть один геном не допёкся или снимок не повторился.
  */
 fun main(args: Array<String>) {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     val dir = File(args.getOrNull(0) ?: "assets/genomes")
     val config = Lwjgl3ApplicationConfiguration().apply {
         setPreferencesConfig(java.nio.file.Files.createTempDirectory("genomeia-verification-").toString(), com.badlogic.gdx.Files.FileType.Absolute)

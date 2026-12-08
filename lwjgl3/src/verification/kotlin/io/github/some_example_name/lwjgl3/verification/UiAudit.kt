@@ -22,6 +22,8 @@ import kotlin.system.exitProcess
 
 // Только verification: настоящий UI и GPU; подменена лишь сообщаемая плотность экрана.
 fun main() {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     val w = System.getProperty("audit.w", "360").toInt()
     val h = System.getProperty("audit.h", "640").toInt()
     val d = System.getProperty("audit.d", "1").toFloat()

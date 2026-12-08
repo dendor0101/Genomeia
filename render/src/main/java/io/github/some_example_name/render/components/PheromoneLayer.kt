@@ -8,6 +8,7 @@ import com.badlogic.gdx.graphics.VertexAttribute
 import com.badlogic.gdx.graphics.VertexAttributes
 import com.badlogic.gdx.graphics.glutils.ShaderProgram
 import com.badlogic.gdx.utils.BufferUtils
+import io.github.some_example_name.render.GlTail
 import io.github.some_example_name.render.pack.PheromoneInstanceBuffer
 import java.nio.Buffer
 import java.nio.ByteBuffer
@@ -39,6 +40,9 @@ internal class PheromoneLayer {
 
     /** Сколько феромонов вмещает текстура: [TEX_WIDTH] × [texHeight]. */
     private var texCapacity = 0
+
+    /** Хвост неполной строки для glTexSubImage2D — с нуля, см. GlTail. */
+    private var tailScratch: ByteBuffer? = null
 
     fun create(shader: ShaderProgram) {
         this.shader = shader
@@ -93,16 +97,16 @@ internal class PheromoneLayer {
             buffer.limit(fullRows * TEX_WIDTH * STRUCT)
             gl.glTexSubImage2D(GL20.GL_TEXTURE_2D, 0, 0, 0, TEX_WIDTH, fullRows, GL30.GL_RGBA_INTEGER, GL20.GL_UNSIGNED_INT, data)
         }
-        if (remainder > 0) {
-            val offset = fullRows * TEX_WIDTH * STRUCT
-            buffer.position(offset)
-            buffer.limit(offset + remainder * STRUCT)
-            gl.glTexSubImage2D(GL20.GL_TEXTURE_2D, 0, 0, fullRows, remainder, 1, GL30.GL_RGBA_INTEGER, GL20.GL_UNSIGNED_INT, data)
-        }
-
         // Буфер — снимок симуляции, его читают и другие: положение возвращается как было.
         buffer.limit(oldLimit)
         buffer.position(oldPosition)
+
+        if (remainder > 0) {
+            // Хвост — отдельным буфером с нуля: веб не смотрит на position (GlTail).
+            val tail = GlTail.bytes(data, fullRows * TEX_WIDTH * STRUCT, remainder * STRUCT, tailScratch)
+            tailScratch = tail
+            gl.glTexSubImage2D(GL20.GL_TEXTURE_2D, 0, 0, fullRows, remainder, 1, GL30.GL_RGBA_INTEGER, GL20.GL_UNSIGNED_INT, tail)
+        }
         gl.glBindTexture(GL20.GL_TEXTURE_2D, 0)
     }
 

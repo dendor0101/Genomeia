@@ -1,7 +1,10 @@
-package io.github.some_example_name.old.systems.simulation
+package io.github.some_example_name.threads
 
 import io.github.some_example_name.old.core.PROFILE_UTILIZATION
 import io.github.some_example_name.old.core.PlatformTuning
+import io.github.some_example_name.old.core.threads.StageExecutor
+import io.github.some_example_name.old.core.threads.StageJob
+import io.github.some_example_name.old.systems.simulation.Phase
 import java.util.concurrent.atomic.AtomicIntegerArray
 import java.util.concurrent.locks.LockSupport
 
@@ -83,15 +86,7 @@ import java.util.concurrent.locks.LockSupport
  * memory order violation при выходе из цикла (иначе выход из спина стоит десятки циклов
  * на сброс конвейера). На Android ниже API 33 самого интринсика нет — см. SpinHint.
  */
-class ParallelExecutor(val workerCount: Int) {
-
-    /**
-     * Единица работы стадии. Не Runnable, потому что нужен индекс чанка и id воркера,
-     * а заводить объект на каждый чанк (как FutureTask) — ровно то, от чего мы уходим.
-     */
-    fun interface ChunkJob {
-        fun run(chunkIndex: Int, workerId: Int)
-    }
+class ParallelExecutor(override val workerCount: Int) : StageExecutor {
 
     /**
      * Пороги спина и парковки. Не const val, потому что зависят от платформы (см.
@@ -135,7 +130,7 @@ class ParallelExecutor(val workerCount: Int) {
      * Задание и число чанков — обычные поля: их видимость обеспечивает volatile-запись
      * в epoch, которая идёт строго после них.
      */
-    private var currentJob: ChunkJob? = null
+    private var currentJob: StageJob? = null
     private var currentChunkCount = 0
 
     /**
@@ -185,14 +180,14 @@ class ParallelExecutor(val workerCount: Int) {
     }
 
     /** Останавливать и перезапускать пул умеет ThreadManager; см. [shutdown]. */
-    val isShutdown: Boolean
+    override val isShutdown: Boolean
         get() = !running
 
     /**
      * Переключает режим сна воркеров. Вызывать из Screen.pause()/resume(), то есть при
      * реальном сворачивании приложения.
      */
-    fun setBackground(value: Boolean) {
+    override fun setBackground(value: Boolean) {
         background = value
     }
 
@@ -202,7 +197,7 @@ class ParallelExecutor(val workerCount: Int) {
      *
      * Вызывать можно только из одного потока — того, что владеет циклом симуляции.
      */
-    fun runChunks(chunkCount: Int, stageId: Int, job: ChunkJob) {
+    override fun runChunks(chunkCount: Int, stageId: Int, job: StageJob) {
         if (chunkCount <= 0) return
 
         val stageStart = if (PROFILE_UTILIZATION) System.nanoTime() else 0L
@@ -295,7 +290,7 @@ class ParallelExecutor(val workerCount: Int) {
      * Суммарное время работы всех воркеров в фазе за окно, с обнулением.
      * Читать только из потока симуляции между стадиями.
      */
-    fun takeStageBusyNanos(stageId: Int): Long {
+    override fun takeStageBusyNanos(stageId: Int): Long {
         if (!PROFILE_UTILIZATION || stageId !in 0 until MAX_STAGES) return 0L
         var total = 0L
         val base = stageId * MAX_WORKERS * PADDING
@@ -308,7 +303,7 @@ class ParallelExecutor(val workerCount: Int) {
     }
 
     /** Время фазы по стенным часам за окно, с обнулением. */
-    fun takeStageWallNanos(stageId: Int): Long {
+    override fun takeStageWallNanos(stageId: Int): Long {
         if (!PROFILE_UTILIZATION || stageId !in 0 until MAX_STAGES) return 0L
         val total = stageWallNanos[stageId]
         stageWallNanos[stageId] = 0
@@ -382,7 +377,7 @@ class ParallelExecutor(val workerCount: Int) {
         }
     }
 
-    fun shutdown() {
+    override fun shutdown() {
         running = false
         epoch++ // выбиваем воркеров из ожидания
         for (thread in threads) LockSupport.unpark(thread)
