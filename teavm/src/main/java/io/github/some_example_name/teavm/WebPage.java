@@ -69,4 +69,15 @@ final class WebPage {
     /** Первый кадр меню показан — убрать экран загрузки страницы (src/main/web/loading.js). */
     @JSBody(script = "if (window.genomeiaLoaded) window.genomeiaLoaded();")
     static native void loaded();
+
+    /**
+     * Браузер отнял у игры графику (webglcontextlost): видеокарта не справилась. Признак страницы — или прямо
+     * isContextLost() холста игры: событие приходит задачей позже, чем игра спотыкается о мёртвый контекст.
+     * Тогда экран с объяснением показывает loading.js, а не падение (src/main/web).
+     */
+    @JSBody(script = "if (window.__genomeiaContextLost) return true;" +
+        "var c = document.getElementById('canvas'); var gl = c && c.getContext && c.getContext('webgl2');" +
+        "var lost = !!(gl && gl.isContextLost && gl.isContextLost());" +
+        "if (lost && window.genomeiaContextLost) window.genomeiaContextLost(); return lost;")
+    static native boolean contextLost();
 }

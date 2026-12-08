@@ -62,7 +62,18 @@
     } catch (e) { return false; }
   })();
   window.__genomeiaNoWebgl2 = !webgl2;
-  if (!webgl2 && !localFile) {
+  // БЕЗ WebAssembly GC ИГРУ ТОЖЕ НЕ ЗАПУСКАТЬ (08.12, игрок с itch.io: Android 13, браузер HeyTap на Chrome 115 —
+  // «CompileError: Unknown type code 0x5e», красная панель и отчёт как о падении). Код игры собран в wasm с GC:
+  // старому браузеру его не прочитать никак. Модуль с одним типом struct {} принимает только браузер с GC.
+  var wasmGc = (function () {
+    try {
+      return typeof WebAssembly === 'object' &&
+        WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 3, 1, 0x5f, 0]));
+    } catch (e) { return false; }
+  })();
+  window.__genomeiaNoWasmGc = !wasmGc;
+  var startable = webgl2 && wasmGc;
+  if (!startable && !localFile) {
     window.addEventListener('load', function (e) { e.stopImmediatePropagation(); }, true);
   }
 
@@ -91,6 +102,7 @@
     msg.textContent = T.load + '…';
     document.body.appendChild(root);
     if (localFile) stop(T.localFile);
+    else if (!wasmGc) stop(T.noWasmGc);
     else if (!webgl2) stop(T.noWebgl2);
     else render();
   }
@@ -109,16 +121,48 @@
   window.genomeiaLoadingStop = stop;
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
 
-  var finished = false;
+  var finished = false, hideTimer = 0;
   function hide() {
     if (finished) return;
     finished = true;
     if (!root) return;
     root.classList.add('done');
-    setTimeout(function () { if (root && root.parentNode) root.parentNode.removeChild(root); }, 400);
+    hideTimer = setTimeout(function () { if (root && root.parentNode) root.parentNode.removeChild(root); }, 400);
   }
   window.genomeiaLoaded = hide;
   window.genomeiaLoadingHide = hide;
+
+  // ГРАФИКУ СБРОСИЛ БРАУЗЕР (08.12, отчёт игрока: Linux, Chromium — фон меню отрисовал микроскоп, затем
+  // сборка отладочных шейдеров вернула пустые журналы, игра упала «Debug shader compilation failed»).
+  // Пустой журнал шейдера — так WebGL отвечает при потерянном контексте: видеокарта не справилась, и
+  // браузер сбросил графику. Вернуть её игре нельзя (все текстуры и шейдеры пропали) — только
+  // перезагрузка страницы. Значит, не красная панель с крашем, а тот же экран, что при загрузке, и
+  // понятные слова. Пробные холсты проверок (не в документе) сюда не попадают: их событие не проходит
+  // через document.
+  var lostShown = false;
+  function contextLost() {
+    if (lostShown) return;
+    lostShown = true;
+    window.__genomeiaContextLost = true;
+    if (!document.body) return;
+    clearTimeout(hideTimer);
+    if (!root || !root.parentNode) {
+      root = document.createElement('div');
+      root.id = 'genomeia-loading';
+      root.innerHTML = '<div class="t">GENOMEIA</div><div class="s"></div><div class="b"><i></i></div><div class="m"></div>';
+      bar = root.querySelector('.b i');
+      msg = root.querySelector('.m');
+      document.body.appendChild(root);
+    }
+    root.classList.remove('done');
+    finished = false;
+    stopped = false;
+    stop(T.contextLost || 'The browser reset the graphics. Reload the page.');
+  }
+  window.genomeiaContextLost = contextLost;
+  document.addEventListener('webglcontextlost', function (e) {
+    if (e.target && e.target.isConnected) contextLost();
+  }, true);
 
   // ---- байты ----
   var info = window.__GENOMEIA_BUILD || {};
@@ -129,7 +173,7 @@
   var lastBytes = -1, lastChange = Date.now();
   // Ни байта за 30 с, а качать ещё есть что — загрузка встала (сеть пропала, сервер не отвечает).
   setInterval(function () {
-    if (finished || stopped || localFile || !webgl2) return;
+    if (finished || stopped || localFile || !startable) return;
     var now = wasmLoaded;
     for (var k in assetLoaded) now += assetLoaded[k];
     var preparing = sizes && assetsTotal && wasmLoaded >= wasmTotal &&
