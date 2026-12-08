@@ -36,8 +36,8 @@ android {
     minSdkVersion 21
     targetSdkVersion 36
     // Растёт с каждой выкладкой для игроков: 1 — 0.2.3, 2 — первая выкладка 0.2.4 на itch.io, 3 — 0.2.4 с починками
-    // отчётов от 07.12, 4 — с починками от 08.12. Меньше установленного Android поверх не поставит.
-    versionCode 4
+    // отчётов от 07.12, 4 — с починками от 08.12 (itch-5), 5 — с номером сборки в отчёте (itch-6). Меньше установленного Android поверх не поставит.
+    versionCode 5
     // Та же версия, что у jar и exe (gradle.properties), — её видит игрок в свойствах приложения.
     versionName projectVersion
     manifestPlaceholders = [appLabel: '@string/app_name']
