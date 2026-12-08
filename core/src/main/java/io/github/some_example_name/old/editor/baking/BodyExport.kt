@@ -160,7 +160,15 @@ class BodyExport(
             return null
         }
         val handle = Gdx.files.local(FILE_NAME)
-        handle.writeString(text, false, "UTF-8")
+        // Выгрузка — для стенда разработчика, игроку она не нужна: не записалась — сохранение генома идёт дальше. Игра,
+        // поставленная туда, куда писать нельзя (Program Files), падала на «Сохранить и протестировать» (крашы
+        // db117f256cec, 08.12.2026: «Error writing file: body-export.txt (Local)»).
+        try {
+            handle.writeString(text, false, "UTF-8")
+        } catch (e: com.badlogic.gdx.utils.GdxRuntimeException) {
+            Gdx.app.log("BodyExport", "не записано (${e.cause?.message ?: e.message}) — сохранение генома не задето")
+            return null
+        }
         val path = handle.file().absolutePath
         Gdx.app.log("BodyExport", "выгружено в $path\n" + text.lineSequence().take(2).joinToString("\n"))
         return path
