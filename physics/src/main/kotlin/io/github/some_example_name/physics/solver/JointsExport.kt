@@ -1,7 +1,7 @@
 package io.github.some_example_name.physics
 
 /*
- * ЛИПУЧКИ ДЛЯ КАРТЫ (кусок 6, CUDA_PORT.md): временные связи между частицами разных тел (Joints.kt) — что читают их стадия
+ * ЛИПУЧКИ ДЛЯ КАРТЫ (кусок 6, docs/CUDA_PORT.md): временные связи между частицами разных тел (Joints.kt) — что читают их стадия
  * подшага (solveJoints) и учёт импульса (noteJointsMomentum). Звать после входов тика (PhysicsWorld.stepInputs: там
  * prepareJoints собирает активные связи тика).
  */

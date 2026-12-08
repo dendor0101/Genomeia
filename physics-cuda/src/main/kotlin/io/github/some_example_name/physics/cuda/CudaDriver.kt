@@ -10,7 +10,7 @@ import org.lwjgl.system.libffi.LibFFI
 import java.nio.ByteBuffer
 
 /**
- * ДРАЙВЕРНЫЙ API CUDA ИЗ KOTLIN (26.11.2026, CUDA_PORT.md, этап 0).
+ * ДРАЙВЕРНЫЙ API CUDA ИЗ KOTLIN (26.11.2026, docs/CUDA_PORT.md, этап 0).
  *
  * Привязки lwjgl-cuda кончились на LWJGL 3.3.6 и с ядром 3.4.1 несовместимы (14 из 69 нужных им вызовов JNI нет, в том
  * числе запуска ядра), а своя JNI-библиотека — это нативная сборка в проекте. Поэтому функции nvcuda.dll (она ставится

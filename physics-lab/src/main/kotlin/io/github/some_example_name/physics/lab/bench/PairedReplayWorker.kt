@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.lab.bench
 
+import io.github.some_example_name.physics.lab.io.BodyFile
 import io.github.some_example_name.physics.BodySimulation
 import io.github.some_example_name.physics.lab.io.PlayerLog
 import io.github.some_example_name.physics.lab.session.DemoSession
@@ -19,7 +20,7 @@ internal object PairedReplayWorker {
     fun run(path: String, requestedTicks: Int): LongArray {
         val log = PlayerLog.parse(File(path))
         val header = log.header
-        val body = File(header.getValue("body"))
+        val body = File(BodyFile.resolve(header.getValue("body")))
         check(PlayerLog.crc(body) == header["bodyCrc"]) { "Body CRC mismatch" }
         val ticks = if (requestedTicks <= 0) log.lines.last().tick else minOf(requestedTicks, log.lines.last().tick)
         val lines = log.lines.filter { it.tick < ticks || it.tick == ticks && it.op == "H" } +

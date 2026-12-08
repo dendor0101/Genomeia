@@ -31,7 +31,7 @@ fun main(args: Array<String>) {
     val workers = args.getOrNull(2)?.toIntOrNull() ?: 1
     val engine = args.getOrNull(3) ?: "kotlin"
     require(engine == "kotlin" || engine == "rust") { "движок: kotlin или rust, а не $engine" }
-    // Порядок круга: old — удаление, уплотнение, потом новое тело (как было до 29.11, числа RUST_PORT.md 28.11);
+    // Порядок круга: old — удаление, уплотнение, потом новое тело (как было до 29.11, числа docs/RUST_PORT.md 28.11);
     // mid — новое тело посреди разрывов круга, до удаления и уплотнения (как EventCostBench основной сессии с 29.11:
     // так в игре — рождение организма, пока в списках лежат записи погибших; уплотнение перед ним — редкость).
     val midAppend = when (val o = args.getOrNull(4) ?: "old") { "old" -> false; "mid" -> true; else -> error("порядок: old или mid, а не $o") }

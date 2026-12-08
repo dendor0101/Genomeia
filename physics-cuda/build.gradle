@@ -1,4 +1,4 @@
-// ОПЫТ: ФИЗИКА НА CUDA (26.11.2026, CUDA_PORT.md). Только ПК (Windows x64). Драйверный API CUDA — через libffi ядра
+// ОПЫТ: ФИЗИКА НА CUDA (26.11.2026, docs/CUDA_PORT.md). Только ПК (Windows x64). Драйверный API CUDA — через libffi ядра
 // LWJGL (nvcuda.dll ставится вместе с драйвером), ядра — файлы src/main/cuda/*.cu, собранные nvcc в PTX; PTX лежит в
 // ресурсах, поэтому запуск тулкита не требует — он нужен только задаче compileCudaKernels. Игра, :core и :physics о
 // модуле не знают; эталон — Kotlin (:physics), сверка побитовая.
@@ -137,7 +137,7 @@ tasks.register('writeCudaClasspath') {
 // СБОРКА ЯДЕР: nvcc → PTX в ресурсы. Нужен CUDA Toolkit (CUDA_PATH) и компилятор C++ из Visual Studio Build Tools.
 // gradlew --no-daemon :physics-cuda:compileCudaKernels
 //
-// Флаги ради побитового совпадения с JVM (CUDA_PORT.md, «Биты»): -fmad=false — умножение и сложение не сливаются в FMA
+// Флаги ради побитового совпадения с JVM (docs/CUDA_PORT.md, «Биты»): -fmad=false — умножение и сложение не сливаются в FMA
 // (в PTX они идут с пометкой .rn, и драйвер их тоже не сливает); -prec-div=true, -prec-sqrt=true, -ftz=false — деление
 // и корень по IEEE, денормали не обнуляются (это и так умолчания без --use_fast_math, но пусть будут видны). PTX — под
 // виртуальную архитектуру compute_61 (GTX 10xx и новее): драйвер сам переводит его под карту игрока.
@@ -157,7 +157,7 @@ tasks.register('compileCudaKernels') {
   outputs.dir ptxDir
   doLast {
     def cudaPath = System.getenv('CUDA_PATH')
-    if (cudaPath == null) throw new GradleException('Нет CUDA_PATH: поставьте CUDA Toolkit (см. CUDA_PORT.md)')
+    if (cudaPath == null) throw new GradleException('Нет CUDA_PATH: поставьте CUDA Toolkit (см. docs/CUDA_PORT.md)')
     def nvcc = new File(cudaPath, 'bin/nvcc.exe')
     // nvcc даже для PTX прогоняет исходник через препроцессор cl.exe, а тому нужны заголовки CRT и Windows SDK из
     // окружения vcvars64: без него «cannot open include file». Путь — -Pvcvars=…, иначе Build Tools 2022 по умолчанию.

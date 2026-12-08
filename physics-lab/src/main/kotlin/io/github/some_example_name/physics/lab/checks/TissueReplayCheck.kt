@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.lab.checks
 
+import io.github.some_example_name.physics.lab.io.BodyFile
 import io.github.some_example_name.physics.lab.inspection.Probe
 import io.github.some_example_name.physics.lab.io.PlayerLog
 import io.github.some_example_name.physics.lab.session.DemoSession
@@ -17,7 +18,7 @@ fun main(args: Array<String>) {
     require(args.size == 1) { "tissueReplayCheck <player-log>" }
     val log = PlayerLog.parse(File(args[0]))
     val h = log.header
-    val body = File(h.getValue("body"))
+    val body = File(BodyFile.resolve(h.getValue("body")))
     check(PlayerLog.crc(body) == h["bodyCrc"]) { "Body CRC mismatch" }
     val poses = LongArray(log.lines.last().tick)
     val hidden = linkedMapOf<String, Long>()

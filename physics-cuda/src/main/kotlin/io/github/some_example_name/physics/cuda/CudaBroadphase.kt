@@ -8,7 +8,7 @@ import org.lwjgl.system.MemoryUtil
 import java.nio.ByteOrder
 
 /**
- * ШИРОКАЯ ФАЗА КАСАНИЙ НА КАРТЕ (кусок 5и, CUDA_PORT.md): BoundaryContacts.updateCandidates — ядра pairs.cuh над
+ * ШИРОКАЯ ФАЗА КАСАНИЙ НА КАРТЕ (кусок 5и, docs/CUDA_PORT.md): BoundaryContacts.updateCandidates — ядра pairs.cuh над
  * состоянием из выгрузки (ContactPairsExport), адреса и константы — структура PairWorld в памяти констант ([writeWorld]).
  *
  * Итог Kotlin — упорядоченный по ключу (меньший номер, больший) список пар, поэтому для битов важно только множество пар:

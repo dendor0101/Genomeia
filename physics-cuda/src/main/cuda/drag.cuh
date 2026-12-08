@@ -1,4 +1,4 @@
-// Medium drag once a tick on CUDA (stage 2, piece 2b, CUDA_PORT.md). ASCII only.
+// Medium drag once a tick on CUDA (stage 2, piece 2b, docs/CUDA_PORT.md). ASCII only.
 //
 // Twins of TickMotion.kt (removeJitterRange and the sleep drift of removeTickJitter) and MediumSolver.kt (the sums of
 // comSumsSerial, flowStep, normalDragEdgeAt). Every operation is an _rn intrinsic in the Kotlin order; the momentum sums of

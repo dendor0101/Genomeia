@@ -45,7 +45,7 @@ import io.github.some_example_name.physics.stagePlan
 import io.github.some_example_name.physics.stageVersions
 
 /**
- * ТИК ЦЕЛИКОМ НА КАРТЕ ОДНОЙ ЦЕПОЧКОЙ (этап 2, кусок 7, CUDA_PORT.md).
+ * ТИК ЦЕЛИКОМ НА КАРТЕ ОДНОЙ ЦЕПОЧКОЙ (этап 2, кусок 7, docs/CUDA_PORT.md).
  *
  * Мир заливается один раз ([start]): частицы и стадии, широкая фаза и касания (они дальше живут на карте), пластичность.
  * Каждый тик ([tick]) карта получает с процессора только входы тика — мышцы, дорастание, липучки (их считает
@@ -104,7 +104,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      *
      * [resync] — ПОСЛЕ ТИКА KOTLIN (отказ, отброшенный тик, событие посреди тика): массивы, которые карта ведёт сама, —
      * целиком из Kotlin (exportSubstepPatch с resync), топология — так же по журналу; прежде такая заливка шла целиком, а на
-     * мире в миллион частиц почти каждый тик за Kotlin (CUDA_PORT.md). [keep] и [restore] — как у [start].
+     * мире в миллион частиц почти каждый тик за Kotlin (docs/CUDA_PORT.md). [keep] и [restore] — как у [start].
      */
     fun patch(st: BodyState, r: RefreshRanges, resync: Boolean = false, keep: Boolean = st.deviceKeepsBroadphase(),
               restore: Boolean = false) {
@@ -681,7 +681,7 @@ class CudaTick(private val gpu: CudaSubstep, private val h: Float) {
      * карты, запуск за запуском против записанных. Сетки и аргументы, сменившиеся с заливкой (вершин контура, пар среды,
      * связей, блоков стало больше или меньше), правятся прямо в готовом графе по узлу; другие ядра или другое их число —
      * граф записывается заново. Запись с instantiate стоила ~23 мс на тик мира игры, сверка — запуски с хоста без карты
-     * (замер 28.11, CUDA_PORT.md).
+     * (замер 28.11, docs/CUDA_PORT.md).
      */
     fun tickGraph(input: TickInputExport, joints: JointsExport, fastAllowed: Boolean) {
         val cu = gpu.driver

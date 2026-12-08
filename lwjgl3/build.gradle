@@ -513,7 +513,7 @@ tasks.register('bugReplayCheck', JavaExec) {
   if (project.hasProperty('flingEvery')) systemProperty 'bugReplayCheck.flingEvery', project.property('flingEvery')
   if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
   // -PreplayGpu=1 / =0 — повтор принудительно на карте (CUDA) или на процессоре; без ключа — тем же, чем шла запись (журнал
-  // PhysicsDeviceUsed): с вариантом Б событий посреди тика биты мира на карте и на процессоре другие (CUDA_PORT.md).
+  // PhysicsDeviceUsed): с вариантом Б событий посреди тика биты мира на карте и на процессоре другие (docs/CUDA_PORT.md).
   if (project.hasProperty('replayGpu')) systemProperty 'genomeia.gpuPhysics', project.property('replayGpu')
 }
 

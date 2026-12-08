@@ -77,7 +77,7 @@ object PlatformTuning {
     var onWorkerThreadStart: (workerId: Int) -> Unit = {}
 
     /**
-     * Физика на Rust (physics RustEngine, RUST_PORT.md «Rust в игре»): лаунчер Android ставит true — мир физики шагает на
+     * Физика на Rust (physics RustEngine, docs/RUST_PORT.md «Rust в игре»): лаунчер Android ставит true — мир физики шагает на
      * Rust, если библиотека из APK загрузилась (иначе Kotlin с теми же битами). На ПК — ключ -Dgenomeia.physics.engine=rust.
      */
     var rustPhysics = false

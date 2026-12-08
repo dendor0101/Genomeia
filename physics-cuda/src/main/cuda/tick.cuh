@@ -1,4 +1,4 @@
-// The tick on the card in one chain (stage 2, piece 7; CudaTick.kt, CUDA_PORT.md). ASCII only.
+// The tick on the card in one chain (stage 2, piece 7; CudaTick.kt, docs/CUDA_PORT.md). ASCII only.
 // Included at the end of substep.cu: reads DeviceWorld W, ContactWorld C, PairWorld P.
 //
 // In the chain the contacts live on the card between the substeps: the near pairs are the pairs of the broad phase, the

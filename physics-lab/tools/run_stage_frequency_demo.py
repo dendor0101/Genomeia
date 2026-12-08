@@ -25,7 +25,7 @@ java = args.java or (str(Path(os.environ['JAVA_HOME']) / 'bin' / java_name)
                      if 'JAVA_HOME' in os.environ else shutil.which(java_name))
 if not java or not Path(java).is_file():
     parser.error('Укажите --java или JAVA_HOME с JDK 21')
-body = root / ('body-export-медуза.txt' if args.body == 'medusa'
+body = root / ('docs/physics/bodies/body-export-медуза.txt' if args.body == 'medusa'
                else 'docs/physics/repros/detached-fragments-2026-10-21/body.txt')
 if not body.is_file():
     parser.error('Нет экспорта тела: ' + str(body))

@@ -4,7 +4,7 @@ import io.github.some_example_name.physics.rust.RustPhysics
 import io.github.some_example_name.physics.rust.RustWorld
 
 /**
- * ФИЗИКА НА RUST В ИГРЕ (RUST_PORT.md, «Rust в игре»): мир на Rust шагает вместо Kotlin, а [PhysicsWorld] остаётся
+ * ФИЗИКА НА RUST В ИГРЕ (docs/RUST_PORT.md, «Rust в игре»): мир на Rust шагает вместо Kotlin, а [PhysicsWorld] остаётся
  * фасадом — те же методы, те же номера тел и частиц, те же биты (Rust = Kotlin побитово, поэтому `.bug` и снимки годятся
  * для обоих движков).
  *

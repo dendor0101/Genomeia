@@ -18,6 +18,20 @@ import java.util.Locale
  */
 object BodyFile {
 
+    /** Папка тестовых тел стендов (кирпич, медуза, треугольник). До 09.12.2026 они лежали в корне проекта. */
+    const val BODIES_DIR = "docs/physics/bodies"
+
+    /**
+     * Путь к файлу тела. Если по [path] файла нет, берёт файл с тем же именем из [BODIES_DIR].
+     * Так работают и старые записи стендов (в строке `HDR body` у них полный путь к телу в
+     * корне проекта), и привычное `-Pbody=body-export-кирпич.txt`.
+     */
+    fun resolve(path: String): String {
+        if (File(path).isFile) return path
+        val moved = File(BODIES_DIR, File(path.replace('\\', '/')).name)
+        return if (moved.isFile) moved.path else path
+    }
+
 
     /**
      * Читает файл и достраивает структуру.
@@ -154,7 +168,7 @@ object BodyFile {
     }
 
     internal fun parse(path: String): RawBody {
-        val file = File(path)
+        val file = File(resolve(path))
         require(file.isFile) { "нет файла тела: $path" }
 
         // --- разбор ---

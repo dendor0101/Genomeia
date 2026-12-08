@@ -1,4 +1,4 @@
-// The momentum accounting of a tick on CUDA (stage 2, piece 3, CUDA_PORT.md). ASCII only.
+// The momentum accounting of a tick on CUDA (stage 2, piece 3, docs/CUDA_PORT.md). ASCII only.
 //
 // Twins of TickMomentum.kt: beginTargets (the start of the tick), the terms of momentumRange and inertiaRange, centreRange,
 // spinRange and applyRange (the cancel at the end of the tick). All in double, as Kotlin widens it: the product of two

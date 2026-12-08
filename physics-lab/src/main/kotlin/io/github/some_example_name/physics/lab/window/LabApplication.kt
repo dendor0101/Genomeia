@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.lab.window
 
+import io.github.some_example_name.physics.lab.io.BodyFile
 import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3Application
 import com.badlogic.gdx.backends.lwjgl3.Lwjgl3ApplicationConfiguration
@@ -25,7 +26,7 @@ class RealBodyDemo(
 
 /** Запуск: зелёная стрелка. Путь к выгрузке можно передать аргументом. */
 fun launchRealBodyDemo(args: Array<String>) {
-    val path = if (args.isNotEmpty()) args[0] else "body-export-медуза.txt"
+    val path = if (args.isNotEmpty()) args[0] else "docs/physics/bodies/body-export-медуза.txt"
     val config = Lwjgl3ApplicationConfiguration().apply {
         setTitle("Организм из редактора — XPBD + shape matching")
         setWindowedMode(1100, 720)
@@ -44,7 +45,7 @@ fun launchRealBodyDemo(args: Array<String>) {
         require(f.isFile) { "нет журнала: ${f.absolutePath}" }
         val log = PlayerLog.parse(f)
         val hdr = log.header
-        val bodyPath = hdr["body"] ?: error("в журнале нет строки HDR body")
+        val bodyPath = BodyFile.resolve(hdr["body"] ?: error("в журнале нет строки HDR body"))
         val d = RealBodyDemo(bodyPath,
             copies = hdr["copies"]?.toInt() ?: 2,
             freeParticles = hdr["free"]?.toInt() ?: 6,

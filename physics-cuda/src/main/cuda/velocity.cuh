@@ -1,4 +1,4 @@
-// Velocities and medium of a substep on CUDA (stage 2, piece 2, CUDA_PORT.md). ASCII only.
+// Velocities and medium of a substep on CUDA (stage 2, piece 2, docs/CUDA_PORT.md). ASCII only.
 //
 // Twins of FusedPasses.kt (velocityBeforeRange, velocityFastRange, velocityAfterRange, clampOne, mediumKeep), Grip.kt
 // (groundOne), MediumSolver.kt (applyGravity, viscousLinkAt), TickMomentum.kt (momentumExternalAt). The per-particle passes

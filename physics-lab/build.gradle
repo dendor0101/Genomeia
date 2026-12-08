@@ -85,7 +85,7 @@ tasks.register('genomeBench', JavaExec) {
   jvmArgs '-Xmx3g', '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
 }
 // Kotlin против Rust на той же сцене (способ one): двойник на Rust, шаги раздельно, отпечатки сверяются. См.
-// RustGenomeBench.kt и RUST_PORT.md.   gradlew :physics-lab:rustGenomeBench -Pcells=20000 -Pworkers=8
+// RustGenomeBench.kt и docs/RUST_PORT.md.   gradlew :physics-lab:rustGenomeBench -Pcells=20000 -Pworkers=8
 tasks.register('rustGenomeBench', JavaExec) {
   group = 'verification'
   description = 'Толпа настоящих геномов: мс на тик Kotlin против Rust при тех же воркерах, сверка отпечатков'

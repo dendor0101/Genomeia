@@ -46,7 +46,7 @@ import io.github.some_example_name.physics.structureStamp
 import io.github.some_example_name.physics.velocityFastNow
 
 /**
- * УСТРОЙСТВО ТИКА НА КАРТЕ CUDA (этапы 3 и 5, CUDA_PORT.md): PhysicsWorld.tickDevice — тик решателя целиком цепочкой
+ * УСТРОЙСТВО ТИКА НА КАРТЕ CUDA (этапы 3 и 5, docs/CUDA_PORT.md): PhysicsWorld.tickDevice — тик решателя целиком цепочкой
  * [CudaTick], биты — как solveTick Kotlin (что делает процессор до и после — physics/solver/DeviceTick.kt).
  *
  * Мир живёт на карте между тиками и заливается заново, когда процессор поменял его так, что карта этого не видит:
@@ -427,7 +427,7 @@ class CudaTickDevice(
     val grownBodies: Long get() = chain?.grownBodies ?: grownSeen
     private var grownSeen = 0L
 
-    // --- вариант Б (решение автора 29.11: «Вариант Б лучше подходит»; CUDA_PORT.md) ---
+    // --- вариант Б (решение автора 29.11: «Вариант Б лучше подходит»; docs/CUDA_PORT.md) ---
 
     /** Последний подшаг этого тика, после которого Kotlin сделал учёт событий карты (вариант Б), или −1. */
     private var lastEventStep = -1

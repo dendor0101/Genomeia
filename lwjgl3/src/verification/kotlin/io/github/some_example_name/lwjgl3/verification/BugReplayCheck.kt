@@ -727,7 +727,7 @@ private class Recorder(private val game: MyGame, private val pathFile: File) : A
 }
 
 /**
- * Сколько ждать сценарий или повтор: 300 с, а с тенью физики на Rust (`-PrustShadow`, RUST_PORT.md) — сколько велит
+ * Сколько ждать сценарий или повтор: 300 с, а с тенью физики на Rust (`-PrustShadow`, docs/RUST_PORT.md) — сколько велит
  * `bugReplayCheck.timeoutSec`: тень сверяет отпечаток мира каждый тик, и тик на мире с рельефом медленнее в разы.
  */
 private fun timeoutNanos(): Long =

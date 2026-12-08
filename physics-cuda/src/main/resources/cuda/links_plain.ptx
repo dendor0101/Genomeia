@@ -1,5 +1,5 @@
 //
-// Hand-written PTX of block_links for the plain link kernel only (Kotlin: solveDistanceConstraint), see CUDA_PORT.md.
+// Hand-written PTX of block_links for the plain link kernel only (Kotlin: solveDistanceConstraint), see docs/CUDA_PORT.md.
 // Temporary: lets the bit check and the timing run before the CUDA Toolkit is installed; links.cu (all kernel kinds,
 // built by nvcc) replaces it. Same layout and schedule as links.cu: one CUDA block per solver block, positions in shared
 // memory, dependency levels with a barrier between them. Every float op is .rn without .ftz (no FMA, denormals kept).

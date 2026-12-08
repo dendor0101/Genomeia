@@ -1,7 +1,7 @@
 package io.github.some_example_name.physics.rust
 
 /**
- * ЯДРО ФИЗИКИ НА RUST (ветка alpha-0.2.4-rust-port, RUST_PORT.md).
+ * ЯДРО ФИЗИКИ НА RUST (ветка alpha-0.2.4-rust-port, docs/RUST_PORT.md).
  *
  * Библиотека `genomeia_physics_jni` — дословный перенос этого модуля на Rust; Kotlin-версия остаётся эталоном, и тень
  * сверяет их побитово. Путь к библиотеке задаёт системное свойство `genomeia.physics.native` (его ставит Gradle тестам

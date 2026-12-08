@@ -1,4 +1,4 @@
-// The block iteration of a substep on CUDA (stage 2, CUDA_PORT.md): BlockedIteration.solveBlockedIteration with
+// The block iteration of a substep on CUDA (stage 2, docs/CUDA_PORT.md): BlockedIteration.solveBlockedIteration with
 // integration, then the global length limit (solveLinkMaxLength). ASCII only.
 //
 // The world lives on the card; its arrays and constants are described by one structure in constant memory (DeviceWorld,
@@ -117,7 +117,7 @@ struct DeviceWorld {
 
 __constant__ DeviceWorld W;
 
-// Variant B of the events in the middle of a tick (block.cuh, LimitData; CUDA_PORT.md): the list of the events of a
+// Variant B of the events in the middle of a tick (block.cuh, LimitData; docs/CUDA_PORT.md): the list of the events of a
 // substep and what the card needs to do an event at once - the edge of a link, the links of an edge (a chain by link), the
 // triangles of an edge (by id), the "gone" marks of the plasticity. Written by CudaSubstep.writeEvents with every upload;
 // on = 0 - the old way (an event stops the bucket).

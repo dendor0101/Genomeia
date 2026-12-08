@@ -5,7 +5,7 @@ import io.github.some_example_name.physics.rust.RustWorld
 
 /**
  * ТЕНЬ НА RUST — проверка переноса на любых стендах, проверках и в игре без их правки
- * (ветка alpha-0.2.4-rust-port, RUST_PORT.md).
+ * (ветка alpha-0.2.4-rust-port, docs/RUST_PORT.md).
  *
  * `-Dgenomeia.physics.rust=shadow`: каждый [PhysicsWorld] заводит рядом мир на Rust, повторяет
  * в нём все свои методы, а после каждого тика сверяет отпечатки состояния ([RustDigest]).

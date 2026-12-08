@@ -804,7 +804,7 @@ class StandWorld(workers: PhysicsWorkers? = null, forceParallel: Boolean = false
 
     /**
      * Тик без шага решателя: действия сценария, рост, мышь и входы тика мира (PhysicsWorld.stepInputs); подшаги вызывающий
-     * ведёт сам. Для сверки решателя на карте (опыт с CUDA, CUDA_PORT.md); стендам нужен [step]. Проб касаний и замера
+     * ведёт сам. Для сверки решателя на карте (опыт с CUDA, docs/CUDA_PORT.md); стендам нужен [step]. Проб касаний и замера
      * времени здесь нет.
      */
     fun stepInputs() {

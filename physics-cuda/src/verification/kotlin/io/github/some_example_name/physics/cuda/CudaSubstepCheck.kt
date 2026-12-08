@@ -58,7 +58,7 @@ import java.util.Locale
 import kotlin.system.exitProcess
 
 /**
- * ЭТАП 2: ПОДШАГ НА КАРТЕ ПРОТИВ KOTLIN (27.11.2026, CUDA_PORT.md).
+ * ЭТАП 2: ПОДШАГ НА КАРТЕ ПРОТИВ KOTLIN (27.11.2026, docs/CUDA_PORT.md).
  *
  * Мир — как у cudaLinkBench (тела геномов, дыхание, закон цветов), встряхнут; изгиб включён (уровень 4), чтобы его ядро
  * работало. Части:

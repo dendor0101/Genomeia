@@ -12,7 +12,7 @@ final class WebPage {
 
     /**
      * ?mem=1: занятая куча JS в консоль раз в 3 с. Для разбора памяти: при смене миров веб
-     * доходит до ~0.9 ГБ (замер 28.11), и Edge иногда падал с OutOfMemoryError (TODO.md, «Веб»).
+     * доходит до ~0.9 ГБ (замер 28.11), и Edge иногда падал с OutOfMemoryError (docs/TODO.md, «Веб»).
      */
     @JSBody(script = "setInterval(function() { var m = performance.memory; if (m) console.log('MEM used=' + (m.usedJSHeapSize >> 20) + 'MB total=' + (m.totalJSHeapSize >> 20) + 'MB limit=' + (m.jsHeapSizeLimit >> 20) + 'MB'); }, 3000);")
     static native void logMemory();

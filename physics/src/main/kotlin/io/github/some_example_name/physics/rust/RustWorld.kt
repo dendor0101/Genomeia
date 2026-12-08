@@ -8,7 +8,7 @@ import io.github.some_example_name.physics.WorldScale
 
 /**
  * Мир физики на Rust — те же методы, что у [io.github.some_example_name.physics.PhysicsWorld] (подмножество, которое
- * уже перенесено; см. RUST_PORT.md). Состояние живёт в куче Rust; объект держит его адрес и обязан быть закрыт [close].
+ * уже перенесено; см. docs/RUST_PORT.md). Состояние живёт в куче Rust; объект держит его адрес и обязан быть закрыт [close].
  *
  * Параметры решателя берутся из уже собранного [BodyState] Kotlin ([template]) — так обе реализации гарантированно
  * стартуют с одних разобранных чисел (RB_*, CT_*, подшаги).

@@ -188,7 +188,7 @@ tasks.matching { it.name.contains("merge") && it.name.contains("JniLibFolders") 
   packageTask.dependsOn 'copyAndroidNatives'
 }
 
-// ФИЗИКА НА RUST ДЛЯ ТЕЛЕФОНОВ (RUST_PORT.md, «Rust в игре»): библиотека arm64-v8a кладётся в APK рядом с natives libGDX,
+// ФИЗИКА НА RUST ДЛЯ ТЕЛЕФОНОВ (docs/RUST_PORT.md, «Rust в игре»): библиотека arm64-v8a кладётся в APK рядом с natives libGDX,
 // лаунчер включает движок Rust, если она загрузилась (AndroidLauncher, RustEngine). Нет cargo или NDK, или -PnoRust —
 // APK без неё: игра на Kotlin с теми же битами. armeabi-v7a и x86 без Rust — тоже на Kotlin.
 evaluationDependsOn(':physics')

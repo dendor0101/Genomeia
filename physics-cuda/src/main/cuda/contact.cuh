@@ -1,4 +1,4 @@
-// Contacts on CUDA (stage 2, piece 5, CUDA_PORT.md): the law constants and StrictMath.sin/cos. ASCII only.
+// Contacts on CUDA (stage 2, piece 5, docs/CUDA_PORT.md): the law constants and StrictMath.sin/cos. ASCII only.
 #pragma once
 #include "law.cuh"
 

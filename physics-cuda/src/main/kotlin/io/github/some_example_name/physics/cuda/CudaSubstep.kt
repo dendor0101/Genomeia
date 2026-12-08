@@ -25,7 +25,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * ОБХОД БЛОКОВ ПОДШАГА НА КАРТЕ (этап 2, CUDA_PORT.md): ядра substep.cu над копией выгрузки (SubstepExport).
+ * ОБХОД БЛОКОВ ПОДШАГА НА КАРТЕ (этап 2, docs/CUDA_PORT.md): ядра substep.cu над копией выгрузки (SubstepExport).
  *
  * Мир лежит на карте; адреса его массивов и константы — одна структура DeviceWorld в памяти констант модуля
  * ([writeWorld], после каждой заливки). Ядра берут всё оттуда, у запуска — только направление обхода и признаки.
@@ -197,7 +197,7 @@ class CudaSubstep(private val cu: CudaDriver, ptx: String) : AutoCloseable {
     private val sleepPool = UploadPool(cu, uploadStage)
     private val edgePool = UploadPool(cu, uploadStage)
 
-    // --- вариант Б событий посреди тика (решение автора 29.11; block.cuh edgeEvent, CUDA_PORT.md) ---
+    // --- вариант Б событий посреди тика (решение автора 29.11; block.cuh edgeEvent, docs/CUDA_PORT.md) ---
 
     /**
      * События посреди тика по варианту Б: разрыв и раздавливание в проходе пределов длины карта делает сразу (гасит связи и

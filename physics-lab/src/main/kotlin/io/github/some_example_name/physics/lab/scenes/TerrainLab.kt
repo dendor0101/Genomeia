@@ -206,7 +206,7 @@ private fun run(map: Array<BooleanArray>, worldCells: Int, grip: Float, workers:
     println("  после обстрела всё снова уснуло через $sleepAgain тиков")
 
     // 3. Таран кирпичом: тело из выгрузки (клетки игры → единицы физики), разгон к стенке.
-    val raw = BodyFile.parse("body-export-кирпич.txt")
+    val raw = BodyFile.parse("docs/physics/bodies/body-export-кирпич.txt")
     val bx = raw.x.average(); val by = raw.y.average()
     val brick = BodyFile.build(FloatArray(raw.n) { ((raw.x[it] - bx) * PHYS + cx).toFloat() },
         FloatArray(raw.n) { ((raw.y[it] - by) * PHYS + cy).toFloat() }, FloatArray(raw.n) { (raw.r[it] * PHYS).toFloat() },

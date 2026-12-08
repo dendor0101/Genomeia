@@ -97,7 +97,7 @@ tasks.register('bugZoo', JavaExec) {
   }
 }
 
-// --- Ядро физики на Rust (ветка alpha-0.2.4-rust-port, см. RUST_PORT.md) ---
+// --- Ядро физики на Rust (ветка alpha-0.2.4-rust-port, см. docs/RUST_PORT.md) ---
 //
 // Крейт лежит в physics-native/ и собирается cargo. Kotlin грузит библиотеку по пути из
 // системного свойства genomeia.physics.native, а без него — System.loadLibrary. Тесты сверки
@@ -188,7 +188,7 @@ tasks.register('cargoBuildAndroid', Exec) {
   environment 'CARGO_PROFILE_RELEASE_STRIP', 'debuginfo'
   commandLine((cargo ?: 'cargo').toString(), 'build', '--release', '-p', 'genomeia-physics-jni', '--target', androidTarget)
   doFirst {
-    if (cargo == null) throw new GradleException('нет cargo: нужен Rust (rustup), см. RUST_PORT.md')
+    if (cargo == null) throw new GradleException('нет cargo: нужен Rust (rustup), см. docs/RUST_PORT.md')
     def ndk = findNdk()
     if (ndk == null) throw new GradleException('нет NDK: SDK Manager → NDK (Side by side) или -PndkDir=…')
     def host = new File(ndk, 'toolchains/llvm/prebuilt').listFiles()?.find { it.isDirectory() }

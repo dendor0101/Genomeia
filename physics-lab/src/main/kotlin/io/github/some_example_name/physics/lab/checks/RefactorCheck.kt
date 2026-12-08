@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.lab.checks
 
+import io.github.some_example_name.physics.lab.io.BodyFile
 import io.github.some_example_name.physics.lab.inspection.Probe
 import io.github.some_example_name.physics.lab.io.PlayerLog
 import io.github.some_example_name.physics.lab.session.DemoSession
@@ -114,7 +115,7 @@ fun main(args: Array<String>) {
     require(args.size >= 3) { "refactorCheck <player-log> <baseline-file> <record|check> [perf-ticks]" }
     val log = PlayerLog.parse(File(args[0]))
     val header = log.header
-    val body = File(header.getValue("body"))
+    val body = File(BodyFile.resolve(header.getValue("body")))
     check(PlayerLog.crc(body) == header["bodyCrc"]) { "Body CRC mismatch" }
     val reference = File(args[1])
     val record = args[2] == "record"

@@ -2397,7 +2397,7 @@ class BoundaryContacts(
     }
 
     /**
-     * Сверка на карте (опыт с CUDA, CUDA_PORT.md): точка подготовки после списка пар, до CCD. Ставит только сверка
+     * Сверка на карте (опыт с CUDA, docs/CUDA_PORT.md): точка подготовки после списка пар, до CCD. Ставит только сверка
      * (BodyState.prepareContactStage при ловушке dbgContactHook); без неё — одна проверка на подшаг.
      */
     internal var dbgBeforeCcd: (() -> Unit)? = null

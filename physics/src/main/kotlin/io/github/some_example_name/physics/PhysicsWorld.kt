@@ -48,7 +48,7 @@ class PhysicsWorld(
     private val simulation = BodySimulation(state)
 
     /**
-     * ПЕРЕНОС НА RUST (RUST_PORT.md): теневой мир на Rust, который повторяет все методы этого мира и после каждого
+     * ПЕРЕНОС НА RUST (docs/RUST_PORT.md): теневой мир на Rust, который повторяет все методы этого мира и после каждого
      * тика сверяется с ним побитово (RustShadow). null — тени нет: она включается только
      * `-Dgenomeia.physics.rust=shadow`, без него этот код не исполняется (одно сравнение с null на вызов метода).
      */
@@ -217,7 +217,7 @@ class PhysicsWorld(
         set(value) { state.workers = value }
 
     /**
-     * Устройство тика решателя (опыт с CUDA, CUDA_PORT.md, этапы 3 и 5; solver/DeviceTick.kt): null — тик всегда считает
+     * Устройство тика решателя (опыт с CUDA, docs/CUDA_PORT.md, этапы 3 и 5; solver/DeviceTick.kt): null — тик всегда считает
      * Kotlin. Биты те же: устройство берёт тик целиком или отказывается от него, и тогда тик считает Kotlin. Мир с
      * наблюдателем подшагов ([observer]) шагает только Kotlin.
      */
@@ -754,7 +754,7 @@ class PhysicsWorld(
         val sh = if (shadowDepth == 0 && !rustTwinSeparateStep) shadow else null
         if (sh != null) { sh.syncParams(state); RustShadow.prepare(state, sh, shadowTick) }
         stepInputs(dt)
-        // Устройство тика (карта CUDA, CUDA_PORT.md) считает решатель вместо Kotlin, если берёт тик.
+        // Устройство тика (карта CUDA, docs/CUDA_PORT.md) считает решатель вместо Kotlin, если берёт тик.
         val device = tickDevice
         if (device == null || simulation.observer != null || !device.tick(this)) simulation.step()
         if (state.boundsOn) state.clampToBounds()
@@ -766,7 +766,7 @@ class PhysicsWorld(
 
     /**
      * Входы тика без шага решателя: мышцы к целям, шаг множителей клеток, дорастание, временные связи. [step] — это они
-     * и решатель. Отдельно — для сверки решателя на карте (опыт с CUDA, CUDA_PORT.md): там подшаги идут эталонами по
+     * и решатель. Отдельно — для сверки решателя на карте (опыт с CUDA, docs/CUDA_PORT.md): там подшаги идут эталонами по
      * стадиям, а вход тика тот же. Игре нужен только [step].
      */
     fun stepInputs(dt: Float = DT) {
@@ -802,8 +802,8 @@ class PhysicsWorld(
      * собирается с выключенным сном. Игре не нужен: им стенды сверяют быстрый решатель.
      */
     fun stepReference(substeps: Int = REFERENCE_SUBSTEPS) {
-        check(engine == null) { "эталонного решателя в Rust нет (RUST_PORT.md): движок Rust — только для игры" }
-        // Эталонный решатель — инструмент стендов, в Rust не переносится (RUST_PORT.md): мир дальше идёт без тени,
+        check(engine == null) { "эталонного решателя в Rust нет (docs/RUST_PORT.md): движок Rust — только для игры" }
+        // Эталонный решатель — инструмент стендов, в Rust не переносится (docs/RUST_PORT.md): мир дальше идёт без тени,
         // и итог прогона это называет (RustShadow.detach).
         if (shadow != null) { RustShadow.detach("stepReference"); shadow = null }
         if (state.n == 0) return

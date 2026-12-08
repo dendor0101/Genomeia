@@ -1,5 +1,5 @@
 //
-// Hand-written PTX for stage 0 checks (see CudaSmoke.kt and CUDA_PORT.md). Not produced by nvcc.
+// Hand-written PTX for stage 0 checks (see CudaSmoke.kt and docs/CUDA_PORT.md). Not produced by nvcc.
 // ASCII only: the driver's PTX parser is given this text as is.
 //
 .version 7.0

@@ -404,7 +404,7 @@ struct LimitData {
     int cellScalesOn; int fibersOn; int fiberSize; int growSize; int tearingOn; int membranePassTear; int bonesRigid;
     float fiberK; float crushRatio; float nearHi2; float nearLo2; float tear; float tendonTear; float membraneTear;
     float sealMinR2; float linkStep; LawConst law;
-    // Variant B of the events in the middle of a tick (the author's decision of 29.11, CUDA_PORT.md): a tear or a crush in a
+    // Variant B of the events in the middle of a tick (the author's decision of 29.11, docs/CUDA_PORT.md): a tear or a crush in a
     // limit pass is done on the card at once - all links of the edge and its triangles die (conDead, triangles by id, the
     // "gone" of the plasticity), the pass goes on, and the event goes to the list [events]; the rest of the event (the
     // contour, the limits of the neighbour links, the split of the organism, the rings of the muscles) Kotlin does at the end

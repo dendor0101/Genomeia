@@ -38,7 +38,7 @@ internal fun DemoSession.openPlayerLog(path: String = PlayerLog.FILE) { with(sta
     try {
         val w = java.io.BufferedWriter(java.io.OutputStreamWriter(
             java.io.FileOutputStream(f, false), Charsets.UTF_8))
-        val bf = java.io.File(bodyPath)
+        val bf = java.io.File(io.github.some_example_name.physics.lab.io.BodyFile.resolve(bodyPath))
         w.write("# GENOMEIA PLAYER LOG v1\n")
         w.write("# разбор: gradlew :lwjgl3:playerReplay\n")
         w.write("# начат ${java.time.LocalDateTime.now()}\n")

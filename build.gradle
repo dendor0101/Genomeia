@@ -59,7 +59,7 @@ configure(subprojects - project(':android')) {
   compileKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
   compileTestKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
 
-  // Физика на Rust (RUST_PORT.md): -PrustShadow гоняет любой стенд, проверку или тест с тенью —
+  // Физика на Rust (docs/RUST_PORT.md): -PrustShadow гоняет любой стенд, проверку или тест с тенью —
   // каждый PhysicsWorld повторяет себя в мире на Rust и сверяется с ним побитово после каждого
   // тика (RustShadow.kt). -PrustShadowEvery=N — сверка раз в N тиков (отпечаток 100k частиц дорог).
   // Физика на Rust в игре (RustEngine.kt): -PrustEngine — мир физики шагает на Rust у любого запуска, проверки и теста

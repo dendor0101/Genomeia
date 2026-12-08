@@ -1,5 +1,5 @@
 //
-// Hand-written PTX: plain link kernel with the solver block's link records staged in shared memory (see CUDA_PORT.md).
+// Hand-written PTX: plain link kernel with the solver block's link records staged in shared memory (see docs/CUDA_PORT.md).
 // Temporary, like links_plain.ptx. Same arithmetic, order and schedule; the only change is where the per-link data
 // comes from: records are packed on the CPU in level order (CudaLinkPass) and copied into shared memory in one coalesced
 // sweep at the start, so a level reads shared memory only instead of four dependent global loads. ASCII only.

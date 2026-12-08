@@ -1,5 +1,6 @@
 package io.github.some_example_name.physics.lab.replay
 
+import io.github.some_example_name.physics.lab.io.BodyFile
 import io.github.some_example_name.physics.LinkedPairs
 import io.github.some_example_name.physics.DT
 import io.github.some_example_name.physics.LINK_MAX_STRETCH
@@ -77,7 +78,7 @@ fun main(args: Array<String>) {
     for ((k, v) in hdr) println("  $k = $v")
 
     // --- тело: то же, что при записи ---
-    var bodyPath = hdr["body"] ?: error("в журнале нет строки HDR body")
+    var bodyPath = BodyFile.resolve(hdr["body"] ?: error("в журнале нет строки HDR body"))
     val wantCrc = hdr["bodyCrc"]
     var bodyOk = wantCrc == null || (File(bodyPath).isFile && PlayerLog.crc(File(bodyPath)) == wantCrc)
     if (!bodyOk && File(bodyPath).name.startsWith("soft-grid")) {

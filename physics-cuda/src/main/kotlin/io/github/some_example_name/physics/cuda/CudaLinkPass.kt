@@ -4,7 +4,7 @@ import io.github.some_example_name.physics.LinkPassExport
 import org.lwjgl.system.MemoryStack
 
 /**
- * ПРОХОД СВЯЗЕЙ БЛОКОВ НА КАРТЕ (этап 1, CUDA_PORT.md): ядро block_links из links.cu над копией выгрузки
+ * ПРОХОД СВЯЗЕЙ БЛОКОВ НА КАРТЕ (этап 1, docs/CUDA_PORT.md): ядро block_links из links.cu над копией выгрузки
  * (LinkPassExport). Блок решателя — блок CUDA, частицы блока — в общей памяти, группы связей — с барьером между ними.
  *
  * Данные на карте — те же плоские массивы, что в BodyState (связи по номеру связи), плюс списки связей блоков и границы

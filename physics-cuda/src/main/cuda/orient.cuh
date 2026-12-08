@@ -1,4 +1,4 @@
-// Orientation of the contour on CUDA (stage 2, piece 5a, CUDA_PORT.md). ASCII only.
+// Orientation of the contour on CUDA (stage 2, piece 5a, docs/CUDA_PORT.md). ASCII only.
 //
 // Twins of BoundaryOrientation.kt (orientEdge, projectBoundaryOrientation): after the contacts of a substep an inverted
 // triangle at a contour edge (the edge and its inner vertex) is turned back along the area gradient. Every operation is an

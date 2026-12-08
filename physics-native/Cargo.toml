@@ -1,4 +1,4 @@
-# Ядро физики на Rust — ветка alpha-0.2.4-rust-port (см. RUST_PORT.md).
+# Ядро физики на Rust — ветка alpha-0.2.4-rust-port (см. docs/RUST_PORT.md).
 #
 # Два крейта, а не один: ядро `genomeia-physics` — чистый Rust без JNI (его гоняют
 # `cargo test` и clippy), обёртка `genomeia-physics-jni` — единственное место с unsafe

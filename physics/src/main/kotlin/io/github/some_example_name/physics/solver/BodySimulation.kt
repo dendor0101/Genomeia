@@ -203,7 +203,7 @@ internal fun BodyState.solveSubsteps(h: Float, observer: StepObserver?, fromStep
 /**
  * Касания подшага [step] — после внутренних стадий, до восстановления скоростей: контур, кости у рамки, подготовка пар
  * (широкая фаза, CCD, пробой, список касаний), сон и учёт импульса, массы костей, решение, гибель и пробой, ориентация
- * контура. Отдельной функцией — чтобы сверка решателя на карте (опыт с CUDA, CUDA_PORT.md) звала тот же код, а не копию.
+ * контура. Отдельной функцией — чтобы сверка решателя на карте (опыт с CUDA, docs/CUDA_PORT.md) звала тот же код, а не копию.
  */
 internal fun BodyState.solveContactStage(step: Int, h: Float) {
     val finalContacts = prepareContactStage(step) ?: return

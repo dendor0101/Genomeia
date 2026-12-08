@@ -1,6 +1,6 @@
 //! Ядро физики тканей Genomeia на Rust — дословный перенос модуля `:physics` (Kotlin) с побитовой сверкой.
 //! Kotlin — эталон: те же порядок операций с плавающей точкой, те же типы (float, а где в Kotlin double — f64),
-//! без FMA и fast-math. Статус переноса по файлам — RUST_PORT.md в корне репозитория.
+//! без FMA и fast-math. Статус переноса по файлам — docs/RUST_PORT.md в корне репозитория.
 
 pub mod capacity;
 pub mod config;

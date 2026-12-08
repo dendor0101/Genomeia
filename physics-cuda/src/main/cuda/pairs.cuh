@@ -1,4 +1,4 @@
-// The broad phase of the contacts on CUDA (stage 2, piece 5i, CUDA_PORT.md): BoundaryContacts.updateCandidates. ASCII only.
+// The broad phase of the contacts on CUDA (stage 2, piece 5i, docs/CUDA_PORT.md): BoundaryContacts.updateCandidates. ASCII only.
 // Included by substep.cu after DeviceWorld W (positions, start positions, masses, error flags).
 //
 // Kotlin keeps an anchored grid: every movable contour cell has an anchor (its place and the length of its path of the

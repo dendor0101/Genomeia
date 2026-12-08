@@ -1,4 +1,4 @@
-// Block link pass on CUDA (stage 1, see CUDA_PORT.md). ASCII only: nvcc on Windows reads sources in the system codepage.
+// Block link pass on CUDA (stage 1, see docs/CUDA_PORT.md). ASCII only: nvcc on Windows reads sources in the system codepage.
 //
 // Twin of the Kotlin solver: BlockedIteration.kt solveBlockLinks / solveBlockLinksCells and the kernels
 // solveDistanceConstraint* in ConstraintSolver.kt; the law is in law.cuh, the link step in block.cuh (the same code runs

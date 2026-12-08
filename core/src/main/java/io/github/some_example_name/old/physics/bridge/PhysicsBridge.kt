@@ -35,7 +35,7 @@ class PhysicsBridge(
     config: PhysicsConfig = PhysicsConfig()
 ) {
     val world = run {
-        // Физика на Rust (RustEngine, RUST_PORT.md «Rust в игре»): лаунчер Android просит её через PlatformTuning; пул
+        // Физика на Rust (RustEngine, docs/RUST_PORT.md «Rust в игре»): лаунчер Android просит её через PlatformTuning; пул
         // воркеров Rust — со спином и приоритетом пула игры. Только включение: ключ ПК -Dgenomeia.physics.engine=rust
         // не перебивается.
         if (PlatformTuning.rustPhysics) RustEngine.preferRust = true

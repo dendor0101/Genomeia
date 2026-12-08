@@ -169,6 +169,20 @@ ios-moe/xcode/native/
 
 # Журнал игрока: перезаписывается при каждом запуске демо, разбор — gradlew :lwjgl3:playerReplay
 /player-log.txt
+/player-log-prev.txt
+
+# Вывод стендов и разборов: каждый инструмент перезаписывает свой файл при запуске
+# (DemoDragJournal — drag-log, TrapHunt — traphunt-report, playerReplay — replay-*).
+# До 09.12.2026 они случайно лежали в git; нужное для повтора — в docs/physics/repros.
+/drag-log.txt
+/drag-log-test.txt
+/marked-log.txt
+/replay-*.txt
+/traphunt-report.txt
+/crash-report.txt
+/debug.bin
+/debug.prev.bin
+/.Codex/audits/
 
 # Рабочие копии веток Claude Code (git worktree) — не часть проекта
 /.claude/worktrees/

@@ -1,7 +1,7 @@
 //
 // Hand-written PTX of block_links for the game's link kernels without muscle clusters (Kotlin:
 // solveDistanceConstraintCells / solveDistanceConstraintSoftCells -> muscleLinkCorrection, fiberLinkCorrection,
-// fiberRelaxedSoftness, relaxedLinkCorrection, tensileCompliance, linkMaxLength), see CUDA_PORT.md. Temporary like
+// fiberRelaxedSoftness, relaxedLinkCorrection, tensileCompliance, linkMaxLength), see docs/CUDA_PORT.md. Temporary like
 // links_plain.ptx: lets the bit check run on the breathing genome world before the CUDA Toolkit is installed; links.cu
 // (built by nvcc) replaces it. Fiber thickening k = 0 only (the law of the game): with fibers and k != 0 the kernel sets
 // error flag 2 and does nothing. Same layout and schedule as links_plain.ptx. Every float op is .rn without .ftz
