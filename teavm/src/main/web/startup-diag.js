@@ -240,8 +240,11 @@
       var have = need.filter(function (n) { return !!gl.getExtension(n); });
       var dbg = gl.getExtension('WEBGL_debug_renderer_info');
       add('WebGL2: ' + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) +
-        '\nрасширения / extensions: ' + have.join(', '), have.indexOf('EXT_color_buffer_float') < 0);
-      if (have.indexOf('EXT_color_buffer_float') < 0) add('Нет EXT_color_buffer_float: фон меню (микроскоп) не соберётся.', true);
+        '\nрасширения / extensions: ' + have.join(', '), false);
+      // Без EXT_color_buffer_float игра сама отключает микроскоп (PlatformTuning.microscopeSupported, 09.12) — это
+      // сведение для отчёта, а не ошибка: раньше здесь была красная панель, отчёт crash и вечный экран загрузки
+      // поверх работающей игры (Firefox без расширения, проверка сборки 8c65ff93).
+      if (have.indexOf('EXT_color_buffer_float') < 0) add('Нет EXT_color_buffer_float: микроскоп выключен, мир в отладочном виде / no float buffers', false);
       var lose = gl.getExtension('WEBGL_lose_context');
       if (lose) lose.loseContext(); // проверочный контекст не должен отнимать память у игры
     }
