@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.settings
 
+import io.github.some_example_name.old.core.flushSafely
 import io.github.some_example_name.render.RenderMode
 
 import com.badlogic.gdx.Gdx
@@ -40,7 +41,7 @@ object UserPreferences {
     fun markReportSent() {
         if (BugReplay.isActive) return
         prefs.putBoolean(REPORT_SENT, true)
-        prefs.flush()
+        prefs.flushSafely()
     }
 
     fun shouldAskAfterScreenshot() = !BugReplay.isActive && prefs.getBoolean(SCREENSHOT_PROMPT, true)
@@ -48,7 +49,7 @@ object UserPreferences {
     fun disableScreenshotPrompt() {
         if (BugReplay.isActive) return
         prefs.putBoolean(SCREENSHOT_PROMPT, false)
-        prefs.flush()
+        prefs.flushSafely()
     }
     /**
      * true один раз за всю жизнь установки: при первом запуске музыка начинается с выбранного
@@ -59,7 +60,7 @@ object UserPreferences {
     fun takeFirstLaunchTrack(): Boolean {
         if (BugReplay.isActive || prefs.getBoolean(FIRST_TRACK_PLAYED, false)) return false
         prefs.putBoolean(FIRST_TRACK_PLAYED, true)
-        prefs.flush()
+        prefs.flushSafely()
         return true
     }
 
@@ -104,6 +105,6 @@ object UserPreferences {
         prefs.putBoolean(AUTO_SEND_CRASH, GlobalSettings.AUTO_SEND_CRASH)
         prefs.putBoolean(SHOW_DEBUG_INFO, GlobalSettings.SHOW_DEBUG_INFO)
         prefs.putBoolean(GPU_PHYSICS, GlobalSettings.GPU_PHYSICS)
-        prefs.flush()
+        prefs.flushSafely()
     }
 }
