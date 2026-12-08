@@ -115,3 +115,6 @@ subprojects {
 }
 
 eclipse.project.name = 'Genomeia' + '-parent'
+
+// Сборка для игроков (jar, exe, zip с Java, APK): gradlew --no-daemon releaseDist — см. release.gradle.
+apply from: file('release.gradle')

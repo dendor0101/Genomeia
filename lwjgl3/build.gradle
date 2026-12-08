@@ -5,6 +5,7 @@ buildscript {
   }
   dependencies {
     classpath "io.github.fourlastor:construo:2.1.0"
+    classpath "edu.sc.seis.launch4j:launch4j:4.0.0"
     if(enableGraalNative == 'true') {
       classpath "org.graalvm.buildtools.native:org.graalvm.buildtools.native.gradle.plugin:0.9.28"
     }
@@ -259,6 +260,9 @@ tasks.withType(JavaExec.class).configureEach {
 if(enableGraalNative == 'true') {
   apply from: file("nativeimage.gradle")
 }
+
+// exe с иконкой из одного файла и общая сборка для игроков — см. release.gradle.
+apply from: file("release.gradle")
 
 
 // Лаунчеры стенда компилируются отдельно: библиотека и её проверки не входят в JAR игры.

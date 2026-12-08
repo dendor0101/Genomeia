@@ -311,6 +311,16 @@
     площади при Rust, движок в отчёте `.bug`, библиотека по страницам 16 КБ и без отладочных секций, релиз с R8
     проверен на обоих телефонах (тип `releaseCheck`; релиз и до Rust падал при старте — R8 вырезал VisUI, правила
     добавлены). Осталось: подписать релиз ключом автора, ПК с островами (RUST_PORT.md, «Дальше»).
+    28.11: сборка для игроков одной командой — `gradlew --no-daemon releaseDist` (release.gradle: jar, exe с иконкой,
+    zip с Java, APK в build/release/<версия>). Подпись — ключ в keystore.properties (образец рядом), без него APK
+    неподписанный. Релиз снова собирается: после Lua на Cobalt R8 стоял на аннотациях checkerframework (`-dontwarn`).
+    08.12: к каждой релизной сборке `mapping.txt` копируется в `~/Genomeia-release-archive/<коммит>[-dirty]-<время>-<id карты>/`
+    (задача `archiveAndroidMapping`, после `releaseAndroid`; сверяет pg-map-id с classes.dex APK). Расшифровка краша:
+    `gradlew retraceStack -Pbug=отчёт.bug [-PmapId=…]`. Id карты (pg-map-id) пишется в отчёт полем `build.mapId`
+    (manifest.properties и build.mapId в meta.json): лаунчер Android читает маркер ~~R8 из classes.dex в фоне
+    (BuildMapId), retraceStack берёт карту по нему, по коммиту — только у старых отчётов. Осталось проверить на
+    телефоне: релиз → тестовый краш → `retraceStack -Pbug=…` без -PmapId.
+    Не проверено под R8: кампания и уровни на Lua.
   - [ ] **CUDA, этапы 0–1** (ветка `alpha-0.2.4-cuda-physics`, статус — `CUDA_PORT.md`): этапы 0–1 сделаны на ручном PTX
     (тулкита нет) — проход связей блоков побитово как Kotlin на мирах genomeBench до 1 млн частиц, со связью игры (клетки,
     волокно, мягкость) и на крайних входах; замер — там же. Находка: у тел игроков ~100 уровней по ~4 связи на блок (у

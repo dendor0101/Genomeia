@@ -32,6 +32,8 @@ object BugMeta {
                     str("commit", manifest["build.commit"])
                     str("branch", manifest["build.branch"])
                     manifest["build.dirty"]?.let { bool("dirty", it == "true") }
+                    // Номер релизной сборки Android (карта R8); у отчётов с ПК, из веба и до 08.12 поля нет.
+                    str("mapId", manifest["build.mapId"])
                 }
             }
             str("created", manifest["created"])

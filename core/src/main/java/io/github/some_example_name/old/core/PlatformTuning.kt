@@ -38,6 +38,14 @@ object PlatformTuning {
      */
     var touchUiOverride: Boolean? = null
 
+    /**
+     * Номер релизной сборки Android (pg-map-id из classes.dex, см. BuildMapId) — для отчёта о баге: по нему находится
+     * mapping.txt именно этого APK. Ставит лаунчер Android из фонового потока после старта; null — ещё не прочитан, нет
+     * маркера (сборка без R8, ПК, веб) или нет доступа к APK. Только описание сборки: на мир не влияет.
+     */
+    @Volatile
+    var buildMapId: String? = null
+
     /** Основной ввод — палец (см. [touchUiOverride]). */
     val isTouchUi: Boolean
         get() = touchUiOverride ?: isMobile
