@@ -43,6 +43,9 @@
     // Открыто файлом с диска: ошибки чтения файлов ожидаемы, объяснение уже на экране загрузки
     // (loading.js) — ни панели поверх него, ни отчёта (08.12 такой отчёт ушёл на сервер зря).
     if (location.protocol === 'file:' && !forced) return;
+    // Графику сбросил браузер: всё, что упадёт следом, — его следствие. Экран с объяснением даёт
+    // loading.js, вместо краша уходит пометка context-lost (graphicsLost).
+    if (important && graphicsLost()) { onContextLost(); if (!forced) return; }
     // Ошибка — экран загрузки (loading.js) убрать: иначе круг крутился бы над упавшей игрой.
     if (important && window.genomeiaLoadingHide) window.genomeiaLoadingHide();
     if (important) scheduleReport(text);
@@ -56,23 +59,56 @@
   // тем же запросом, что игра (BugUploader: multipart «meta» + «bug»). Одна и та же ошибка — не
   // чаще раза в сутки, чтобы перезагрузки страницы не засыпали отчёты.
   var gameStarted = false, reportTimer = 0, firstError = '';
+
+  // ---- Сброс графики браузером (webglcontextlost) ----
+  // Видеокарта не справилась, браузер отнял у игры контекст WebGL (08.12, Linux, Chromium: «Debug shader
+  // compilation failed» с пустыми журналами). Событие приходит задачей позже, чем игра споткнулась о
+  // мёртвый контекст, поэтому при ошибке контекст проверяется и напрямую — но только когда игра уже
+  // создала свой: раньше getContext создал бы его сам, с чужими настройками.
+  var lostReported = false;
+  function graphicsLost() {
+    if (window.__genomeiaContextLost) return true;
+    if (!gameStarted) return false;
+    try {
+      var c = document.getElementById('canvas');
+      var gl = c && c.getContext && c.getContext('webgl2');
+      return !!(gl && gl.isContextLost && gl.isContextLost());
+    } catch (e) { return false; }
+  }
+  function onContextLost() {
+    if (window.genomeiaContextLost) window.genomeiaContextLost();
+    if (panel && !forced) panel.style.display = 'none';
+    if (lostReported) return;
+    lostReported = true;
+    stage('context-lost');
+    lines.push('WebGL: контекст потерян / context lost');
+    if (location.protocol !== 'file:') setTimeout(function () { sendReport('context-lost'); }, 1500);
+  }
+  document.addEventListener('webglcontextlost', function (e) {
+    if (e.target && e.target.isConnected) onContextLost();
+  }, true);
   function scheduleReport(text) {
     if (gameStarted || reportTimer) return;
     firstError = text;
     reportTimer = setTimeout(sendReport, 1500); // собрать и строки, пришедшие следом
   }
   /**
-   * [kind] — 'crash' (ошибка загрузки) или 'no-webgl2' (устройство без WebGL2: игра не запускалась,
-   * это пометка, а не падение). Повтор того же — не чаще раза в сутки, no-webgl2 — раза в неделю.
+   * [kind] — 'crash' (ошибка загрузки), 'no-webgl2' (устройство без WebGL2: игра не запускалась) или
+   * 'context-lost' (браузер сбросил графику игры). Последние два — пометки, а не падения. Повтор того же —
+   * не чаще раза в сутки, пометки — раза в неделю.
    */
   function sendReport(kind) {
     kind = typeof kind === 'string' ? kind : 'crash';
     var build = window.__GENOMEIA_BUILD || {};
     if (!build.uploadUrl || !window.FormData || !window.fetch) return;
     var noWebgl2 = kind === 'no-webgl2';
-    var signature = (build.commit || '') + '|' + (noWebgl2 ? 'no-webgl2' : firstError.slice(0, 200));
-    var storeKey = noWebgl2 ? 'genomeia.noWebgl2Report' : 'genomeia.loadReport';
-    var period = noWebgl2 ? 7 * 86400000 : 86400000;
+    var lost = kind === 'context-lost';
+    var noGc = kind === 'no-wasm-gc';
+    var note = noWebgl2 || lost || noGc;
+    var signature = (build.commit || '') + '|' + (note ? kind : firstError.slice(0, 200));
+    var storeKey = noWebgl2 ? 'genomeia.noWebgl2Report' : lost ? 'genomeia.contextLostReport'
+      : noGc ? 'genomeia.noWasmGcReport' : 'genomeia.loadReport';
+    var period = note ? 7 * 86400000 : 86400000;
     try {
       var sent = JSON.parse(localStorage.getItem(storeKey) || '{}');
       if (sent.sig === signature && Date.now() - sent.at < period) {
@@ -87,17 +123,21 @@
       platform: { type: 'WebGL', browser: navigator.userAgent },
       build: { commit: build.commit || '', branch: build.branch || '', dirty: !!build.dirty },
       description: noWebgl2 ? 'Нет WebGL2 — игра не запускалась (устройство или браузер не поддерживает)'
+        : lost ? 'Браузер сбросил графику игры (webglcontextlost) — видеокарта не справилась'
+        : noGc ? 'Нет WebAssembly GC — браузер слишком старый, игра не запускалась'
         : 'Ошибка загрузки веб-версии: ' + firstError.slice(0, 300)
     };
     var manifest = ['format=1', 'game=' + meta.game, 'kind=' + kind, 'source=web-loading', 'created=' + iso,
       'build.commit=' + meta.build.commit, 'build.branch=' + meta.build.branch, 'build.dirty=' + meta.build.dirty,
       'platform=WebGL', 'browser=' + navigator.userAgent, 'page=' + location.href.split('?')[0]].join('\n') + '\n';
-    var text = (noWebgl2 ? 'Нет WebGL2 — игра не запускалась' : 'Ошибка загрузки веб-версии (до запуска игры)') +
+    var text = (noWebgl2 ? 'Нет WebGL2 — игра не запускалась' : lost ? 'Браузер сбросил графику игры (webglcontextlost)'
+      : noGc ? 'Нет WebAssembly GC — игра не запускалась'
+      : 'Ошибка загрузки веб-версии (до запуска игры)') +
       '\n\n' + lines.join('\n') + '\n';
     var enc = new TextEncoder();
     var zip = makeZip([
       { name: 'manifest.properties', data: enc.encode(manifest) },
-      { name: noWebgl2 ? 'description.txt' : 'crash.txt', data: enc.encode(text) },
+      { name: note ? 'description.txt' : 'crash.txt', data: enc.encode(text) },
       { name: 'meta.json', data: enc.encode(JSON.stringify(meta)) }
     ]);
     var bug = new Uint8Array(12 + zip.length);
@@ -113,10 +153,10 @@
       if (ok) try { localStorage.setItem(storeKey, JSON.stringify({ sig: signature, at: Date.now() })); } catch (e) {}
       lines.push(ok ? 'Отчёт отправлен разработчику / report sent'
         : 'Отчёт не отправлен / report not sent: HTTP ' + r.status);
-      if (!noWebgl2 || forced) show(); // без WebGL2 игроку хватает текста экрана загрузки
+      if (!note || forced) show(); // при пометке игроку хватает текста экрана загрузки
     }).catch(function (e) {
       lines.push('Отчёт не отправлен / report not sent: ' + e);
-      if (noWebgl2 && !forced) return;
+      if (note && !forced) return;
       show();
     });
   }
@@ -175,9 +215,14 @@
     gc = typeof WebAssembly === 'object' &&
       WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 3, 1, 0x5f, 0]));
   } catch (e) { gc = false; }
-  add('WebAssembly GC: ' + (gc ? 'да / yes' : 'НЕТ / NO'), !gc);
-  if (!gc) add('Браузер не умеет WebAssembly GC: нужен Safari 18.2+, Chrome 119+ или Firefox 120+.\n' +
-    'This browser lacks WebAssembly GC: Safari 18.2+, Chrome 119+ or Firefox 120+ is required.', true);
+  // Без GC игру loading.js не запускает и объясняет игроку словами: это не падение, а пометка no-wasm-gc
+  // (08.12: старый браузер на Android присылал отчёт как о краше).
+  add('WebAssembly GC: ' + (gc ? 'да / yes' : 'НЕТ / NO'), false);
+  if (!gc) {
+    add('Браузер не умеет WebAssembly GC: нужен Safari 18.2+, Chrome 119+ или Firefox 120+.\n' +
+      'This browser lacks WebAssembly GC: Safari 18.2+, Chrome 119+ or Firefox 120+ is required.', false);
+    if (location.protocol !== 'file:') setTimeout(function () { sendReport('no-wasm-gc'); }, 0);
+  }
 
   try {
     var gl = window.__genomeiaNoWebgl2 ? null : document.createElement('canvas').getContext('webgl2');

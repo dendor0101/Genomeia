@@ -192,6 +192,13 @@ public class TeaVMLauncher {
             @Override
             protected void onError(Throwable error) {
                 super.onError(error);
+                // Графику сбросил браузер — падение лишь следствие: игроку экран «обновите страницу»
+                // (loading.js), разработчику — пометка context-lost от страницы (startup-diag.js), не краш.
+                // 08.12: «Debug shader compilation failed» с пустыми журналами на Linux, Chromium.
+                if (WebPage.contextLost()) {
+                    System.err.println("Genomeia: браузер сбросил графику игры (webglcontextlost) — отчёт о падении не отправляется");
+                    return;
+                }
                 CrashHandler.INSTANCE.reportStoppedGame(error, (ok, message) -> {
                     System.err.println(ok ? "Genomeia: отчёт о падении отправлен разработчику"
                         : "Genomeia: отчёт о падении не отправлен (" + message + "), игра пришлёт его при следующем запуске");
