@@ -171,7 +171,9 @@ tasks.register('retraceStack') {
       def wantCommit = manifest.getProperty('build.commit')
       def found = wantId ? all.findAll { it.name.endsWith("-${wantId}") }
                 : wantCommit ? all.findAll { it.name.startsWith(wantCommit.take(8)) } : all
-      if (found.size() == 1) dir = found[0]
+      // Один id карты — одна и та же карта (id — её хэш): пересборка без правок кода (другой versionCode, подпись) даёт
+      // новый каталог архива с тем же id, и брать из них можно любой.
+      if (found.size() == 1 || (wantId && found.size() > 1 && found.collect { it.name.substring(it.name.lastIndexOf('-') + 1) }.unique().size() == 1)) dir = found[-1]
       else {
         println "Подходящих сборок в ${archive}: ${found.size()}. Укажите -PmapId=… или -PmapDir=…:"
         (found ?: all).each { println "  ${it.name}" }
