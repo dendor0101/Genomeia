@@ -12,8 +12,11 @@ import io.github.some_example_name.old.core.ui.dp
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.floor
+import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -215,7 +218,8 @@ class FormulaGraph(private val font: BitmapFont) : Widget() {
 
     private fun format(v: Float): String = when {
         v.isNaN() -> "NaN"
-        abs(v) >= 1e4f -> String.format(Locale.ROOT, "%.2e", v)
+        v.isInfinite() -> if (v > 0f) "Infinity" else "-Infinity"
+        abs(v) >= 1e4f -> formatScientific(v)
         else -> String.format(Locale.ROOT, "%.2f", v)
     }
 
@@ -232,4 +236,25 @@ class FormulaGraph(private val font: BitmapFont) : Widget() {
         val MARKER_LINE = Color(0.95f, 0.45f, 0.35f, 0.7f)
         val LABEL = Color(0.65f, 0.62f, 0.56f, 1f)
     }
+}
+
+/**
+ * То же, что "%.2e" (1.23e+04), но без %e: Formatter веба (TeaVM) его не знает и бросал
+ * исключение посреди отрисовки — вкладка «Формулы» в браузере оставалась чёрной (28.11).
+ * Совпадение с %e на ПК проверяет FormulaGraphFormatTest. Только подпись графика, на мир
+ * не влияет, поэтому log10 здесь можно.
+ */
+internal fun formatScientific(v: Float): String {
+    val a = abs(v.toDouble())
+    var exp = floor(log10(a)).toInt()
+    var mantissa = String.format(Locale.ROOT, "%.2f", a / 10.0.pow(exp))
+    // 9.996e4 округляется до «10.00» — переносим в порядок, как делает %e.
+    if (mantissa.startsWith("10")) {
+        exp++
+        mantissa = String.format(Locale.ROOT, "%.2f", a / 10.0.pow(exp))
+    }
+    val sign = if (v < 0f) "-" else ""
+    val expSign = if (exp < 0) "-" else "+"
+    val expDigits = abs(exp).toString().padStart(2, '0')
+    return "$sign${mantissa}e$expSign$expDigits"
 }

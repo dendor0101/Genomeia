@@ -1,14 +1,11 @@
 package io.github.some_example_name.teavm
 
-import  io.github.some_example_name.old.core.FileProvider
-import io.github.some_example_name.old.systems.simulation.SimulationSystem
+import io.github.some_example_name.old.core.FileProvider
 import java.io.File
 
 class WebFileProvider : FileProvider {
-    override fun getGenomeFile(fileName: String): File {
-        val baseDir = getJarDir()
-        return File(baseDir, fileName)
-    }
+    /** В браузере нет каталога с jar: геномы лежат в локальном хранилище (Gdx.files.local). */
+    override fun getGenomeFile(fileName: String): File = File(fileName)
 
     override fun exportGenome(fileName: String) {
 
@@ -37,17 +34,6 @@ class WebFileProvider : FileProvider {
     ) {
         val saved = runCatching { WebFilePicker.save(suggestedName, content) }.isSuccess
         callback(saved, suggestedName)
-    }
-
-    private fun getJarDir(): File {
-        return try {
-            val path: String = SimulationSystem::class.java.protectionDomain.codeSource.location
-                .toURI().path
-            val jarFile = File(path)
-            if (jarFile.isDirectory) jarFile else jarFile.parentFile
-        } catch (e: Exception) {
-            File(System.getProperty("user.dir"))
-        }
     }
 }
 

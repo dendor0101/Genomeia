@@ -38,6 +38,9 @@ internal class BugUploadBody(meta: String, bug: FileHandle) {
 
     fun openStream(): InputStream = ByteArrayInputStream(content)
 
+    /** Тело целиком — для отправки не через Gdx.net (веб, HostServices.postBytes). */
+    fun bytes(): ByteArray = content
+
     private companion object {
         const val MAX_FILE_BYTES = 100L * 1024 * 1024
     }

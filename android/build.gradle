@@ -125,6 +125,8 @@ dependencies {
   implementation 'androidx.core:core:1.13.1'
 
   implementation project(':core')
+  // Многопоточность игры (пул воркеров, поток симуляции): Threads.install() в лаунчере до MyGame.
+  implementation project(':threads')
 
   natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-arm64-v8a"
   natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-armeabi-v7a"

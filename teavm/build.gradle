@@ -14,8 +14,20 @@ java.sourceCompatibility = "21"
 
 dependencies {
   implementation "com.github.xpenatan.gdx-teavm:backend-web:$gdxTeaVMVersion"
+  // Шрифты игры (Rubik) генерирует FreeType; в браузере он свой — FreeType, собранный в JS/wasm.
+  implementation "com.github.xpenatan.gdx-teavm:gdx-freetype-teavm:$gdxTeaVMVersion"
   implementation project(':core')
+  // Только ради подмен в emu/genomeia/physics (типы в сигнатурах подменяемых методов).
+  implementation project(':physics')
+  // :threads сюда НЕ подключается: в браузере один поток (core/threads, Threading).
 
+  // Сверка переноса fdlibm (StrictMath веба) с настоящим StrictMath на JVM: gradlew :teavm:test
+  testImplementation "junit:junit:4.13.2"
+}
+
+test {
+  useJUnit()
+  testLogging { events "failed" }
 }
 
 tasks.register("runRelease", JavaExec) {
@@ -51,6 +63,26 @@ tasks.register("buildDebug", JavaExec) {
   mainClass.set(project.mainClassName)
   setClasspath(sourceSets.main.runtimeClasspath)
   args += ["debug"]
+}
+
+// По умолчанию веб собирается в WebAssembly (побитово с ПК, см. TeaVMBuilder); -Pjs — в JavaScript.
+tasks.withType(JavaExec).configureEach {
+  if (project.hasProperty('js')) args += ['js']
+  // -Pnames — релиз с именами функций: тот же код, но стек ошибки читается (см. docs/web.md).
+  if (project.hasProperty('names')) args += ['names']
+}
+
+// Архив для itch.io (или любого статического хостинга): index.html в корне архива.
+// gradlew :teavm:webZip → teavm/build/genomeia-web.zip
+tasks.register('webZip', Zip) {
+  group = 'build'
+  description = 'Собирает веб-версию (WebAssembly) и пакует её для itch.io'
+  dependsOn buildRelease
+  from(layout.buildDirectory.dir('dist/webapp')) {
+    exclude 'WEB-INF/**'
+  }
+  archiveFileName = 'genomeia-web.zip'
+  destinationDirectory = layout.buildDirectory
 }
 
 // For backwards compatibility with the earlier run and build tasks.

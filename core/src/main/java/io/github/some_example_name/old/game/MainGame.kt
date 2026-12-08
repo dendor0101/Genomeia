@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.game
 
+import io.github.some_example_name.old.core.FormFactor
 import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.core.ui.BOLD_CHARS
 import io.github.some_example_name.old.core.ui.CjkWrapFontData
@@ -46,6 +47,7 @@ import io.github.some_example_name.old.features.settings.GlobalSettings.MUSIC_VO
 import io.github.some_example_name.old.features.settings.UserPreferences
 import io.github.some_example_name.old.core.FileDropTarget
 import io.github.some_example_name.old.core.FileProvider
+import io.github.some_example_name.old.core.LateAssets
 import io.github.some_example_name.old.features.menu.MenuScreen
 import io.github.some_example_name.old.features.menu.RatePrompt
 import io.github.some_example_name.old.journal.SessionAttachments
@@ -108,7 +110,8 @@ class MyGame(
         val generator = FreeTypeFontGenerator(Gdx.files.internal("fonts/GenomeiaSans.ttf"))
         fontGenerator = generator
         val minGenSize = 15
-        val mobile = Gdx.app.type == Application.ApplicationType.Android
+        // Android или браузер на телефоне (FormFactor): в вебе тип приложения всегда WebGL.
+        val mobile = FormFactor.isAndroidLike
         // Не ниже 1 — как у отступов и кнопок (uiDensity), иначе шрифт и рамка в разном масштабе.
         val fontDensity = uiDensity
 
@@ -196,6 +199,7 @@ class MyGame(
             trackQueue.add(0, FIRST_LAUNCH_TRACK)
         }
         playNextTrack()
+        trackFiles.forEach(LateAssets::request)
         BugSession.afterContainers()
         setScreen(MenuScreen())
         BugSession.afterFirstScreen()
@@ -272,7 +276,11 @@ class MyGame(
     private fun playNextTrack() {
         if (trackQueue.isEmpty()) shuffleTracks()
 
-        val nextTrack = trackQueue.removeAt(0)
+        // В вебе до старта скачан только FIRST_LAUNCH_TRACK, остальные докачиваются (LateAssets):
+        // ещё не скачанный трек пропускается в очереди, пока не будет готов. На ПК и телефоне готовы все.
+        val ready = trackQueue.indexOfFirst(LateAssets::isReady)
+        if (ready < 0) trackQueue.add(0, FIRST_LAUNCH_TRACK)
+        val nextTrack = trackQueue.removeAt(maxOf(ready, 0))
         currentMusic = Gdx.audio.newMusic(Gdx.files.internal(nextTrack))
         currentMusic.volume = MUSIC_VOLUME / 100f
         currentMusic.isLooping = false
@@ -316,19 +324,19 @@ class MyGame(
 
 fun MyGame.applyCustomFont(button: VisTextButton) {
     val newStyle = VisTextButtonStyle(button.style as VisTextButtonStyle)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     button.style = newStyle
 }
 
 fun MyGame.applyCustomFont(scrollableTextArea: ScrollableTextArea) {
     val newStyle = VisTextField.VisTextFieldStyle(scrollableTextArea.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     scrollableTextArea.style = newStyle
 }
 
 fun MyGame.applyCustomFont(selectBox: VisSelectBox<String>) {
     val newStyle = SelectBox.SelectBoxStyle(selectBox.style as SelectBox.SelectBoxStyle)
-    val font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    val font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     newStyle.font = font
     newStyle.listStyle.font = font
     selectBox.style = newStyle
@@ -337,55 +345,55 @@ fun MyGame.applyCustomFont(selectBox: VisSelectBox<String>) {
 
 fun MyGame.applyCustomFont(button: VisTextField) {
     val newStyle = VisTextField.VisTextFieldStyle(button.style as VisTextField.VisTextFieldStyle)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     button.style = newStyle
 }
 
 fun MyGame.applyCustomFont(button: VisValidatableTextField) {
     val newStyle = VisTextField.VisTextFieldStyle(button.style as VisTextField.VisTextFieldStyle)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     button.style = newStyle
 }
 
 fun MyGame.applyCustomFont(label: VisLabel) {
     val newStyle = Label.LabelStyle(label.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.largeFont else this.extraLargeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.largeFont else this.extraLargeFont
     label.style = newStyle
 }
 
 fun MyGame.applyCustomFontMedium(label: VisLabel) {
     val newStyle = Label.LabelStyle(label.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     label.style = newStyle
 }
 
 fun MyGame.applyCustomFontSmall(label: VisLabel) {
     val newStyle = Label.LabelStyle(label.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.smallFont else this.mediumFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.smallFont else this.mediumFont
     label.style = newStyle
 }
 
 fun MyGame.applyCustomFontMedium(label: Label) {
     val newStyle = Label.LabelStyle(label.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.mediumFont else this.largeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.mediumFont else this.largeFont
     label.style = newStyle
 }
 
 fun MyGame.applyCustomFontLarge(label: Label) {
     val newStyle = Label.LabelStyle(label.style)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.largeFont else this.extraLargeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.largeFont else this.extraLargeFont
     label.style = newStyle
 }
 
 fun MyGame.applyCustomFont(radioButton: VisRadioButton) {
     val newStyle = VisCheckBoxStyle(radioButton.style as VisCheckBoxStyle)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.largeFont else this.extraLargeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.largeFont else this.extraLargeFont
     radioButton.style = newStyle
 }
 
 
 fun MyGame.applyCustomFont(radioButton: VisCheckBox) {
     val newStyle = VisCheckBoxStyle(radioButton.style as VisCheckBoxStyle)
-    newStyle.font = if (Gdx.app.type == Application.ApplicationType.Android) this.largeFont else this.extraLargeFont
+    newStyle.font = if (FormFactor.isAndroidLike) this.largeFont else this.extraLargeFont
     radioButton.style = newStyle
 }

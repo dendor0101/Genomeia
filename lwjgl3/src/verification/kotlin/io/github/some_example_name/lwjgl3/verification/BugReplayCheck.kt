@@ -73,6 +73,8 @@ import kotlin.system.exitProcess
  * Ненулевой код — регрессия: повтор разошёлся с записью.
  */
 fun main(args: Array<String>) {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     val phase = args.firstOrNull() ?: "record"
     val pathFile = File(System.getProperty("bugReplayCheck.dir", "lwjgl3/build/bugReplayCheck"), "last-bug.txt")
 

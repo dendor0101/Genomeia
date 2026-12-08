@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.FormFactor
 import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx

@@ -1,5 +1,6 @@
 package io.github.some_example_name.render
 
+import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Mesh
 import com.badlogic.gdx.graphics.Pixmap
@@ -7,6 +8,7 @@ import com.badlogic.gdx.graphics.Texture
 import com.badlogic.gdx.graphics.VertexAttribute
 import com.badlogic.gdx.graphics.VertexAttributes
 import com.badlogic.gdx.graphics.glutils.FrameBuffer
+import com.badlogic.gdx.graphics.glutils.GLFrameBuffer
 import com.badlogic.gdx.graphics.glutils.ShaderProgram
 import com.badlogic.gdx.math.Matrix4
 import io.github.some_example_name.render.components.CellGeometry
@@ -112,8 +114,22 @@ class WorldRenderer(
      * становится пакованной D24S8 вместо отдельного D16, то есть заодно точнее; лишняя
      * память — два байта на пиксель.
      */
+    /**
+     * Буфер сцены с глубиной и трафаретом (Nostalgic). В браузере — совмещённый буфер
+     * DEPTH24_STENCIL8: отдельные глубина и трафарет WebGL2 не принимает (FRAMEBUFFER_UNSUPPORTED),
+     * а запасной вариант libGDX ищет расширение GL_OES_packed_depth_stencil, которого в WebGL2 нет —
+     * там это ядро. Без этого переключение на Nostalgic в вебе роняло игру (29.11). ПК и телефоны
+     * не трогаем: у них прежний буфер.
+     */
     private fun createSceneFbo(width: Int, height: Int): FrameBuffer =
-        FrameBuffer(Pixmap.Format.RGBA8888, width, height, true, true)
+        if (Gdx.app.type == Application.ApplicationType.WebGL) {
+            GLFrameBuffer.FrameBufferBuilder(width, height)
+                .addBasicColorTextureAttachment(Pixmap.Format.RGBA8888)
+                .addBasicStencilDepthPackedRenderBuffer()
+                .build()
+        } else {
+            FrameBuffer(Pixmap.Format.RGBA8888, width, height, true, true)
+        }
 
     fun resize(width: Int, height: Int) {
         val safeW = width.coerceAtLeast(1)

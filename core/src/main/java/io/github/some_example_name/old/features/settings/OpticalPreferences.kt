@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.settings
 
+import io.github.some_example_name.old.core.flushSafely
 import com.badlogic.gdx.Preferences
 import io.github.some_example_name.render.microscope.MicroscopeSettings
 import io.github.some_example_name.render.microscope.OpticalParameter
@@ -30,7 +31,7 @@ internal class OpticalPreferences(private val storage:()->Preferences,private va
         }
         if(migrate){
             for(parameter in OpticalParameter.entries)p.putFloat(keys[parameter.ordinal],parameter.get(result))
-            p.putFloat("microscope.migrated",1f);p.flush()
+            p.putFloat("microscope.migrated",1f);p.flushSafely()
         }
         return result
     }
@@ -45,6 +46,6 @@ internal class OpticalPreferences(private val storage:()->Preferences,private va
         if(replay()||!dirty)return
         if(delta.isFinite()&&delta>0f)delay-=delta
         if(!force&&delay>0f)return
-        storage().flush();dirty=false
+        storage().flushSafely();dirty=false
     }
 }

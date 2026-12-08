@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.menu
 
+import io.github.some_example_name.old.core.flushSafely
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.Preferences
 import io.github.some_example_name.old.bug.BugReplay
@@ -91,7 +92,7 @@ private class GdxRatePromptStore(private val prefs: Preferences) : RatePromptSto
         get() = prefs.getBoolean(RATED, false)
         set(value) { prefs.putBoolean(RATED, value) }
 
-    override fun flush() = prefs.flush()
+    override fun flush() { prefs.flushSafely() }
 
     private companion object {
         const val PLAY_SECONDS = "play_seconds_since_report"

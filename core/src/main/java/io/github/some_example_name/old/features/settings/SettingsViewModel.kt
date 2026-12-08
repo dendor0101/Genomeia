@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.settings
 
+import io.github.some_example_name.old.core.localeOfTag
 import io.github.some_example_name.render.RenderMode
 
 import io.github.some_example_name.old.commands.GameCommand
@@ -139,7 +140,7 @@ class SettingsViewModel {
 
             is SettingsIntent.SetLanguage -> {
                 GlobalSettings.currentLanguageTag = intent.languageTag
-                DIGameGlobalContainer.setLanguage(Locale.forLanguageTag(intent.languageTag))
+                DIGameGlobalContainer.setLanguage(localeOfTag(intent.languageTag))
                 UserPreferences.save()
                 onLanguageChanged?.invoke()
             }

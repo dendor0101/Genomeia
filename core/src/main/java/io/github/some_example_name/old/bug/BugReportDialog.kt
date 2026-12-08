@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.bug
 
+import io.github.some_example_name.old.core.FormFactor
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
@@ -196,7 +197,7 @@ class BugReportDialog(
         visTable({ growX() }) {
             defaults().pad(4.dp()).growX().uniformX()
             visTextButton(bundle.get("bug.pasteImage"), onClick = { pasteImage() })
-            val isPhone = Gdx.app.type == Application.ApplicationType.Android
+            val isPhone = FormFactor.isAndroidLike
             visTextButton(bundle.get(if (isPhone) "bug.pickImagePhone" else "bug.pickImage"), onClick = { pickImage() })
         }
         row()
@@ -262,7 +263,7 @@ class BugReportDialog(
             defaults().pad(4.dp()).growX().uniformX()
             visTextButton(bundle.get("bug.save"), onClick = { save() })
 
-            val isPhone = Gdx.app.type == Application.ApplicationType.Android
+            val isPhone = FormFactor.isAndroidLike
             visTextButton(bundle.get(if (isPhone) "bug.share" else "bug.openFolder"), onClick = { share() })
             row()
 
@@ -426,7 +427,7 @@ class BugReportDialog(
 
     private fun upload(draft: ReportDraft, done: (Boolean, String) -> Unit) {
         try {
-            BugUploader.upload(prepare(draft), done)
+            BugUploader.upload(prepare(draft), onResult = done)
         } catch (e: Exception) {
             done(false, e.message ?: e::class.java.simpleName)
         }

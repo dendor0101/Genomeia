@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.core.ui
 
+import io.github.some_example_name.old.core.FormFactor
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color

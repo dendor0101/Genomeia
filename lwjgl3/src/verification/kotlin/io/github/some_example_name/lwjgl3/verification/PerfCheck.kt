@@ -43,6 +43,8 @@ import kotlin.system.exitProcess
  * пересоздавать после смены формата сущностей или мира физики (удалить файл).
  */
 fun main() {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     System.getProperty("perf.workers")?.toIntOrNull()?.let { PlatformTuning.performanceCoreCount = it }
     val config = Lwjgl3ApplicationConfiguration().apply {
         setTitle("Genomeia — замер производительности")

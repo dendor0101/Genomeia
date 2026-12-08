@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.settings
 
+import io.github.some_example_name.old.core.localeOfTag
 import java.util.Locale
 
 /**
@@ -11,7 +12,9 @@ import java.util.Locale
  * «简体中文». Игрок ищет свой язык глазами, поэтому подпись — на этом самом языке.
  */
 class GameLanguage(val tag: String, val nativeName: String) {
-    val locale: Locale get() = Locale.forLanguageTag(tag)
+    // localeOfTag, а не Locale.forLanguageTag: его нет в браузерной библиотеке TeaVM
+    // (LanguageTagsTest сверяет, что на тегах игры результат тот же).
+    val locale: Locale get() = localeOfTag(tag)
 
     /** Имя файла перевода внутри assets. Английский — корневой файл без суффикса. */
     val bundleFile: String get() = if (tag == "en") "$BUNDLE.properties" else "${BUNDLE}_$tag.properties"

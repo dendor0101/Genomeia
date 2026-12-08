@@ -16,7 +16,13 @@
 - «Запусти» = запустить игру или стенд в фоне, чтобы пользователь посмотрел сам.
 
 ## Модули и архитектура
-Зависимости строго в одну сторону: платформы → `:core` → `:render`.
+Зависимости строго в одну сторону: платформы → `:threads` → `:core` → `:render`.
+- `:threads` — вся многопоточность игры: пул воркеров (`ParallelExecutor`), поток симуляции с
+  замком тика, межпоточная очередь команд. Подключают лаунчеры ПК, Android, iOS (`Threads.install()`,
+  на ПК — `DesktopPlatform.install()` в каждом `main`). В `:core` — только договоры `core/threads`
+  (`StageExecutor`, `SimulationLoop`, `Threading`) и однопоточные версии: веб (`:teavm`) потоков
+  не имеет. В `:core` не заводить потоки, `ReentrantLock`, `AtomicIntegerArray`, `LockSupport`,
+  `wait/notify`; JVM-only API (`getProtectionDomain`, `System.exit`) — через `HostServices`.
 - `:render` — весь код, который говорит с GPU (шейдеры в `assets/shaders`). Про клетки и
   симуляцию не знает: зависимости на `:core` нет и не будет. Стенд — `:render:renderLab`.
 - `:core`, пакет `io.github.some_example_name.old` (имя историческое, попутно не переименовывать):
@@ -54,6 +60,9 @@
 - Открытый риск: `Math.sin/cos/atan2/exp/pow` (и обёртки `kotlin.math`) могут отличаться
   на 1 ulp между платформами (ПК ↔ Android). В новом коде симуляции брать `StrictMath` или
   табличные `MathUtils.sin/cos`. `sqrt` и арифметика `+ - * /` детерминированы.
+- Веб (`docs/web.md`) повторяет `.bug` с ПК побитово. В симуляции не брать `java.util.Random`
+  (в TeaVM другой `nextInt(bound)`; есть `PortableRandom`) и `Locale.forLanguageTag` (`localeOfTag`);
+  новая функция `StrictMath`/`Math` — в `FdLibm` веба вместе с проверкой в `FdLibmTest`.
 
 ## Все действия игрока — через команды
 Полное правило — в `commands/GameCommand.kt`. Коротко:
@@ -177,7 +186,9 @@
 ## Сборка, запуск, проверки
 JDK 21. Если `JAVA_HOME` не задан — взять JBR из Android Studio.
 - Быстрая проверка после любой правки:
-  `./gradlew -q :core:compileKotlin :render:compileKotlin :render:compileLabKotlin :lwjgl3:compileKotlin :core:test :render:test`
+  `./gradlew -q :core:compileKotlin :render:compileKotlin :threads:compileKotlin :lwjgl3:compileKotlin :lwjgl3:compileLabKotlin :core:test :render:test :teavm:test`
+- Тронул то, что идёт в браузер (`:core`, `:physics`), → `:teavm:buildRelease` (ошибка TeaVM —
+  неподдерживаемый в браузере API) и повтор `.bug` в браузере (`docs/web.md`).
 - Тронул симуляцию, команды или журнал → `:lwjgl3:bugReplayCheck`
   (опции `-Pworkers=N -PgrowTicks=3000 -PspawnGrid=4 -PhashPeriod=1`).
 - Тронул сущности или сохранение → `:lwjgl3:saveRoundTrip`; генерацию карт → `:lwjgl3:worldSpecCheck`.

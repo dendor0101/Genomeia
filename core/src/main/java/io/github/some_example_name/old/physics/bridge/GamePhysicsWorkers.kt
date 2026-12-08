@@ -1,6 +1,6 @@
 package io.github.some_example_name.old.physics.bridge
 
-import io.github.some_example_name.old.systems.simulation.ParallelExecutor
+import io.github.some_example_name.old.core.threads.StageJob
 import io.github.some_example_name.old.systems.simulation.Phase
 import io.github.some_example_name.old.systems.simulation.ThreadManager
 import io.github.some_example_name.physics.PhysicsJob
@@ -20,7 +20,7 @@ import io.github.some_example_name.physics.PhysicsWorkers
  */
 class GamePhysicsWorkers(private val threads: ThreadManager) : PhysicsWorkers {
     private var job: PhysicsJob? = null
-    private val chunk = ParallelExecutor.ChunkJob { c, w -> job!!.run(c, w) }
+    private val chunk = StageJob { c, w -> job!!.run(c, w) }
 
     override val count: Int get() = threads.executor.workerCount
 

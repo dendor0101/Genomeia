@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.core.ui
 
+import io.github.some_example_name.old.core.FormFactor
 import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.scenes.scene2d.InputEvent
@@ -28,7 +29,7 @@ fun VisWindow.setupTitleSize(game: MyGame) {
     titleTable.padTop(5f * d).padBottom(5f * d)
 
     val closeButton = titleTable.children.last() as? VisImageButton ?: return
-    val closeBtnSize = if (Gdx.app.type == Application.ApplicationType.Android) 48f else 32f
+    val closeBtnSize = if (FormFactor.isAndroidLike) 48f else 32f
     closeButton.image.setScaling(Scaling.fit)
     closeButton.imageCell.size(closeBtnSize * d * 0.75f)
     titleTable.getCell(closeButton).size(closeBtnSize * d, closeBtnSize * d)

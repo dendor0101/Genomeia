@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.features.simulation
 
+import io.github.some_example_name.old.core.FormFactor
 import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.features.settings.UserPreferences
 import com.badlogic.gdx.Application
@@ -494,7 +495,7 @@ class SimulationScreen(
         // иначе «в» в описании бага — это клавиша D, а «н» — Y. Нажатые клавиши при этом
         // отпускаются, чтобы не залипли.
         val typing = KeyboardFocus.isTyping(stage)
-        if (Gdx.app.type == Application.ApplicationType.Desktop) {
+        if (FormFactor.isDesktopLike) {
             for (i in ControllerKeys.KEY_CODES.indices) {
                 val pressed = !typing && Gdx.input.isKeyPressed(ControllerKeys.KEY_CODES[i])
                 if (pressed != keyboardKeys[i]) {
@@ -503,6 +504,10 @@ class SimulationScreen(
                 }
             }
         }
+
+        // Без своего потока симуляции (веб) тики, которым пришло время, идут здесь: после
+        // ввода этого кадра и до рисования. С потоком — ничего не делает.
+        simulationSystem.frame()
 
         // Фон здесь не важен ни в одном режиме: реалистичный закрывает экран постпроцессом,
         // а отладочный и ностальгический рисуют свой фон сами — он часть их рисунка.

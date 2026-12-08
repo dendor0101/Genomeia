@@ -18,7 +18,7 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer.game
 import io.github.some_example_name.old.core.ui.STYLE_BEIGE
 import io.github.some_example_name.old.core.ui.makeSmoothStyledNP
 import io.github.some_example_name.old.core.ui.uiDensity
-import java.util.Locale
+import io.github.some_example_name.old.core.localeOfTag
 
 /**
  * Ссылка на сообщество игры в левом нижнем углу меню: русскоязычным — Telegram, остальным — Discord
@@ -39,8 +39,9 @@ internal object CommunityLink {
     /** Языки, которым показываем Telegram. Тег настройки бывает и с регионом («ru-RU»): сравнивается только язык. */
     private val TELEGRAM_LANGUAGES = setOf("ru", "sah")
 
+    // localeOfTag, а не Locale.forLanguageTag: его нет в браузерной библиотеке TeaVM.
     fun forLanguage(languageTag: String): String =
-        if (Locale.forLanguageTag(languageTag).language in TELEGRAM_LANGUAGES) TELEGRAM else DISCORD
+        if (localeOfTag(languageTag).language in TELEGRAM_LANGUAGES) TELEGRAM else DISCORD
 
     fun url(service: String): String? = when (service) {
         TELEGRAM -> TELEGRAM_URL
