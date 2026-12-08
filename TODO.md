@@ -101,6 +101,38 @@
   показывает `web.loading.noWasmGc` на 15 языках, код игры не качается; вместо краша — пометка `no-wasm-gc` раз в
   неделю. Проверено в безголовом Chrome с подменённой `WebAssembly.validate`. В китайском «браузер» — 网页 (как в
   noWebgl2): 浏 нет в шрифте (I18nBundleCompletenessTest).
+- [x] **«dereferencing a null pointer» после ухода со страницы** (08.12, itch.io, сборка itch-6 c11e97e8, Windows
+  Chrome 158, отчёт загрузки): на pagehide gdx-teavm выгружает игру и обнуляет слушатель, а его обработчик
+  visibilitychange (WebApplication 1.5.6) зовёт у него pause()/resume() без проверки. Теперь loading.js после pagehide
+  не пропускает visibilitychange (перехват на window в фазе захвата), а вернувшуюся из кэша страниц страницу
+  перезагружает. Проверено в безголовом Chrome: синтетические pagehide + visibilitychange — у itch-6 две ошибки ровно
+  как в отчёте, у новой сборки ошибок обработчика нет. Остаётся ошибка покадровой отрисовки после синтетического
+  pagehide (страница в тесте продолжает рисовать — в настоящем браузере после pagehide она заморожена/выгружается).
+- [x] **Мир падал «Frame buffer couldn't be constructed: incomplete attachment»** (08.12, itch-6 c11e97e8, Firefox на
+  Windows 2560×1440, два отчёта — второй тот же краш, повторно отправленный при следующем запуске): буферы микроскопа
+  RGBA32F рисуемы только с EXT_color_buffer_float. Теперь веб-лаунчер ставит `PlatformTuning.microscopeSupported` по
+  расширениям браузера, и без него `RenderSystem` рисует мир, меню и превью отладочным видом; на случай другой
+  причины `WorldRenderer` ловит неполный буфер микроскопа (`microscopeFailed`) — кадр пропускается, дальше отладочный
+  вид. Проверено в безголовом Chrome с отключённым EXT_color_buffer_float: itch-6 падает уже в меню «Microscope FBO
+  incomplete … [0x8814]», новая сборка — меню и мир (отладочный вид, 30 UPS) без краша. Не проверено в самом Firefox.
+- [x] **Обрыв связи при скачивании кода игры уходил отчётом о падении** (09.12, itch-6, Edge 158 на Windows:
+  «unhandled: TypeError: network error» — так Chrome отклоняет чтение тела ответа при оборванном соединении). Теперь
+  loading.js качает app.wasm заново до двух раз, а без связи показывает `web.loading.stalled` и ставит
+  `__genomeiaNetworkFailed` — startup-diag.js не шлёт отчёт. Там же: у отклонённого промиса в отчёт идёт текст ошибки
+  вместе со стеком (в Firefox стек без текста — отчёт с Windows ARM пришёл без причины). Проверено в безголовом
+  Chrome с подменённым fetch: itch-6 — та же ошибка и отчёт; новая сборка после одного обрыва доходит до меню, при
+  постоянном — «Загрузка остановилась…», отчёта нет.
+- [x] **Игра падала при старте, если браузер закрыл хранилище** (09.12, itch-6, Firefox 161 на Windows ARM: стек ведёт
+  в `TeaVMLauncher.main` → `WebStorage.loadAll`, сборка `-Pnames`). Когда закрыты куки сторонних сайтов (itch.io
+  показывает игру во фрейме с другого адреса), `indexedDB.open` бросает SecurityError сразу, а не через onerror.
+  Теперь loading.js оборачивает `indexedDB.open` (ошибка — событием, так её ждут и наш `WebStorage`, и `LocalDBStorage`
+  gdx-teavm), а закрытый `localStorage` подменяет хранилищем в памяти (на нём настройки gdx-teavm); строки об IndexedDB
+  в startup-diag.js — сведения, а не падение. Игра идёт без сохранения. Проверено в безголовом Chrome с подменой: itch-6
+  падает «The operation is insecure» с отчётом; новая сборка доходит до меню без отчёта — и с закрытым localStorage.
+  Не проверено в самом Firefox.
+- [ ] **«Загрузка остановилась» в фоновой вкладке** (08.12, нашёл BUILD на itch.io): пока вкладка в фоне, браузер
+  тормозит загрузку, а сторож зависания (30 с без байт) принимает это за обрыв сети. Не считать время, пока
+  `document.hidden`. Ждёт решения автора, кто чинит.
 - [ ] **Краш в меню: «Debug shader compilation failed: Vertex shader null Fragment shader: null»** (отчёт
   `genomeia-20261208-180338-3a96da3e86c9-crash.bug`, сборка a57522c5, Linux, Chromium WebGL 2.0, fr-FR, 1774×846,
   сразу после старта, без действий игрока). В журнале: «WebShaderWarmup: … 0 из 5» — у браузера нет

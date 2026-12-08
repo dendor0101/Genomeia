@@ -97,7 +97,7 @@ public class TeaVMLauncher {
                 restored[0]++;
             },
             error -> {
-                if (error != null) System.err.println("файлы игрока не загружены, сохранения не будет: " + error);
+                if (error != null) System.err.println("IndexedDB: файлы игрока не загружены, сохранения не будет: " + error);
                 else System.out.println("файлов игрока восстановлено: " + restored[0]);
                 dropSentCrashes();
                 afterStorage();
@@ -223,7 +223,11 @@ public class TeaVMLauncher {
         public void create() {
             Gdx.files = new WebGameFiles(Gdx.files);
             Gdx.app.setApplicationLogger(new WebConsole.Logger());
-            Gdx.app.log("Web", "расширения WebGL2: " + WebGlExtensions.enable("canvas"));
+            String extensions = WebGlExtensions.enable("canvas");
+            Gdx.app.log("Web", "расширения WebGL2: " + extensions);
+            // Без EXT_color_buffer_float буферы микроскопа (RGBA32F) не рисуемы — мир вместо него в отладочном виде
+            // (08.12, Firefox на Windows падал в мире «incomplete attachment»). См. PlatformTuning.microscopeSupported.
+            PlatformTuning.INSTANCE.setMicroscopeSupported(extensions.contains("EXT_color_buffer_float"));
             LateAssets.INSTANCE.setSource(new WebLateAssets());
             game.create();
             WebTextInput.install();
