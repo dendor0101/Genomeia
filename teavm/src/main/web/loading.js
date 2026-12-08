@@ -140,6 +140,9 @@
 
   var root, bar, msg;
   function build() {
+    // Убрать экран велели раньше, чем появился <body> (ошибка в скрипте из <head>): не создавать его вовсе —
+    // иначе «Загрузка…» висела бы поверх игры навсегда (hide без root ничего не убирает; 09.12).
+    if (finished) return;
     root = document.createElement('div');
     root.id = 'genomeia-loading';
     root.innerHTML = '<div class="t">GENOMEIA</div><div class="s"></div><div class="b"><i></i></div><div class="m"></div>';
