@@ -436,7 +436,18 @@ internal fun BodyState.noteSleepContacts(ct: BoundaryContacts): Boolean {
         val sleeper = if (si) i else j
         if (isFixed(sleeper)) continue
         val dx = px[mover] - tickJitterX[mover]; val dy = py[mover] - tickJitterY[mover]
-        val limit2 = if (cellHomeCompliance.size > sleeper && cellHomeCompliance[sleeper] > 0.0f) ground2 else wake2
+        // СПЯЩУЮ ЧАСТИЦУ (еду, вещество) БУДИТ ЛЮБОЕ КАСАНИЕ ТКАНИ ОРГАНИЗМА. Порог сдвига нужен, чтобы соседи, лежащие
+        // вплотную, не будили друг друга дребезгом без конца, но у толкающего организма сдвига нет: его останавливает
+        // сама спящая частица — она для него неподвижная стена. Организм упирался в уснувшую еду и стоял, пока её не
+        // выбьет удар (отчёт 05ff14a7525e, 08.12.2026: «еда зависла и стала преградой до сильного удара по ней»; в
+        // записи 57 тыс. касаний одной частицы со сдвигом организма меньше 0.001 связи при пороге 0.02). Частица о
+        // частицу и организм о организм — с прежним порогом. Цена: частица, которой касается бодрствующий организм,
+        // не спит — одна частица на касание.
+        val limit2 = when {
+            cellHomeCompliance.size > sleeper && cellHomeCompliance[sleeper] > 0.0f -> ground2
+            isFree[sleeper] && !isFree[mover] -> -1.0f
+            else -> wake2
+        }
         if (dx * dx + dy * dy > limit2) { if (islandRun != null) islandAbort(); s.requestWake(sleeper); any = true }
     }
     return any

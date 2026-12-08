@@ -228,4 +228,32 @@ class RustEngineParityTest {
 
     @Test
     fun gameLikeSceneMatchesWorkers() = gameScene(PhysicsWorkers.shared(3), 70)
+
+    /**
+     * Уснувшую частицу будит касание ткани организма без порога сдвига (BodySleep.noteSleepContacts, отчёт 05ff14a7525e):
+     * решётка медленно, вдвое медленнее порога сдвига, едет на уснувшую частицу — оба движка будят и толкают её одинаково.
+     */
+    @Test
+    fun sleepingFoodPushedTheSame() {
+        val (k, r) = pair()
+        val h = link * kotlin.math.sqrt(3.0f) / 2f
+        val foodX = 1f + 6f * link
+        for (w in listOf(k, r)) { w.state.contactsOn = true; w.sleepOn = true }
+        assertEquals(k.addFree(foodX, 1f + h, 0.3f * link), r.addFree(foodX, 1f + h, 0.3f * link))
+        val food = k.freeParticle(0)
+        var slept = false
+        for (t in 0 until 200) {
+            k.step(); r.step(); same(k, r, "сон частицы, тик $t")
+            if (k.isAsleep(food)) { slept = true; break }
+        }
+        assertTrue("частица не уснула", slept)
+        val def = RustScenes.lattice(4, 3, x0 = 1f, y0 = 1f)
+        val body = k.addBody(def); assertEquals(body, r.addBody(def))
+        val speed = 0.5f * WAKE_DRIFT_CELLS * k.state.linkScale / DT
+        for (t in 0 until 300) {
+            for (c in 0 until k.bodyCount(body)) { k.setVelocity(k.bodyFirst(body) + c, speed, 0f); r.setVelocity(r.bodyFirst(body) + c, speed, 0f) }
+            k.step(); r.step(); same(k, r, "толкаем, тик $t")
+        }
+        assertTrue("частица не сдвинулась", k.x[food] > foodX + 0.5f * link)
+    }
 }

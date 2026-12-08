@@ -782,7 +782,10 @@ class SimulationScreen(
 
         // --- Посередине — мир; экранная клавиатура контроллера, если включена ---
         val keyboardShown = simulationSystem.simulationData.showControllerKeys
-        if (keyboardShown) root.add(controllerNumbers()).growX().left().padTop(pad).row()
+        // Ряды клавиатуры — шириной экрана, а не колонки: верхняя полоса кнопок на узком экране бывает шире экрана, колонка
+        // тянется под неё, и ряд «во всю ширину» уезжал за край (последняя цифра и стрелка «>» обрезаны, отчёт
+        // 05ff14a7525e, 08.12.2026).
+        if (keyboardShown) root.add(controllerNumbers()).width(stage.width).left().padTop(pad).row()
         val panel = tutorialPanel?.root
         if (panel != null && tutorialPanel?.isPortrait == true) {
             // Обучение на вертикальном экране — сверху во всю ширину, не выше трети экрана (как в редакторе).
@@ -796,7 +799,7 @@ class SimulationScreen(
             root.add().grow().row()
         }
         val bottomKeyboard = if (keyboardShown) controllerKeyboard() else null
-        if (bottomKeyboard != null) root.add(bottomKeyboard).growX().bottom().left().padBottom(pad).row()
+        if (bottomKeyboard != null) root.add(bottomKeyboard).width(stage.width).bottom().left().padBottom(pad).row()
 
         // --- Снизу слева — клавиши контроллера ---
         val keysToggle = controllerKeysToggle(size)
@@ -976,7 +979,9 @@ class SimulationScreen(
     /** Цифры экранной клавиатуры контроллера — строкой под верхними кнопками. */
     private fun controllerNumbers(): Table {
         val density = uiDensity
-        val keySize = minOf(Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()) * 0.075f
+        // Десять клавиш с отступами — не шире экрана: на телефоне шириной 360 последняя уходила за край.
+        val keySize = minOf(minOf(Gdx.graphics.width.toFloat(), Gdx.graphics.height.toFloat()) * 0.075f,
+            (stage.width - 16f * density) / 10f - 6f * density)
         val numbersTable = Table()
         numbersTable.defaults().pad(3f * density).width(keySize).height(keySize)
         for (num in 0..9) {
@@ -996,6 +1001,37 @@ class SimulationScreen(
         // Размеры кнопок
         val keySize = screenW * 0.075f          // ~8.5% ширины экрана
         val spaceSize = screenW * 0.38f         // ~38% ширины экрана
+        val keyPad = 3f * density
+
+        val w = controllerKeyButton("W=10", index = 10).apply { name = TutorialTargets.WORLD_KEY_W }
+        val up = controllerKeyButton("^=15", index = 15)
+        val left = listOf(controllerKeyButton("A=11", index = 11), controllerKeyButton("S=12", index = 12),
+            controllerKeyButton("D=13", index = 13))
+        val right = listOf(controllerKeyButton("<=16", index = 16), controllerKeyButton("v=17", index = 17),
+            controllerKeyButton(">=18", index = 18))
+        val space = controllerKeyButton("(SPACE)=14", index = 14)
+
+        // КЛАВИША НЕ УЖЕ СВОЕЙ ПОДПИСИ. Квадрат в 7.5% короткой стороны на телефоне шириной 360 — 27 точек, а
+        // «A=11» шире: подписи налезали друг на друга, правая тройка уходила за край (отчёт 05ff14a7525e,
+        // 08.12.2026, «чуть неудобный интерфейс»). Не влезает строка «A S D — пробел — ← ↓ →» — пробел своей строкой.
+        val all = left + right + w + up + space
+        val rowPad = 3f * density
+        val margin = 8f * density + 4 * rowPad
+        // Обе тройки в ряд должны влезть в экран: иначе ряд раздувает всю колонку интерфейса, и за край уходят и
+        // клавиши, и цифры. Не влезают с крупными подписями — шрифт мельче, шаг за шагом; клавиша не шире шестой
+        // части ряда (на самом мелком шрифте подпись в крайнем случае чуть подрежется рамкой, но не налезет на соседа).
+        val maxKeyW = (stage.width - margin) / 6f - 2 * keyPad
+        val game = DIGameGlobalContainer.game
+        for (font in listOf(game.mediumFont, game.smallFont)) {
+            if ((left + right + w + up).maxOf { it.prefWidth } <= maxKeyW) break
+            all.forEach { key ->
+                key.style = VisTextButton.VisTextButtonStyle(key.style as VisTextButton.VisTextButtonStyle).also { it.font = font }
+                key.pad(2f * density, 3f * density, 2f * density, 3f * density)
+            }
+        }
+        val keyW = maxOf(keySize, (left + right + w + up).maxOf { it.prefWidth }).coerceAtMost(maxKeyW)
+        val groupW = 3 * (keyW + 2 * keyPad)
+        val fits = 2 * groupW + spaceSize + margin + 2 * rowPad <= stage.width
 
         val bottomKeyboard = Table()
         bottomKeyboard.defaults().pad(4f * density).left()
@@ -1003,41 +1039,36 @@ class SimulationScreen(
         // Строка 2: W                    ↑   (W над S, ↑ над ↓)
         val row2 = Table()
         row2.defaults().height(keySize)
-        row2.add(controllerKeyButton("W=10", index = 10).apply { name = TutorialTargets.WORLD_KEY_W })
-            .padLeft(keySize + 8f * density)
-            .width(keySize)
+        row2.add(w)
+            .padLeft(keyW + 2 * keyPad + keyPad)
+            .width(keyW)
             .left()
         // Пустое растягивающееся пространство
         row2.add().growX()
-        row2.add(controllerKeyButton("^=15", index = 15))
-            .padRight(keySize + 8f * density)
-            .width(keySize)
+        row2.add(up)
+            .padRight(keyW + 2 * keyPad + keyPad)
+            .width(keyW)
             .right()
         bottomKeyboard.add(row2).growX().row()
 
         // Строка 3: A S D   (SPACE)   ← ↓ →
         val row3 = Table()
-        row3.defaults().pad(3f * density).height(keySize)
+        row3.defaults().pad(rowPad).height(keySize)
 
         val leftGroup = Table()
-        leftGroup.defaults().pad(3f * density).width(keySize).height(keySize)
-        leftGroup.add(controllerKeyButton("A=11", index = 11))
-        leftGroup.add(controllerKeyButton("S=12", index = 12))
-        leftGroup.add(controllerKeyButton("D=13", index = 13))
+        leftGroup.defaults().pad(keyPad).width(keyW).height(keySize)
+        left.forEach { leftGroup.add(it) }
 
         val rightGroup = Table()
-        rightGroup.defaults().pad(3f * density).width(keySize).height(keySize)
-        rightGroup.add(controllerKeyButton("<=16", index = 16))
-        rightGroup.add(controllerKeyButton("v=17", index = 17))
-        rightGroup.add(controllerKeyButton(">=18", index = 18))
+        rightGroup.defaults().pad(keyPad).width(keyW).height(keySize)
+        right.forEach { rightGroup.add(it) }
 
         row3.add(leftGroup).left().expandX()
-        row3.add(controllerKeyButton("(SPACE)=14", index = 14))
-            .width(spaceSize)
-            .center()
+        if (fits) row3.add(space).width(spaceSize).center()
         row3.add(rightGroup).right().expandX()
 
         bottomKeyboard.add(row3).growX().row()
+        if (!fits) bottomKeyboard.add(space).width(spaceSize).height(keySize).center().expandX().row()
         return bottomKeyboard
     }
 

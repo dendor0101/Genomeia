@@ -53,8 +53,9 @@ private fun positionPopupSmart(
         y = pointerY - ph - gap
     }
 
-    // Не вылезаем за края по X
-    x = x.coerceIn(margin, stageW - pw - margin)
+    // Не вылезаем за края по X. Подсказка шире экрана без полей — прижата к левому полю: прежде граница справа
+    // становилась меньше левой, и coerceIn ронял игру прямо в кадре (краш 7f7d8ae96970, 08.12.2026, экран 288×480).
+    x = x.coerceIn(margin, maxOf(margin, stageW - pw - margin))
 
     popup.setPosition(x, y)
 }
@@ -224,9 +225,12 @@ fun <T : Actor> T.hint(text: String): T {
     // Имя по подсказке — чтобы обход экранов (DevTour) мог нажать кнопку-значок по ключу
     // перевода, как игрок. Своё имя кнопки (MCP-мост ищет по нему) не трогаем.
     if (name == null) name = text
+    val target = this
     hoverPopup(isEnabled = { GlobalSettings.SHOW_HINTS }) {
         val label = visLabel(text)
-        val maxWidth = min(HINT_MAX_WIDTH_DP.dp(), (stage?.width ?: w) * 0.8f)
+        // Ширина сцены — у элемента: сама подсказка в этот момент ещё не на сцене (stage == null), и бралась ширина
+        // экрана в ПИКСЕЛЯХ, на телефоне в разы больше сцены — текст не переносился, подсказка была шире экрана.
+        val maxWidth = min(HINT_MAX_WIDTH_DP.dp(), (target.stage?.width ?: w) * 0.8f)
         if (label.prefWidth > maxWidth) {
             label.setWrap(true)
             getCell(label).width(maxWidth)
