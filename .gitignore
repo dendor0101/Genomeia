@@ -21,6 +21,10 @@ hs_err_pid*
 /android/gen/
 /android/out/
 local.properties
+# Ключ подписи APK и пароли к нему (android/build.gradle, образец — keystore.properties.example).
+/keystore.properties
+*.jks
+*.keystore
 com_crashlytics_export_strings.xml
 
 ## Robovm:

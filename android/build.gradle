@@ -35,14 +35,33 @@ android {
     applicationId 'io.github.some_example_name'
     minSdkVersion 21
     targetSdkVersion 36
-    versionCode 1
-    versionName "1.0"
+    // Растёт с каждой выкладкой для игроков: 1 — 0.2.3, 2 — первая выкладка 0.2.4 на itch.io, 3 — 0.2.4 с починками
+    // отчётов от 07.12, 4 — с починками от 08.12. Меньше установленного Android поверх не поставит.
+    versionCode 4
+    // Та же версия, что у jar и exe (gradle.properties), — её видит игрок в свойствах приложения.
+    versionName projectVersion
     manifestPlaceholders = [appLabel: '@string/app_name']
   }
   compileOptions {
     sourceCompatibility "21"
     targetCompatibility "21"
     coreLibraryDesugaringEnabled = true
+  }
+  // Подпись APK для игроков. Ключ и пароли — в keystore.properties в корне проекта (в git не попадает,
+  // образец — keystore.properties.example). Нет файла — :android:assembleRelease даёт неподписанный APK
+  // (app-release-unsigned.apk), его можно подписать позже через apksigner или Android Studio.
+  def releaseKeystore = rootProject.file('keystore.properties')
+  if (releaseKeystore.exists()) {
+    def keystore = new Properties()
+    releaseKeystore.withInputStream { keystore.load(it) }
+    signingConfigs {
+      release {
+        storeFile rootProject.file(keystore.getProperty('storeFile'))
+        storePassword keystore.getProperty('storePassword')
+        keyAlias keystore.getProperty('keyAlias')
+        keyPassword keystore.getProperty('keyPassword')
+      }
+    }
   }
   buildTypes {
     shaderTest {
@@ -67,6 +86,7 @@ android {
     release {
       minifyEnabled true
       proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), 'proguard-rules.pro'
+      if (releaseKeystore.exists()) signingConfig signingConfigs.release
     }
     // Проверка релизной сборки на телефоне (R8 и всё остальное — как у release), но подписана отладочным ключом и
     // ставится рядом с игрой: установленную игру игрока не трогает. Со стендом замера (src/perf) — та же сцена и тот

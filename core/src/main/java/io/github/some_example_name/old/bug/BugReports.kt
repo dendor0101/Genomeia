@@ -8,6 +8,7 @@ import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.GameFiles
 import io.github.some_example_name.old.core.BuildInfo
 import io.github.some_example_name.old.core.GameVersion
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.log.CrashReport
 import io.github.some_example_name.old.journal.Channel
 import io.github.some_example_name.old.journal.Fnv
@@ -249,6 +250,9 @@ object BugReports {
         values["build.commit"] = BuildInfo.COMMIT
         values["build.branch"] = BuildInfo.BRANCH
         values["build.dirty"] = BuildInfo.DIRTY.toString()
+        // Номер именно этой релизной сборки Android (pg-map-id R8): коммит у нескольких dirty-сборок один, а карта
+        // mapping.txt для расшифровки стека у каждой своя (BuildMapId). На ПК и в вебе обфускации нет — поля нет.
+        PlatformTuning.buildMapId?.let { values["build.mapId"] = it }
         // Движок физики (RustEngine): мир у Kotlin и Rust побитово один, повтор идёт на любом — поле, чтобы знать, на
         // чём случились падение или тормоза. Отчёты до 27.11 его не знают.
         values["physics.engine"] = runCatching { io.github.some_example_name.physics.RustEngine.name }.getOrDefault("?")

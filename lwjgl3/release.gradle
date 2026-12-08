@@ -1,0 +1,38 @@
+// Сборка для игроков на ПК (вызывается из lwjgl3/build.gradle). Что получается:
+//   jar                    — Genomeia-<версия>.jar, нужна установленная Java 21+;
+//   createExe              — Genomeia-<версия>.exe: тот же jar, вшитый в exe с иконкой (Launch4j), один файл.
+//                            Java 21+ берёт из системы, а если её нет — показывает окно со ссылкой на скачивание;
+//   packageWinX64          — zip с урезанной Java (jlink) и Genomeia.exe с иконкой (construo, см. build.gradle):
+//                            распаковал и играешь, ставить Java не нужно.
+// Всё вместе с APK складывает корневая задача releaseDist (release.gradle в корне).
+//
+// Почему exe отдельно от zip: в zip лежит ещё и Java, exe — один файл размером с jar.
+// Почему Launch4j, а не exe из construo: тот ищет jar и Java в папках рядом с собой и в одиночку не запускается.
+// Плагин 4.x, а не 3.x: 3.0.6 падает на Gradle 9 (распаковка своих бинарников через удалённый FileCopyDetails.mode).
+
+apply plugin: 'edu.sc.seis.launch4j'
+
+launch4j {
+  // Вшивает jar в exe (без этого exe — только ярлык к jar рядом).
+  jarTask = tasks.named('jar').get()
+  // jar и так содержит все зависимости: папка lib/ с их копиями рядом с exe не нужна.
+  copyConfigurable = project.files()
+  classpath = []
+  outfile = "${appName}-${projectVersion}.exe"
+  icon = project.file('icons/logo.ico').absolutePath
+  headerType = 'gui'
+  // Те же флаги, что у :lwjgl3:run и в манифесте jar.
+  jvmOptions = ['--enable-native-access=ALL-UNNAMED', '-Dfile.encoding=UTF-8']
+  jreMinVersion = '21'
+  requires64Bit = true
+  downloadUrl = 'https://adoptium.net/temurin/releases/?version=21&os=windows&arch=x64&package=jre'
+  // Окно без Java: заголовок и текст, а кнопка открывает downloadUrl.
+  errTitle = appName
+  productName = appName
+  internalName = appName
+  fileDescription = appName
+  copyright = 'Genomeia'
+  // Версия в свойствах файла Windows обязана быть из четырёх чисел.
+  version = "${projectVersion}.0"
+  textVersion = "${projectVersion}"
+}

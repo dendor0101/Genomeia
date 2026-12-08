@@ -23,6 +23,7 @@ import com.badlogic.gdx.backends.android.AndroidApplicationConfiguration
 import games.spooky.gdx.nativefilechooser.android.AndroidFileChooser
 import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.bug.BugOverlay
+import io.github.some_example_name.old.bug.BuildMapId
 import io.github.some_example_name.old.game.KeyBoardListener
 import io.github.some_example_name.old.game.MyGame
 import java.io.File
@@ -118,6 +119,7 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         // Выход процесса при краше без обработчика платформы — как было до HostServices.
         io.github.some_example_name.old.core.HostServices.exitProcess = { code -> kotlin.system.exitProcess(code) }
         configureSimulationThreads()
+        readBuildMapId()
 
         val config = AndroidApplicationConfiguration().apply {
             useGyroscope = true
@@ -244,6 +246,20 @@ open class AndroidLauncher : AndroidApplication(), KeyBoardListener {
         // приоритетом, что воркеры игры выше: поток симуляции — его воркер 0.
         PlatformTuning.rustPhysics = true
         PlatformTuning.rustWorkerNice = android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY
+    }
+
+    /**
+     * Номер этой сборки (pg-map-id R8) — в отчёты о багах, чтобы стек краша расшифровывался картой именно этого APK.
+     * Распаковка classes.dex стоит десятки миллисекунд, поэтому в фоне, а не на старте и не в момент краша (BuildMapId).
+     * Не успел или нет маркера (сборка без R8) — поле в отчёте просто не пишется.
+     */
+    private fun readBuildMapId() {
+        val apk = packageCodePath
+        Thread({ PlatformTuning.buildMapId = BuildMapId.fromApk(apk) }, "build-map-id").apply {
+            isDaemon = true
+            priority = Thread.MIN_PRIORITY
+            start()
+        }
     }
 
     // ====================== KeyBoardListener ======================
