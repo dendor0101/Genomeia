@@ -3,7 +3,8 @@ package io.github.some_example_name.old.bug
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import io.github.some_example_name.old.core.log.CrashReport
-import kotlin.system.exitProcess
+import io.github.some_example_name.old.core.HostServices
+import io.github.some_example_name.old.features.settings.GlobalSettings
 
 /**
  * Необработанное исключение в любом потоке игры: собрать .bug и дать игроку его отправить.
@@ -85,6 +86,41 @@ object CrashHandler {
         finish(thread, error)
     }
 
+    /**
+     * ВЕБ: исключение в кадре ловит сам gdx-teavm (WebApplication.onError) — печатает «Fatal Error» в
+     * консоль браузера и останавливает игру навсегда; до обработчика потока оно не доходит, и отчёт
+     * о падении не уходил вовсе (08.12: чёрный экран на itch.io узнали только от автора). Лаунчер
+     * веба зовёт сюда: .bug краша собирается как везде и сразу отправляется — окно отчёта показать
+     * уже нельзя, кадров больше не будет. Пометка «краш прошлого запуска» снимается, когда сервер
+     * принял отчёт; не принял — при следующем запуске окно краша и повторная отправка, как везде.
+     */
+    fun reportStoppedGame(error: Throwable, onSent: (success: Boolean, message: String) -> Unit) {
+        if (handling) return
+        handling = true
+        val thread = Thread.currentThread()
+        try {
+            logCrash("CRASH, игра остановлена", CrashReport.build(error))
+        } catch (_: Throwable) {
+            error.printStackTrace()
+        }
+        if (BugReplay.isActive) {
+            BugReplay.onCrash(thread, error)
+            return
+        }
+        val bug = try {
+            BugReports.create(BugKind.CRASH, description = "", crash = error, crashThread = thread)
+                .also { BugReports.markPendingCrash(it) }
+        } catch (reportFailure: Throwable) {
+            System.err.println("[Genomeia] Не удалось собрать отчёт о краше: $reportFailure")
+            return
+        }
+        if (!GlobalSettings.AUTO_SEND_CRASH) return
+        BugUploader.upload(bug, onRenderThread = false) { ok, message ->
+            if (ok) BugReports.clearPendingCrash(bug)
+            onSent(ok, message)
+        }
+    }
+
     /** Краш прошлого запуска показывают игроку: заодно повторить его текст в лог, с пометкой. */
     fun logPreviousCrash(bug: FileHandle) {
         val text = runCatching { BugFile.readEntry(bug.file(), BugFile.CRASH)?.toString(Charsets.UTF_8) }.getOrNull()
@@ -121,7 +157,9 @@ object CrashHandler {
         if (platform != null) {
             platform.uncaughtException(thread, error)
         } else {
-            exitProcess(1)
+            // Выход процесса ставит лаунчер ПК (HostServices); в вебе процесса нет — закрываем игру.
+            val exit = HostServices.exitProcess
+            if (exit != null) exit(1) else Gdx.app?.exit()
         }
     }
 }

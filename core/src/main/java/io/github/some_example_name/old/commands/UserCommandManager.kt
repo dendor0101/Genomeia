@@ -23,7 +23,8 @@ import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.journal.CommandSource
 import io.github.some_example_name.old.journal.Fnv
 import io.github.some_example_name.old.journal.SessionJournal
-import java.util.concurrent.ConcurrentLinkedQueue
+import io.github.some_example_name.old.core.threads.Threading
+import java.util.Queue
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -48,7 +49,11 @@ class UserCommandManager(
     val isJournaled: Boolean = false
 ): Disposable {
 
-    private val commandQueue = ConcurrentLinkedQueue<PlayerCommand>()
+    /**
+     * Кладёт поток рендера, забирает поток симуляции. Межпоточная очередь — от :threads
+     * (ConcurrentLinkedQueue); в вебе один поток, и там ArrayDeque (см. Threading).
+     */
+    private val commandQueue: Queue<PlayerCommand> = Threading.newQueue()
 
     /**
      * Настройки мира — их меняют команды SetWorldRule и ResetWorldRules. Только у основной

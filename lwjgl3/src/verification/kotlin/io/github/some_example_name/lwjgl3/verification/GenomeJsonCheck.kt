@@ -33,6 +33,8 @@ import kotlin.system.exitProcess
  * Ненулевой код — хоть один файл не перевёлся или перевод не совпал с редактором.
  */
 fun main(args: Array<String>) {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     val from = File(args.getOrNull(0) ?: "core/src/test/resources/legacy-genomes")
     val to = File(args.getOrNull(1) ?: DEFAULT_OUTPUT)
     if (to.path == DEFAULT_OUTPUT) to.deleteRecursively()

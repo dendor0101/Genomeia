@@ -89,20 +89,18 @@ class DebugRenderer(private val cells: CellGeometry) : RenderComponent {
     private var fboHeight = 0
 
     override fun create() {
-        fillShader = compile("cell.vert", "cell_fill.frag")
-        edgeShader = compile("cell.vert", "cell_edge.frag")
-        compositeShader = ShaderProgram(
-            Gdx.files.internal("shaders/common/fullscreen.vert").readString(),
-            source("composite.frag")
-        ).also(::check)
-        overlayShader = compile("overlay.vert", "overlay.frag")
+        val sources = programSources()
+        fillShader = compile(sources[0])
+        edgeShader = compile(sources[1])
+        compositeShader = compile(sources[2])
+        overlayShader = compile(sources[3])
         overlay.create()
-        pheromoneShader = compile("pheromone.vert", "pheromone.frag")
+        pheromoneShader = compile(sources[4])
         pheromones.create(pheromoneShader)
     }
 
-    private fun compile(vertex: String, fragment: String): ShaderProgram =
-        ShaderProgram(source(vertex), source(fragment)).also(::check)
+    private fun compile(source: Pair<String, String>): ShaderProgram =
+        ShaderProgram(source.first, source.second).also(::check)
 
     private fun check(shader: ShaderProgram) {
         if (!shader.isCompiled) {
@@ -110,20 +108,8 @@ class DebugRenderer(private val cells: CellGeometry) : RenderComponent {
         }
     }
 
-    /**
-     * Исходник шейдера с подставленными #include.
-     *
-     * В GLSL ES своего #include нет, а общие функции у двух проходов по клеткам (и
-     * размеры у вершинного и фрагментного шейдеров оверлея) обязаны совпадать — копия в
-     * двух файлах разъехалась бы при первой правке. Поэтому строка `#include "файл"`
-     * заменяется содержимым файла из того же каталога, по-простому, без вложенности.
-     */
-    private fun source(name: String): String {
-        val text = Gdx.files.internal(SHADER_DIR + name).readString()
-        return INCLUDE.replace(text) { match ->
-            Gdx.files.internal(SHADER_DIR + match.groupValues[1]).readString()
-        }
-    }
+    /** Исходник с подставленными #include — см. [Companion.source]. */
+    private fun source(name: String): String = Companion.source(name)
 
     override fun resize(width: Int, height: Int) {
         // FBO сверяется с экранным буфером каждый кадр, см. ensureFbo.
@@ -219,7 +205,7 @@ class DebugRenderer(private val cells: CellGeometry) : RenderComponent {
 
     private fun drawAreas(context: RenderContext) {
         val indices = context.areaIndices ?: return
-        val shader = areaShader ?: compile("area.vert", "area.frag").also { areaShader = it }
+        val shader = areaShader ?: compile(source("area.vert") to source("area.frag")).also { areaShader = it }
         val geometry = areas ?: DebugAreaGeometry(cells.instanceVbo).also { areas = it }
         shader.bind()
         shader.setUniformMatrix("u_projTrans", context.cameraProjection)
@@ -364,6 +350,35 @@ class DebugRenderer(private val cells: CellGeometry) : RenderComponent {
         private const val SHADER_DIR = "shaders/debug_view/"
 
         private val INCLUDE = Regex("""(?m)^#include\s+"([^"]+)"\s*$""")
+
+        /**
+         * Тексты программ (вершинный, фрагментный) в порядке create(): заливка, контур, сборка
+         * кадра, оверлей, феромоны. Отдельно от create — чтобы веб мог заранее отдать браузеру ровно
+         * эти тексты на фоновую сборку: там первая сборка этих шейдеров стоила 2.4 с паузы при
+         * первом рисовании клеток (предпросмотр геномов, мир), см. WebShaderWarmup.
+         */
+        fun programSources(): List<Pair<String, String>> = listOf(
+            source("cell.vert") to source("cell_fill.frag"),
+            source("cell.vert") to source("cell_edge.frag"),
+            Gdx.files.internal("shaders/common/fullscreen.vert").readString() to source("composite.frag"),
+            source("overlay.vert") to source("overlay.frag"),
+            source("pheromone.vert") to source("pheromone.frag"),
+        )
+
+        /**
+         * Исходник шейдера с подставленными #include.
+         *
+         * В GLSL ES своего #include нет, а общие функции у двух проходов по клеткам (и
+         * размеры у вершинного и фрагментного шейдеров оверлея) обязаны совпадать — копия в
+         * двух файлах разъехалась бы при первой правке. Поэтому строка `#include "файл"`
+         * заменяется содержимым файла из того же каталога, по-простому, без вложенности.
+         */
+        fun source(name: String): String {
+            val text = Gdx.files.internal(SHADER_DIR + name).readString()
+            return INCLUDE.replace(text) { match ->
+                Gdx.files.internal(SHADER_DIR + match.groupValues[1]).readString()
+            }
+        }
 
         private const val COLOR_ATTACHMENT = 0
         private const val OWNER_ATTACHMENT = 1

@@ -67,7 +67,9 @@ internal class OpticalPipeline:Disposable {
             // В живой игре эти три карты принадлежат LiveOpticalScene.
             val supplied= (i==roles.getInt("data") || i==roles.getInt("field") || i==roles.getInt("tint"))
             if(supplied){widths[i]=1;heights[i]=1}
-            val bytes=if(supplied)null else spec.getString("data",null)?.let{read(it)}
+            // Ожидаемая длина — чтобы принять .gz, который браузер уже разжал (OpticalAssetData).
+            val expected=spec.getInt("width")*spec.getInt("height")*bytesPerPixel(spec.getInt("type"))
+            val bytes=if(supplied)null else spec.getString("data",null)?.let{read(it,expected)}
             val data=bytes?.let{BufferUtils.newByteBuffer(it.size).put(it).also{b->b.flip()}}
             val type=type(spec.getInt("type"));gl.glPixelStorei(GL_UNPACK_ALIGNMENT,1)
             gl.glTexImage2D(GL_TEXTURE_2D,0,format(type),widths[i],heights[i],0,GL_RGBA,type,data)
@@ -78,7 +80,9 @@ internal class OpticalPipeline:Disposable {
             buffers[i]=gl.glGenBuffer();gl.glBindBuffer(GL_ARRAY_BUFFER,buffers[i]);gl.glBufferData(GL_ARRAY_BUFFER,data.size*4,b,GL_STATIC_DRAW)
         }
     }
-    private fun read(name:String)=OpticalAssetData.read(directory,name)
+    private fun read(name:String,expectedSize:Int)=OpticalAssetData.read(directory,name,expectedSize)
+    /** Байт на пиксель RGBA: UNSIGNED_BYTE — 4, HALF_FLOAT — 8, FLOAT — 16; иначе -1 (размер неизвестен). */
+    private fun bytesPerPixel(t:Int)=when(t){GL_UNSIGNED_BYTE->4;36193,GL_HALF_FLOAT->8;GL_FLOAT->16;else->-1}
     private fun type(t:Int)=if(t==36193)GL_HALF_FLOAT else t
     private fun format(t:Int)=if(t==GL_FLOAT)GL_RGBA32F else if(t==GL_HALF_FLOAT)GL_RGBA16F else GL_RGBA8
     private fun shaderSource(index:Int,vertex:Boolean):String {

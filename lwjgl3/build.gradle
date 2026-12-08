@@ -55,6 +55,8 @@ dependencies {
   implementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
   implementation "com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-desktop"
   implementation project(':core')
+  // Многопоточность игры (пул воркеров, поток симуляции): Threads.install() в каждом main до MyGame.
+  implementation project(':threads')
   implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0"
   implementation "org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0"
 

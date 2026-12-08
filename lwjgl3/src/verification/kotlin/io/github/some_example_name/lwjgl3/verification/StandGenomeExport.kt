@@ -43,6 +43,8 @@ import kotlin.system.exitProcess
  * Уже выгруженные источники (sources.tsv в каталоге) второй раз не выращиваются.
  */
 fun main(args: Array<String>) {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     Locale.setDefault(Locale.ROOT)
     val to = File(args.getOrNull(0) ?: "physics-lab/src/main/resources/stand-genomes")
     val from = args.getOrNull(1).orEmpty().split(';').map { it.trim() }.filter { it.isNotEmpty() }

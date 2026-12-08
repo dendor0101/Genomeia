@@ -9,6 +9,8 @@ import io.github.some_example_name.old.core.DISimulationContainer.totalChunks
 import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.WORKER_COUNT_OVERRIDE
 import io.github.some_example_name.old.core.WorldResizable
+import io.github.some_example_name.old.core.threads.StageExecutor
+import io.github.some_example_name.old.core.threads.Threading
 
 class ThreadManager(
     val simulationData: SimulationData
@@ -18,12 +20,11 @@ class ThreadManager(
      * Пул постоянных воркеров вместо ExecutorService. Раньше каждая стадия стоила N
      * аллокаций FutureTask, N вставок в очередь пула, N пробуждений потоков и N парковок
      * главного потока на Future.get — порядка 15-40 мкс на стадию, то есть при 6-8 стадиях
-     * 15-30% времени тика уходило в накладные расходы планировщика. См. ParallelExecutor.
+     * 15-30% времени тика уходило в накладные расходы планировщика. См. ParallelExecutor
+     * (модуль :threads). Без подключённых потоков (веб) — [SerialExecutor], см. [Threading].
      */
-    var executor = ParallelExecutor(workerCount())
+    var executor: StageExecutor = newExecutor()
         private set
-
-    @Volatile var isRunning = false
 
     /**
      * Ключи порядка отложенных команд мира (см. WorkOrder): стадия выставляет буферу ключ
@@ -32,7 +33,6 @@ class ThreadManager(
     var workOrder: WorkOrder? = null
 
     fun dispose() {
-        isRunning = false
         executor.shutdown()
     }
 
@@ -47,100 +47,7 @@ class ThreadManager(
      */
     fun ensureStarted() {
         if (executor.isShutdown) {
-            executor = ParallelExecutor(workerCount())
-        }
-    }
-
-    fun stopSimulationLoop() {
-        isRunning = false
-    }
-
-    /**
-     * Цикл тиков: на максимальной скорости — подряд, иначе — по расписанию [simulationData].targetUPS.
-     *
-     * ПОЧЕМУ ПО РАСПИСАНИЮ, А НЕ «СПАТЬ ОСТАТОК ТИКА»
-     * ----------------------------------------------
-     * Прежний цикл копил время в аккумуляторе и после каждого тика спал «длину тика минус
-     * время его расчёта». Thread.sleep на Windows просыпается на 1–7 мс позже, это опоздание
-     * оседало в аккумуляторе, и раз в несколько тиков цикл отдавал долг ДВУМЯ тиками
-     * подряд — с разницей в доли миллисекунды. Замер 21.10 (PROFILE_INTERPOLATION, 144 Гц):
-     * при 60 UPS рендер не видел 2–3 снимка в секунду, при 30 UPS промежуток между тиками
-     * был ~40 мс вместо 33. Пропущенный снимок — это скачок тела на целый тик вперёд
-     * поверх плавной интерполяции.
-     *
-     * Теперь у каждого тика своё время (nextTickAt += длина тика), и цикл спит до него.
-     * После этого на том же замере: 30 UPS — ни одного пропуска, промежуток 32.5–36.5 мс.
-     * Опоздание сна сдвигает только этот тик и не копится: следующий тик ждёт своего
-     * времени, а не «полного тика после этого». Два тика подряд бывают только при
-     * настоящем отставании симуляции; отставание больше [MAX_DEBT_NANOS] прощается, как
-     * раньше прощалось всё сверх 0.25 с, — иначе после подвисания мир бы долго «догонял».
-     *
-     * Время на логику мира не влияет: меняется только, КОГДА идут тики, а не что в них
-     * происходит.
-     */
-    inline fun runUpdateLoop(onUpdateTick: () -> Unit) {
-        // для UPS
-        var updatesThisSecond = 0
-        var lastUpsTime = System.nanoTime()
-
-        // кэшируем последнее значение, чтобы реагировать на изменение на лету
-        var lastTargetUPS = simulationData.targetUPS
-        var tickNanos = NANOS_PER_SECOND / lastTargetUPS
-        var nextTickAt = System.nanoTime()
-
-        try {
-            while (isRunning) {
-                if (!simulationData.isPlay) {
-                    try {
-                        Thread.sleep(16)
-                    } catch (_: InterruptedException) {
-                        break
-                    }
-                    // После паузы — с чистого листа: пауза не долг, догонять её нельзя.
-                    nextTickAt = System.nanoTime()
-                    continue
-                }
-
-                // === Реакция на изменение targetUPS на лету ===
-                if (!simulationData.maxSpeed && lastTargetUPS != simulationData.targetUPS) {
-                    lastTargetUPS = simulationData.targetUPS
-                    tickNanos = NANOS_PER_SECOND / lastTargetUPS
-                    nextTickAt = System.nanoTime() // без резкого "взрыва" обновлений
-                }
-
-                if (simulationData.maxSpeed) {
-                    onUpdateTick.invoke()
-                    updatesThisSecond++
-                    nextTickAt = System.nanoTime()
-                } else {
-                    val now = System.nanoTime()
-                    val wait = nextTickAt - now
-                    if (wait <= 0L) {
-                        onUpdateTick.invoke()
-                        updatesThisSecond++
-                        nextTickAt += tickNanos
-                        if (now - nextTickAt > MAX_DEBT_NANOS) nextTickAt = now
-                    } else if (wait > SLEEP_MIN_NANOS) {
-                        try {
-                            Thread.sleep(wait / 1_000_000L, (wait % 1_000_000L).toInt())
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                    } else {
-                        Thread.yield()   // совсем маленький остаток — просто уступаем CPU
-                    }
-                }
-
-                // === UPS каждую секунду (реальное количество вызовов onUpdateTick) ===
-                val now = System.nanoTime()
-                if ((now - lastUpsTime) >= 1_000_000_000L) {
-                    simulationData.ups = updatesThisSecond
-                    updatesThisSecond = 0
-                    lastUpsTime = now
-                }
-            }
-        } catch (_: InterruptedException) {
-            // выход // exit
+            executor = newExecutor()
         }
     }
 
@@ -226,7 +133,7 @@ class ThreadManager(
 
     override fun resize() {
         val old = executor
-        executor = ParallelExecutor(workerCount())
+        executor = newExecutor()
         old.shutdown()
     }
 
@@ -273,15 +180,23 @@ class ThreadManager(
             return minOf(threadCount, hardware)
         }
 
-        const val NANOS_PER_SECOND = 1_000_000_000L
+        /** Предупреждение «потоки не подключены» — один раз за процесс, а не на каждый вход в мир. */
+        private var warnedSerial = false
 
         /**
-         * Сколько отставания от расписания тиков цикл ещё догоняет; больше — прощает (см.
-         * runUpdateLoop). Столько же, сколько прежний цикл: он обрезал кадр до 0.25 с.
+         * Исполнитель от платформы ([Threading]). Без подключённых потоков (веб, тесты :core)
+         * — один поток; если при этом железо или проверка просили больше воркеров, пишем в лог:
+         * иначе `bugReplayCheck -Pworkers=8` молча сверял бы один поток с одним.
          */
-        const val MAX_DEBT_NANOS = 250_000_000L
-
-        /** Короче этого не спим, а уступаем процессор: сон на Windows грубее миллисекунды. */
-        const val SLEEP_MIN_NANOS = 1_000_000L
+        private fun newExecutor(): StageExecutor {
+            val wanted = workerCount()
+            val executor = Threading.newExecutor(wanted)
+            if (executor.workerCount < wanted && Threading.installedBy == null && !warnedSerial) {
+                warnedSerial = true
+                System.err.println("ThreadManager: потоки не подключены (Threads.install), " +
+                    "мир считается в одном потоке вместо $wanted")
+            }
+            return executor
+        }
     }
 }

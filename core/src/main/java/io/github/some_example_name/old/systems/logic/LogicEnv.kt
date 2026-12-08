@@ -20,6 +20,7 @@ import org.squiddev.cobalt.Varargs
 import org.squiddev.cobalt.function.LibFunction
 import org.squiddev.cobalt.function.LuaFunction
 import java.util.MissingResourceException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * API уровня для Lua: имена функций, разбор аргументов, окна. Состояние и условия — в
@@ -30,17 +31,15 @@ class LogicEnv {
     var popupActive = false
 
     /**
-     * Ожидание окна: popup() держит поток симуляции, пока игрок не закроет окно, а
-     * onPopupClosed() его будит. Очередь трогает только поток рендера, поэтому счётчик
-     * и очередь — разные вещи: счётчик под локом, очередь без (у неё один хозяин).
+     * Ожидание окна: popup() держит тики, пока игрок не закроет окно (SimulationSystem.
+     * waitForPlayer), а onPopupClosed() будит. Очередь трогает только поток рендера, поэтому
+     * счётчик и очередь — разные вещи: счётчик атомарный (его читает ждущий поток симуляции),
+     * очередь без защиты (у неё один хозяин).
      *
      * Пока поток симуляции стоит, воркеры ParallelExecutor не крутятся вхолостую: после
      * короткого спина они засыпают (parkNanos с растущей паузой, PlatformTuning).
      */
-    private val popupLock = Object()
-
-    /** Сколько окон поставлено в очередь и ещё не закрыто. Под [popupLock]. */
-    private var pendingPopups = 0
+    private val pendingPopups = AtomicInteger()
 
     /** Состояние уровня для экрана: цель, прогресс, метка, зона, провал. */
     val rules = LevelRules()
@@ -73,9 +72,9 @@ class LogicEnv {
     val win = native { _ ->
         if (simulationData.isLevel) LevelProgress.markCompleted(simulationData.level.id)
         rules.resumeAfterReading()
-        // Мир уже закрыли (кнопка «назад» во время ожидания окна): closeWorld прерывает поток
-        // симуляции. Поздний GoBack увёл бы игрока ещё на шаг назад, из редактора в меню.
-        if (!Thread.currentThread().isInterrupted) Gdx.app.postRunnable {
+        // Мир уже закрыли (кнопка «назад» во время ожидания окна): closeWorld останавливает цикл
+        // тиков. Поздний GoBack увёл бы игрока ещё на шаг назад, из редактора в меню.
+        if (DISimulationContainer.simulationSystem.isThreadRunning) Gdx.app.postRunnable {
             DIGameGlobalContainer.navigationCommandsManager.performCommand(GoBack)
         }
         Constants.NONE
@@ -104,14 +103,14 @@ class LogicEnv {
         val title = string(args, 1)
         if (bool(args, 2)) rules.requestReadingPause()
         // Очередь трогает только поток рендера (postRunnable и pumpPopups): сцену нельзя
-        // дёргать из симуляции. Счётчик — под локом, его читает ждущий поток симуляции.
-        synchronized(popupLock) { pendingPopups++ }
+        // дёргать из симуляции. Счётчик атомарный, его читает ждущий поток симуляции.
+        pendingPopups.incrementAndGet()
         Gdx.app.postRunnable { popups.addLast(PopUp(title, text)) }
-        // Пока окно не закрыто, следующая строка скрипта не выполняется: поток симуляции
-        // стоит, тики не идут. При повторе .bug ждать некого — окно там никто не закроет.
-        val simulation = DISimulationContainer.simulationSystem
-        if (!BugReplay.isActive && simulation.isSimulationThread()) {
-            simulation.waitOutsideTick { awaitPopupsClosed() }
+        // Пока окно не закрыто, тики не идут: с потоком симуляции следующая строка скрипта
+        // ждёт закрытия, в вебе тик доходит до конца и следующего нет (SimulationLoop).
+        // При повторе .bug ждать некого — окно там никто не закроет.
+        if (!BugReplay.isActive) {
+            DISimulationContainer.simulationSystem.waitForPlayer(popupsOpen)
         }
         Constants.NONE
     }
@@ -155,7 +154,7 @@ class LogicEnv {
         if (rules.hintOnce(text)) {
             // Подсказка тоже считается: если следом скрипт ждёт окно, оно не должно
             // «отпустить» ожидание, пока открыта ещё и подсказка.
-            synchronized(popupLock) { pendingPopups++ }
+            pendingPopups.incrementAndGet()
             Gdx.app.postRunnable {
                 popups.addLast(PopUp(DIGameGlobalContainer.bundle.get("level.hint"), text))
             }
@@ -265,32 +264,18 @@ class LogicEnv {
     fun onPopupClosed() {
         popupActive = false
         rules.resumeAfterReading()
-        synchronized(popupLock) {
-            if (pendingPopups > 0) pendingPopups--
-            popupLock.notifyAll()
+        while (true) {
+            val open = pendingPopups.get()
+            if (open <= 0 || pendingPopups.compareAndSet(open, open - 1)) break
         }
+        DISimulationContainer.simulationSystem.wakeWaiters()
     }
 
     /**
-     * Ждать, пока закроют все окна, поставленные до этого места скрипта.
-     *
-     * Слайс ожидания, а не вечное wait(): экран могут закрыть кнопкой «назад», тогда
-     * closeWorld прерывает поток. Флаг прерывания оставляем стоять: по нему win() узнаёт,
-     * что уходить назад уже не нужно.
+     * Условие ожидания для SimulationSystem.waitForPlayer: открыто хоть одно окно, поставленное
+     * до этого места скрипта. Поле, а не лямбда в popup(): объект один на всё время жизни.
      */
-    private fun awaitPopupsClosed() {
-        synchronized(popupLock) {
-            while (pendingPopups > 0) {
-                if (Thread.currentThread().isInterrupted) return
-                try {
-                    popupLock.wait(POPUP_WAIT_SLICE_MS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return
-                }
-            }
-        }
-    }
+    private val popupsOpen: () -> Boolean = { pendingPopups.get() > 0 }
 
     /**
      * Новый экран симуляции — очередь окон с чистого листа.
@@ -302,10 +287,8 @@ class LogicEnv {
     fun resetPopups() {
         popups.clear()
         popupActive = false
-        synchronized(popupLock) {
-            pendingPopups = 0
-            popupLock.notifyAll()
-        }
+        pendingPopups.set(0)
+        DISimulationContainer.simulationSystem.wakeWaiters()
     }
 
     fun pumpPopups() {
@@ -430,8 +413,5 @@ class LogicEnv {
         const val DESTINATION_RADIUS = 7f
 
         const val DEFAULT_FOOD_RADIUS = 0.3f
-
-        /** Раз в столько миллисекунд ждущее окно проверяет, не закрыли ли экран. */
-        const val POPUP_WAIT_SLICE_MS = 100L
     }
 }

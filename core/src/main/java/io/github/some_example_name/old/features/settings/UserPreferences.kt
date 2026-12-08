@@ -1,6 +1,7 @@
 package io.github.some_example_name.old.features.settings
 
 import io.github.some_example_name.old.core.flushSafely
+import io.github.some_example_name.old.core.localeOfTag
 import io.github.some_example_name.render.RenderMode
 
 import com.badlogic.gdx.Gdx
@@ -89,7 +90,7 @@ object UserPreferences {
         val tag = prefs.getString(LANGUAGE, "")
         if (tag.isNotBlank()) {
             GlobalSettings.currentLanguageTag = tag
-            DIGameGlobalContainer.setLanguage(Locale.forLanguageTag(tag))
+            DIGameGlobalContainer.setLanguage(localeOfTag(tag))
         }
     }
 

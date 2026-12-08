@@ -20,6 +20,10 @@ public class Lwjgl3Launcher {
      * обычно.
      */
     public static void main(String[] args) {
+        // Пул воркеров и поток симуляции (модуль :threads) и возможности JVM (HostServices) —
+        // первым делом: контейнер симуляции берёт их при первом обращении, а каталог игры
+        // (GameFiles) считается один раз. Без этого мир шёл бы в одном потоке, как в вебе.
+        DesktopPlatform.install();
         if (Arrays.asList(args).contains("--mcp-config")) {
             io.github.some_example_name.lwjgl3.mcp.McpSetup.printConfig();
             return;

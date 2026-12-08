@@ -37,6 +37,8 @@ import kotlin.system.exitProcess
  * Запуск: gradlew :lwjgl3:editorMemoryCheck
  */
 fun main() {
+    // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
+    io.github.some_example_name.lwjgl3.DesktopPlatform.install()
     val config = Lwjgl3ApplicationConfiguration().apply {
         setPreferencesConfig(java.nio.file.Files.createTempDirectory("genomeia-verification-").toString(), com.badlogic.gdx.Files.FileType.Absolute)
         setTitle("Genomeia — память записи роста в редакторе")

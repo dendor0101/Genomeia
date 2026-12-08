@@ -31,6 +31,8 @@ import io.github.some_example_name.old.core.ui.w
 import io.github.some_example_name.old.game.applyCustomFontMedium
 import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.features.settings.GlobalSettings
+import io.github.some_example_name.old.core.FormFactor
+import com.badlogic.gdx.utils.Align
 
 class MenuScreen : VisDslScreen(
     background = Color(0f, 0f, 0f, 1f),
@@ -99,7 +101,24 @@ class MenuScreen : VisDslScreen(
     }
 
     override fun VisTable.compose() {
-        visTable {
+        // Веб-сборка считает мир в одном потоке и упирается в память вкладки: игрок должен
+        // знать это до того, как решит, что игра тормозит сама по себе. Плашка — сверху на
+        // всю ширину, меню остаётся по центру оставшегося места.
+        if (FormFactor.isWeb) {
+            visTable(backgroundColor = WEB_WARNING_BG, cellInit = { top().growX() }) {
+                visLabel(
+                    text = bundle.get("menu.webWarning"),
+                    font = game.mediumFont,
+                    textColor = IN_DEVELOPMENT,
+                    align = Align.center
+                    // Поля по 48 с обеих сторон: справа поверх плашки лежит кнопка жучка
+                    // (отчёт о баге), а одинаковые поля держат текст по центру.
+                ) { growX().pad(6f * uiDensity, 48f * uiDensity, 6f * uiDensity, 48f * uiDensity) }
+                    .wrap = true
+            }
+            row()
+        }
+        visTable(cellInit = { expand() }) {
             visLabel(text = "GENOMEIA", font = game.buttonFont, textColor = STYLE_BEIGE_BLACK)
             row()
 
@@ -299,5 +318,7 @@ class MenuScreen : VisDslScreen(
 
         /** Наименьшая ширина экрана для ссылки на сообщество в углу, в dp. */
         const val COMMUNITY_CORNER_MIN_WIDTH_DP = 640f
+        /** Фон плашки веб-версии — как у плашки «Экспериментальная версия» в кампании. */
+        val WEB_WARNING_BG = Color(0.32f, 0.25f, 0.04f, 0.96f)
     }
 }

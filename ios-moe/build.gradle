@@ -48,6 +48,8 @@ configurations { natives }
 dependencies {
   implementation "io.github.berstanio:gdx-backend-moe:$moeGdxVersion"
   implementation project(':core')
+  // Многопоточность игры (пул воркеров, поток симуляции): Threads.install() в лаунчере до MyGame.
+  implementation project(':threads')
   compileOnly "org.graalvm.sdk:graal-sdk:$moeGraalvmVersion"
   natives "com.badlogicgames.gdx:gdx-backend-robovm-metalangle:$gdxVersion"
   natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-ios"

@@ -14,7 +14,7 @@ import io.github.some_example_name.old.entities.PheromoneEntity
 import io.github.some_example_name.old.entities.SpecialEntity
 import io.github.some_example_name.old.features.settings.GlobalSettings
 import io.github.some_example_name.old.journal.Fnv
-import io.github.some_example_name.old.systems.simulation.ParallelExecutor
+import io.github.some_example_name.old.core.threads.StageJob
 import io.github.some_example_name.old.systems.simulation.Phase
 import io.github.some_example_name.old.systems.simulation.SimulationData
 import io.github.some_example_name.old.systems.simulation.ThreadManager
@@ -440,8 +440,8 @@ class RenderBufferManager(
     /** Рамки оптических участков по кускам: minX, minY, maxX, maxY; сливаются по организмам. */
     private var chunkBounds = FloatArray(256)
 
-    private val countChunkJob = ParallelExecutor.ChunkJob { k, _ -> chunkStart[k + 1] = aliveCells(chunkFrom[k], chunkTo[k]) }
-    private val writeChunkJob = ParallelExecutor.ChunkJob { k, worker ->
+    private val countChunkJob = StageJob { k, _ -> chunkStart[k + 1] = aliveCells(chunkFrom[k], chunkTo[k]) }
+    private val writeChunkJob = StageJob { k, worker ->
         val sink = sinks[if (debugFrame) worker else 0]
         if (debugFrame) { chunkWorker[k] = worker; chunkFigureFrom[k] = sink.count }
         writeCellRange(chunkOrgan[k], chunkFrom[k], chunkTo[k], chunkStart[k], sink, k)
@@ -796,7 +796,7 @@ class RenderBufferManager(
     private var nonCellCull = false
 
     private var nonCellStart = 0
-    private val writeNonCellJob = ParallelExecutor.ChunkJob { k, _ ->
+    private val writeNonCellJob = StageJob { k, _ ->
         val first = nonCellFirst
         writeNonCellRange(first + k * NON_CELL_CHUNK, minOf(particleEntity.nonCellList.size, first + (k + 1) * NON_CELL_CHUNK), nonCellStart)
     }
@@ -1097,7 +1097,7 @@ class RenderBufferManager(
     private var neuralChunkWorker = IntArray(16)
     private var neuralChunkFrom = IntArray(16)
     private var neuralChunkTo = IntArray(16)
-    private val neuralLinkJob = ParallelExecutor.ChunkJob { k, worker ->
+    private val neuralLinkJob = StageJob { k, worker ->
         val sink = sinks[worker]
         neuralChunkWorker[k] = worker
         neuralChunkFrom[k] = sink.count
@@ -1257,7 +1257,7 @@ class RenderBufferManager(
     private var opticalTotal=0
     private var opticalCells=0
     private var opticalChunks=1
-    private val opticalCountJob=ParallelExecutor.ChunkJob{k,_->
+    private val opticalCountJob=StageJob{k,_->
         val from=(opticalTotal.toLong()*k/opticalChunks).toInt();val to=(opticalTotal.toLong()*(k+1)/opticalChunks).toInt()
         for(i in from until to){
             if(i>=opticalCells){opticalCount[i]=terrainLinks.count(particleEntity.nonCellList.getInt(i-opticalCells));continue}
@@ -1271,7 +1271,7 @@ class RenderBufferManager(
             opticalCount[i]=c
         }
     }
-    private val opticalFillJob=ParallelExecutor.ChunkJob{k,_->
+    private val opticalFillJob=StageJob{k,_->
         val graph=opticalGraph!!
         val from=(opticalTotal.toLong()*k/opticalChunks).toInt();val to=(opticalTotal.toLong()*(k+1)/opticalChunks).toInt()
         for(i in from until to){

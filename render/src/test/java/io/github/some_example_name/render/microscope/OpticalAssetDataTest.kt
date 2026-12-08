@@ -19,6 +19,21 @@ class OpticalAssetDataTest {
             assertFails{OpticalAssetData.read(dir,"missing.bin.gz")}
         }finally{dir.deleteDirectory()}
     }
+    /** itch.io отдаёт *.gz с Content-Encoding: gzip, и браузер разжимает его до игры (чёрный экран 07.12). */
+    @Test fun gzipAlreadyExpandedByBrowserIsAcceptedOnlyWithExpectedSize(){
+        val dir=FileHandle(Files.createTempDirectory("optical-expanded-").toFile())
+        try{
+            val data=ByteArray(16*16*4){(it*7).toByte()}
+            dir.child("noise.rgba.gz").writeBytes(data,false)
+            assertContentEquals(data,OpticalAssetData.read(dir,"noise.rgba.gz",data.size))
+            // Размер не тот или неизвестен — это битый файл, а не разжатый.
+            assertFails{OpticalAssetData.read(dir,"noise.rgba.gz",data.size+4)}
+            assertFails{OpticalAssetData.read(dir,"noise.rgba.gz")}
+            // Настоящий gzip читается как раньше и при известном размере.
+            GZIPOutputStream(dir.child("noise.rgba.gz").write(false)).use{it.write(data)}
+            assertContentEquals(data,OpticalAssetData.read(dir,"noise.rgba.gz",data.size))
+        }finally{dir.deleteDirectory()}
+    }
     @Test fun corruptGzipIsNotSilentlyReplacedByAnotherAsset(){
         val dir=FileHandle(Files.createTempDirectory("optical-corrupt-").toFile())
         try{
