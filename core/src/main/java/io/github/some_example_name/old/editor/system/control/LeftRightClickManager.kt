@@ -1,243 +1,122 @@
 package io.github.some_example_name.old.editor.system.control
 
-import com.badlogic.gdx.graphics.OrthographicCamera
-import com.badlogic.gdx.scenes.scene2d.Stage
-import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.editor.undo_redo_commands.AddNeuralLinkCommand
-import io.github.some_example_name.old.editor.undo_redo_commands.ChangeDivideCommand
-import io.github.some_example_name.old.editor.undo_redo_commands.DivideCellCommand
-import io.github.some_example_name.old.editor.undo_redo_commands.MutateCellCommand
-import io.github.some_example_name.old.editor.undo_redo_commands.RemoveCellCommand
-import io.github.some_example_name.old.editor.system.logic.UiScreenCommands
-import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
-import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.currentStage
-import io.github.some_example_name.old.editor.entities.CellReplay
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.currentTick
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.linkColor
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.linkInPairs
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.nextStageTick
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.previousCtrlClicked
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer.uiScreenCommands
 import io.github.some_example_name.old.editor.entities.EditorCell
-import io.github.some_example_name.old.editor.entities.EyeReplay
-import io.github.some_example_name.old.editor.entities.LinkReplay
-import io.github.some_example_name.old.editor.entities.NeuralReplay
+import io.github.some_example_name.old.editor.entities.NeuralLinkReplay
 import io.github.some_example_name.old.editor.system.CellSearchManager
 import io.github.some_example_name.old.editor.system.SymmetryManager
 import io.github.some_example_name.old.editor.system.command.CommandEditorStackManager
-import io.github.some_example_name.old.editor.system.logic.LastActionType
+import io.github.some_example_name.old.editor.system.logic.ShowChangeRemoveDialog
+import io.github.some_example_name.old.editor.system.logic.ShowMutateDialog
+import io.github.some_example_name.old.editor.system.logic.ShowMutateOrDivideDialog
 import io.github.some_example_name.old.editor.system.logic.ToEditorDataMapper
 import io.github.some_example_name.old.editor.system.simulation.EditorSimulationSystem
-import io.github.some_example_name.old.editor.ui.dialog.ChangeRemoveActionDialog
-import io.github.some_example_name.old.editor.ui.dialog.DivideActionDialog
-import io.github.some_example_name.old.editor.ui.dialog.MutateActionDialog
-import io.github.some_example_name.old.editor.ui.dialog.MutateOrDivideDialog
 import io.github.some_example_name.old.entities.CellEntity
 import io.github.some_example_name.old.entities.LinkEntity
-import io.github.some_example_name.old.systems.genomics.genome.Action
-import io.github.some_example_name.old.ui.screens.MyGame
+import io.github.some_example_name.old.systems.physics.CollisionManager.Companion.PARTICLE_MAX_RADIUS
 
 class LeftRightClickManager(
     val commandEditorStackManager: CommandEditorStackManager,
     val editorSimulationSystem: EditorSimulationSystem,
-    val cellReplay: CellReplay,
-    val linkReplay: LinkReplay,
-    val eyeReplay: EyeReplay,
-    val neuralReplay: NeuralReplay,
     val cellEntity: CellEntity,
     val linkEntity: LinkEntity,
+    val neuralLinkReplay: NeuralLinkReplay,
     val symmetryManager: SymmetryManager,
     val cellSearchManager: CellSearchManager,
-    val toEditorDataMapper: ToEditorDataMapper
+    val toEditorDataMapper: ToEditorDataMapper,
+    val tryActionManager: TryActionManager
 ) {
 
-    var uiScreenCommands: UiScreenCommands? = null
-    private var defaultActionType: LastActionType? = null
-    private var defaultAction: Action? = null
-
-    private lateinit var camera: OrthographicCamera
-    private lateinit var game: MyGame
-    private var stage: Stage? = null
-
-    fun bindToScreen(
-        camera: OrthographicCamera,
-        game: MyGame,
-        stage: Stage
-    ) {
-        this.camera = camera
-        this.game = game
-        this.stage = stage
-    }
-
     fun leftClick(clickedIndex: Int, clickedCell: EditorCell, isCtrl: Boolean) {
-
-        val genomeStageInstruction = editorSimulationSystem.genome.genomeStageInstruction
+        val genomeStageInstruction = editorSimulationSystem.genomeStageInstruction
         if (!isCtrl) {
-            val newDividedCellPosition = cellSearchManager.tryToDivideCell(
+            // Место ищется под каждый радиус дочери: мелкая помещается там, где крупной
+            // тесно. Делить можно, если влезает хоть самая мелкая; диалог потом не даст
+            // выбрать радиус крупнее помещающегося.
+            val places = cellSearchManager.getDivisionPlaces(
                 clickedCellIndex = clickedIndex,
                 symmetryManager = symmetryManager
             )
+            val newDividedCellPosition = places.maxRadius?.let { places.positionFor(it) }
 
-            when {
+            uiScreenCommands = when {
                 clickedCell.isPhantom && clickedCell.divide != null -> {
-                    //Change и remove
-                    val dialogMutateOrDivide = ChangeRemoveActionDialog(
-                        clickedCell = clickedCell,
-                        divide = clickedCell.divide.copy(),
-                        game = game,
-                        bundle = DIGameGlobalContainer.bundle,
-                        onRemove = {
-                            tryToRemove(clickedIndex)
-                            defaultActionType = LastActionType.DELETE
-                            defaultAction = null
-                        },
-                        onChange = { divide ->
-                            tryToChange(clickedIndex, divide.copy())
-                            defaultActionType = LastActionType.CHANGE
-                            defaultAction = divide.copy(
-                                id = -1,
-                                angle = null,
-                                physicalLink = hashMapOf()
-                            )
-                        }
-                    )
-                    dialogMutateOrDivide.show(stage)
+                    ShowChangeRemoveDialog(clickedCell)
                 }
 
                 newDividedCellPosition != null && clickedCell.divide == null -> {
-                    val dialogMutateOrDivide = MutateOrDivideDialog(
+                    ShowMutateOrDivideDialog(
                         clickedCell = clickedCell,
-                        onMutate = {
-                            showMutateDialog(
-                                clickedCell,
-                                clickedIndex
-                            )
-                        },
-                        onDivide = {
-                            showDivideDialog(
-                                clickedCell,
-                                clickedIndex,
-                                newDividedCellPosition
-                            )
-                        },
-                        game = game,
-                        bundle = DIGameGlobalContainer.bundle
+                        parentCell = if (clickedCell.parentIndex != -1) toEditorDataMapper.mapToEditorData(
+                            clickedCell.parentIndex
+                        ) else null,
+                        newDividedCellPosition = newDividedCellPosition,
+                        places = places,
+                        currentTick = currentTick
                     )
-                    dialogMutateOrDivide.show(stage)
                 }
+
                 else -> {
-                    showMutateDialog(
-                        clickedCell,
-                        clickedIndex
+                    ShowMutateDialog(
+                        clickedCell = clickedCell,
+                        parentCell = if (clickedCell.parentIndex != -1) toEditorDataMapper.mapToEditorData(
+                            clickedCell.parentIndex
+                        ) else null,
+                        currentTick = currentTick
                     )
                 }
             }
         } else {
-            if (DIGenomeEditorContainer.previousCtrlClicked != -1 && DIGenomeEditorContainer.previousCtrlClicked != clickedIndex) {
-
-                val cellFrom = toEditorDataMapper.mapToEditorData(DIGenomeEditorContainer.previousCtrlClicked)
+            if (previousCtrlClicked != -1 && previousCtrlClicked != clickedIndex) {
+                //Выполнение команды по созданию нейролинка
+                val cellFrom = toEditorDataMapper.mapToEditorData(previousCtrlClicked)
                 val cellTo = toEditorDataMapper.mapToEditorData(clickedIndex)
-                val linkIndex = linkEntity.linkIndexMap.get(DIGenomeEditorContainer.previousCtrlClicked, clickedIndex)
+                // Есть ли связь между ними на тике, который виден, — по записи тика (NeuralLinkReplay.findLink).
+                val neuralLinkIndex = neuralLinkReplay.findLink(nextStageTick, previousCtrlClicked, clickedIndex)
+                // У какой из двух клеток связь записана — по её концам, а не по порядку нажатий: снять связь можно кликом с
+                // любого конца. Раньше брался флаг направления сигнала, будто первый клик — всегда первый конец; клик
+                // сначала по второму концу искал запись не у той клетки, и связь этой же стадии оставалась (отзыв автора
+                // 06.12.2026: «удаление стало работать только по направлению нейролинка»).
+                val linkStoredAtTo = neuralLinkIndex != -1 &&
+                    neuralLinkReplay.firstCell(nextStageTick, neuralLinkIndex) == clickedIndex
 
-                val nextStageTick = editorSimulationSystem.tickByStage[(DIGenomeEditorContainer.currentStage + 1).coerceIn(0,
-                    DIGenomeEditorContainer.lastStage
-                )]
-
-                val isNeural = if (linkIndex != -1) {
-                    linkReplay.getLinkIsNeural(nextStageTick, linkIndex) ?: throw Exception()
-                } else false
-
-                val isLink1NeuralDirected = if (linkIndex != -1) {
-                    linkReplay.getIsLink1NeuralDirected(nextStageTick, linkIndex) ?: throw Exception()
-                } else false
-
-                val isLongNeuralLink = if (linkIndex != -1) {
-                    linkReplay.getIsLongNeuralLink(nextStageTick, linkIndex) ?: throw Exception()
-                } else true
                 commandEditorStackManager.executeCommand(
                     command = AddNeuralLinkCommand(
-                        currentStage = DIGenomeEditorContainer.currentStage,
                         cellFrom = cellFrom,
                         cellTo = cellTo,
+                        linkStoredAtTo = linkStoredAtTo,
+                        color = linkColor,
+                        linkIndex = neuralLinkIndex,
                         stageInstruction = genomeStageInstruction,
-                        doesNeedAddNewStage = genomeStageInstruction.size <= DIGenomeEditorContainer.currentStage,
-                        isNeural = isNeural,
-                        isLink1NeuralDirected = isLink1NeuralDirected,
-                        isLongNeuralLink = isLongNeuralLink,
-                        color = DIGenomeEditorContainer.linkColor,
-                        linkId = linkIndex,
-                        cellAId = if (linkIndex != -1) {
-                            cellEntity.cellGenomeId[linkEntity.links1[linkIndex]]
-                        } else cellFrom.id,
-                        cellBId = if (linkIndex != -1) {
-                            cellEntity.cellGenomeId[linkEntity.links2[linkIndex]]
-                        } else cellTo.id
+                        currentTick = currentTick
                     )
                 )
+                // Кнопка телефона — парой касаний: связь проведена, выбор сброшен (SetNeuralLinking.pairs).
+                previousCtrlClicked = if (linkInPairs) -1 else clickedIndex
+            } else {
+                previousCtrlClicked = clickedIndex
             }
-            DIGenomeEditorContainer.previousCtrlClicked = clickedIndex
         }
     }
 
-    fun showMutateDialog(
-        clickedCell: EditorCell,
-        clickedIndex: Int
-    ) {
-        val dialogMutate = MutateActionDialog(
-            clickedCell = clickedCell,
-            parentCell = if (clickedCell.parentIndex != -1) toEditorDataMapper.mapToEditorData(
-                clickedCell.parentIndex
-            ) else null,
-            startCurrentStageTick = editorSimulationSystem.tickByStage[DIGenomeEditorContainer.currentStage],
-            eyeReplay = eyeReplay,
-            neuralReplay = neuralReplay,
-            cellReplay = cellReplay,
-            clickedIndex = clickedIndex,
-            game = game,
-            bundle = DIGameGlobalContainer.bundle,
-            onMutate = { action ->
-                defaultActionType = LastActionType.MUTATE
-                defaultAction = action.copy(
-                    id = -1,
-                    angle = null,
-                    physicalLink = hashMapOf()
-                )
-//                println(action.toString())
-                tryToMutate(clickedIndex, action.copy())
-            }
-        )
-        dialogMutate.show(stage)
-    }
-
-
-    fun showDivideDialog(
-        clickedCell: EditorCell,
-        clickedIndex: Int,
-        newDividedCellPosition: Pair<Float, Float>
-    ) {
-        val dialogDivide = DivideActionDialog(
-            clickedCell = clickedCell,
-            newDividedCellPosition = newDividedCellPosition,
-            game = game,
-            bundle = DIGameGlobalContainer.bundle,
-            onDivide = { action ->
-                defaultActionType = LastActionType.DIVIDE
-                defaultAction = action.copy(
-                    id = -1,
-                    angle = null,
-                    physicalLink = hashMapOf()
-                )
-//                println(action.toString())
-                tryToDivide(clickedIndex, newDividedCellPosition, action.copy())
-            }
-        )
-        dialogDivide.show(stage)
-    }
-
     fun rightClick(clickedIndex: Int, clickedCell: EditorCell) {
-        when (defaultActionType) {
+        //Выполнение послдней команды
+        when (tryActionManager.defaultActionType) {
             LastActionType.DIVIDE -> {
                 if (!clickedCell.isPhantom && clickedCell.divide == null ) {
-                    val newDividedCellPosition = cellSearchManager.tryToDivideCell(
-                        clickedCellIndex = clickedIndex,
-                        symmetryManager = symmetryManager
-                    )
-                    defaultAction?.let {
-                        tryToDivide(clickedIndex, newDividedCellPosition, it.copy(
+                    tryActionManager.defaultAction?.let {
+                        val newDividedCellPosition = cellSearchManager.getPositionForNewCell(
+                            clickedCellIndex = clickedIndex,
+                            childRadius = it.radius ?: PARTICLE_MAX_RADIUS,
+                            symmetryManager = symmetryManager
+                        )
+                        tryActionManager.tryToDivide(clickedIndex, newDividedCellPosition, it.copy(
                             id = -1,
                             angle = null,
                             physicalLink = hashMapOf()
@@ -246,16 +125,20 @@ class LeftRightClickManager(
                 }
             }
             LastActionType.MUTATE -> {
-                defaultAction?.let { tryToMutate(clickedIndex, it.copy(
-                    id = -1,
-                    angle = null,
-                    physicalLink = hashMapOf()
-                )) }
+                tryActionManager.defaultAction?.let {
+                    tryActionManager.tryToMutate(
+                        clickedIndex, it.copy(
+                            id = -1,
+                            angle = null,
+                            physicalLink = hashMapOf()
+                        )
+                    )
+                }
             }
             LastActionType.CHANGE -> {
                 if (clickedCell.isPhantom && clickedCell.divide != null) {
-                    defaultAction?.let {
-                        tryToChange(clickedIndex, it.copy(
+                    tryActionManager.defaultAction?.let {
+                        tryActionManager.tryToChange(clickedIndex, it.copy(
                             id = -1,
                             angle = null,
                             physicalLink = hashMapOf()
@@ -265,92 +148,10 @@ class LeftRightClickManager(
             }
             LastActionType.DELETE -> {
                 if (clickedCell.isPhantom && clickedCell.divide != null) {
-                    tryToRemove(clickedIndex)
+                    tryActionManager.tryToRemove(clickedIndex)
                 }
             }
             null -> {}
         }
     }
-
-    private fun tryToMutate(clickedCellIndex: Int, action: Action) {
-        val genomeStageInstruction = editorSimulationSystem.genome.genomeStageInstruction
-
-        commandEditorStackManager.executeCommand(
-            command = MutateCellCommand(
-                currentStage = currentStage,
-                action = action,
-                clickedCell = toEditorDataMapper.mapToEditorData(clickedCellIndex),
-                stageInstruction = genomeStageInstruction,
-                doesNeedAddNewStage = genomeStageInstruction.size <= currentStage,
-            )
-        )
-    }
-
-    private fun tryToChange(
-        clickedIndex: Int,
-        divide: Action
-    ) {
-        val genomeStageInstruction = editorSimulationSystem.genome.genomeStageInstruction
-        commandEditorStackManager.executeCommand(
-            command = ChangeDivideCommand(
-                currentStage = currentStage,
-                clickedCell = toEditorDataMapper.mapToEditorData(clickedIndex),
-                divide = divide,
-                stageInstruction = genomeStageInstruction
-            )
-        )
-    }
-
-    private fun tryToRemove(clickedCellIndex: Int) {
-        val genomeStageInstruction = editorSimulationSystem.genome.genomeStageInstruction
-        val clickedCell = toEditorDataMapper.mapToEditorData(clickedCellIndex)
-        commandEditorStackManager.executeCommand(
-            command = RemoveCellCommand(
-                currentStage = currentStage,
-                clickedCell = clickedCell,
-                parentCell = toEditorDataMapper.mapToEditorData(clickedCell.parentIndex),
-                stageInstruction = genomeStageInstruction
-            )
-        )
-    }
-
-    private fun tryToDivide(
-        clickedCellIndex: Int,
-        newDividedCellPosition: Pair<Float, Float>?,
-        action: Action
-    ) {
-        if (newDividedCellPosition == null) return
-//        pikSounds.random().play(GlobalSettings.SOUND_VOLUME / 100f)
-        val isLastTick = DIGenomeEditorContainer.currentTick == DIGenomeEditorContainer.lastTick
-
-        val genomeStageInstruction = editorSimulationSystem.genome.genomeStageInstruction
-
-        val radius = 0.5f //TODO поменять когда будет выбор радиуса
-
-        val neighboursIds = cellSearchManager.getAllCloseNeighboursEditor(
-            grabbedX = newDividedCellPosition.first,
-            grabbedY = newDividedCellPosition.second,
-            grabbedRadius = radius
-        )
-        val neighboursCells = neighboursIds.map {
-            toEditorDataMapper.mapToEditorData(it)
-        }
-
-        commandEditorStackManager.executeCommand(
-            command = DivideCellCommand(
-                clickedCell = toEditorDataMapper.mapToEditorData(clickedCellIndex),
-                neighboursCells = neighboursCells,
-                divide = action,
-                newId = editorSimulationSystem.maxCellId + 1,
-                newPoint = newDividedCellPosition,
-                doesNeedAddNewStage = genomeStageInstruction.size <= DIGenomeEditorContainer.currentStage,
-                stageInstruction = genomeStageInstruction,
-                currentStage = DIGenomeEditorContainer.currentStage,
-            )
-        )
-
-//        if (isLastTick)
-//            putUiCommand(NextTickButtonTap)
-    }
-
 }

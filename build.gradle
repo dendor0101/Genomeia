@@ -1,17 +1,15 @@
 buildscript {
   repositories {
     mavenCentral()
-    maven { url 'https://s01.oss.sonatype.org' }
     gradlePluginPortal()
     mavenLocal()
     google()
-    maven { url 'https://oss.sonatype.org/content/repositories/snapshots/' }
-    maven { url 'https://s01.oss.sonatype.org/content/repositories/snapshots/' }
+    maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
   }
   dependencies {
-    classpath "com.android.tools.build:gradle:8.5.2"
+    classpath "com.android.tools.build:gradle:8.9.3"
     classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion"
-
+    classpath "org.jetbrains.kotlin:kotlin-serialization:$kotlinVersion"
   }
 }
 
@@ -22,8 +20,8 @@ allprojects {
   // This allows you to "Build and run using IntelliJ IDEA", an option in IDEA's Settings.
   idea {
     module {
-      outputDir file('build/classes/java/main')
-      testOutputDir file('build/classes/java/test')
+      outputDir = file('build/classes/java/main')
+      testOutputDir = file('build/classes/java/test')
     }
   }
 }
@@ -31,7 +29,9 @@ allprojects {
 configure(subprojects - project(':android')) {
   apply plugin: 'java-library'
   apply plugin: 'kotlin'
-  sourceCompatibility = 8
+  apply plugin: 'org.jetbrains.kotlin.plugin.serialization'
+  java.sourceCompatibility = 21
+  java.targetCompatibility = 21
 
   // From https://lyze.dev/2021/04/29/libGDX-Internal-Assets-List/
   // The article can be helpful when using assets.txt in your project.
@@ -56,9 +56,43 @@ configure(subprojects - project(':android')) {
   compileJava {
     options.incremental = true
   }
-  compileKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
-  compileTestKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
+  compileKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+  compileTestKotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
 
+  // Физика на Rust (RUST_PORT.md): -PrustShadow гоняет любой стенд, проверку или тест с тенью —
+  // каждый PhysicsWorld повторяет себя в мире на Rust и сверяется с ним побитово после каждого
+  // тика (RustShadow.kt). -PrustShadowEvery=N — сверка раз в N тиков (отпечаток 100k частиц дорог).
+  // Физика на Rust в игре (RustEngine.kt): -PrustEngine — мир физики шагает на Rust у любого запуска, проверки и теста
+  // (на ПК — для проверок; игре Rust нужен на Android). Биты те же, что у Kotlin.
+  // Библиотека Rust — вход задач по содержимому (см. test в physics/build.gradle): иначе после правки только кода Rust
+  // тесты под тенью или движком Rust считались бы «актуальными» и не шли против новой библиотеки.
+  if (rootProject.hasProperty('rustEngine')) {
+    def lib = rootProject.file('physics-native/target/release/' + System.mapLibraryName('genomeia_physics_jni'))
+    [JavaExec, Test].each { type ->
+      tasks.withType(type).configureEach {
+        dependsOn ':physics:cargoBuild'
+        systemProperty 'genomeia.physics.native', lib.absolutePath
+        systemProperty 'genomeia.physics.engine', 'rust'
+        inputs.files(lib).withPropertyName('rustLibraryEngine').withPathSensitivity(PathSensitivity.NONE)
+      }
+    }
+  }
+  if (rootProject.hasProperty('rustShadow')) {
+    def lib = rootProject.file('physics-native/target/release/' + System.mapLibraryName('genomeia_physics_jni'))
+    [JavaExec, Test].each { type ->
+      tasks.withType(type).configureEach {
+        dependsOn ':physics:cargoBuild'
+        systemProperty 'genomeia.physics.native', lib.absolutePath
+        systemProperty 'genomeia.physics.rust', 'shadow'
+        inputs.files(lib).withPropertyName('rustLibraryShadow').withPathSensitivity(PathSensitivity.NONE)
+        // Тень замедляет тик в разы: сквозным проверкам игры — больше времени на сценарий.
+        systemProperty 'bugReplayCheck.timeoutSec', '3600'
+        if (rootProject.hasProperty('rustShadowEvery')) {
+          systemProperty 'genomeia.physics.rust.every', rootProject.property('rustShadowEvery')
+        }
+      }
+    }
+  }
 }
 
 subprojects {
@@ -66,13 +100,21 @@ subprojects {
   ext.appName = 'Genomeia'
   repositories {
     mavenCentral()
-    maven { url 'https://s01.oss.sonatype.org' }
+    // Lua уровней — Cobalt (MIT, форк LuaJ из CC: Tweaked). Публикуется только здесь;
+    // из этого репозитория берём только его группу.
+    maven {
+      url = 'https://maven.squiddev.cc'
+      content { includeGroup 'cc.tweaked' }
+    }
     // You may want to remove the following line if you have errors downloading dependencies.
     mavenLocal()
-    maven { url 'https://oss.sonatype.org/content/repositories/snapshots/' }
-    maven { url 'https://s01.oss.sonatype.org/content/repositories/snapshots/' }
-    maven { url 'https://jitpack.io' }
+    maven { url = 'https://central.sonatype.com/repository/maven-snapshots/' }
+    maven { url = 'https://jitpack.io' }
+    maven { url = 'https://teavm.org/maven/repository/' }
   }
 }
 
 eclipse.project.name = 'Genomeia' + '-parent'
+
+// Сборка для игроков (jar, exe, zip с Java, APK): gradlew --no-daemon releaseDist — см. release.gradle.
+apply from: file('release.gradle')

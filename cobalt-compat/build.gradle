@@ -1,0 +1,103 @@
+// Cobalt (Lua уровней) для всех платформ, без методов JDK, которых нет на старых Android.
+//
+// Отчёты 02.12.2026 (Xiaomi, Android 11): релизная сборка падала на старте любого уровня кампании —
+// NoSuchMethodError на Arrays.equals(byte[], int, int, byte[], int, int) из LuaString. Cobalt собран под
+// Java 17, а сравнение кусков массивов (equals и mismatch по диапазону) есть в Android только с API 33.
+// R8 их назад не переносит: в списке вынесенных вызовов API (ExternalSyntheticApiModelOutline в
+// mapping.txt) это были единственные вызовы Cobalt новее minSdk 21.
+//
+// Как устроено: задача patchCobalt берёт исходный jar Cobalt и в его классах заменяет эти вызовы на
+// CobaltArrays (тот же результат, тот же дескриптор). Готовые классы — часть выхода модуля, :core
+// зависит от модуля, а не от Cobalt напрямую: ПК, телефон, iOS и веб исполняют один и тот же байткод.
+// Не нашла ни одного такого вызова (новая версия Cobalt) — сборка падает: тогда модуль, возможно, уже не
+// нужен, и это решает человек, а не тихий пропуск.
+//
+// Отвергнуто: подмена только в сборке Android (AsmClassVisitorFactory) — iOS (MOE) осталась бы с той же
+// бедой, а ПК исполнял бы другой код, чем телефон; копия исходника LuaString — 1000 строк чужого кода
+// вместо двух вызовов.
+buildscript {
+  repositories { mavenCentral() }
+  // ASM уже есть в пути сборки через плагин Android; здесь — явно, чтобы модуль не зависел от этого.
+  dependencies { classpath "org.ow2.asm:asm:9.8" }
+}
+
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
+
+configurations {
+  cobaltOriginal { transitive = false; canBeConsumed = false }
+}
+
+dependencies {
+  cobaltOriginal "cc.tweaked:cobalt:0.9.10"
+  testImplementation "junit:junit:4.13.2"
+  testImplementation "org.ow2.asm:asm:9.8"
+}
+
+def cobaltOriginalFiles = configurations.cobaltOriginal
+def patchedDir = layout.buildDirectory.dir('cobalt-patched')
+
+def patchCobalt = tasks.register('patchCobalt') {
+  description = 'Cobalt без Arrays.equals/mismatch по диапазону: вызовы заменены на CobaltArrays'
+  inputs.files(cobaltOriginalFiles).withPropertyName('cobalt')
+  outputs.dir(patchedDir)
+  doLast {
+    def out = patchedDir.get().asFile
+    project.delete(out)
+    out.mkdirs()
+    // Вызовы методов Java 9+, которых нет в Android до API 33: имя -> дескриптор. Замена — статический
+    // метод CobaltArrays с тем же именем и дескриптором.
+    def targets = ['equals': '([BII[BII)Z', 'mismatch': '([BII[BII)I']
+    def compat = 'io/github/some_example_name/cobaltcompat/CobaltArrays'
+    int replaced = 0
+    cobaltOriginalFiles.files.each { jar ->
+      new java.util.zip.ZipFile(jar).withCloseable { zip ->
+        zip.entries().each { entry ->
+          if (entry.directory || entry.name.startsWith('META-INF/')) return
+          def bytes = zip.getInputStream(entry).bytes
+          if (entry.name.endsWith('.class')) {
+            def reader = new ClassReader(bytes)
+            def writer = new ClassWriter(reader, 0)
+            int before = replaced
+            reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
+              @Override
+              MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+                def mv = super.visitMethod(access, name, desc, signature, exceptions)
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                  @Override
+                  void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean itf) {
+                    if (opcode == Opcodes.INVOKESTATIC && owner == 'java/util/Arrays' && targets[mName] == mDesc) {
+                      replaced++
+                      super.visitMethodInsn(opcode, compat, mName, mDesc, false)
+                    } else {
+                      super.visitMethodInsn(opcode, owner, mName, mDesc, itf)
+                    }
+                  }
+                }
+              }
+            }, 0)
+            if (replaced != before) {
+              bytes = writer.toByteArray()
+              logger.info("cobalt-compat: ${entry.name} — заменено вызовов: ${replaced - before}")
+            }
+          }
+          def file = new File(out, entry.name)
+          file.parentFile.mkdirs()
+          file.bytes = bytes
+        }
+      }
+    }
+    if (replaced == 0) {
+      throw new GradleException('cobalt-compat: в Cobalt не нашлось ни одного вызова Arrays.equals/mismatch ' +
+        'по диапазону. Новая версия Cobalt? Проверить, нужен ли ещё этот модуль (cobalt-compat/build.gradle).')
+    }
+  }
+}
+
+// Классы Cobalt — часть выхода модуля наравне со скомпилированным CobaltArrays: так их получают и путь
+// компиляции :core (каталоги классов), и jar для Android, ПК и остальных платформ. Так же свой выход
+// добавляет плагин Kotlin.
+sourceSets.main.output.classesDirs.from(files(patchedDir).builtBy(patchCobalt))

@@ -1,42 +1,39 @@
 package io.github.some_example_name.old.cells
 
-import io.github.some_example_name.old.commands.WorldCommandType
+import io.github.some_example_name.old.core.CellSettings
 import io.github.some_example_name.old.core.utils.pinkColors
 
 class Zygote(cellTypeId: Int) : Cell(
+    key = "zygote",
     defaultColor = pinkColors[0],
     cellTypeId = cellTypeId,
-    isDirected = true
+    isDirected = true,
+    defaultCellSettings = CellSettings(
+        maxEnergy = 10f,
+        cellStiffness = 0.02f,
+        linkStiffness = 0.0125f,
+        energyActionCost = 0f
+    )
 ) {
 
-    override fun onStart(cellIndex: Int, threadId: Int, genomeIndex: Int) {
-        with(cellEntity) {
-            val parentOrganIndex = cellIndex
-            val subGenome = 1//TODO subGenome
-            val genome = genomeManager.genomes[genomeIndex]
-            val genomeSize: Int = genome.genomeStageInstruction.size
-            val dividedTimes: Int = genome.dividedTimes[0]
-            val mutatedTimes: Int = genome.mutatedTimes[0]
+    // Организм зиготе заводят до неё самой — OrganismSpawner (игрок, продюсер).
 
-            val buffer = if (threadId != -1) { worldCommandsManager.worldCommandBuffer[threadId] } else worldCommandsManager.worldCommandLastBuffer
-
-            buffer.push(
-                type = WorldCommandType.ADD_ORGAN,
-                ints = intArrayOf(
-                    parentOrganIndex,
-                    genomeIndex,
-                    genomeSize,
-                    dividedTimes,
-                    mutatedTimes,
-                    cellIndex
-                )
-            )
+    override fun doOnTick(cellIndex: Int, threadId: Int) = with (cellEntity) {
+        // Пустышка (зигота от деления или мутации) не копит энергию: иначе она работала бы
+        // листом, которого в геноме нет. См. CellEntity.isDormantZygote.
+        if (cellGenomeId[cellIndex] == ROOT_CELL_GENOME_ID &&
+            energy[cellIndex] < substrateSettings.cellsSettings[cellType[cellIndex].toInt()].maxEnergy
+        ) {
+            energy[cellIndex] += substrateSettings.data.amountOfSolarEnergy
         }
     }
 
-    override fun doOnTick(cellIndex: Int, threadId: Int) = with (cellEntity) {
-        if (energy[cellIndex] < substrateSettings.cellsSettings[cellType[cellIndex].toInt()].maxEnergy) {
-            energy[cellIndex] += substrateSettings.data.amountOfSolarEnergy
-        }
+    companion object {
+        /**
+         * Номер корня в геноме. Корень сажают с ним игрок и продюсер (OrganismSpawner,
+         * Producer), а номера клеток от деления начинаются с единицы (maxCellId + 1 в
+         * редакторе), поэтому зигота с другим номером — заведомо не корень.
+         */
+        const val ROOT_CELL_GENOME_ID = 0
     }
 }

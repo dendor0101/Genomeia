@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.core.color_picker
 
+import io.github.some_example_name.old.core.ui.uiDensity
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.scenes.scene2d.Actor
@@ -14,9 +15,9 @@ import com.kotcrab.vis.ui.widget.VisTextButton
 import com.kotcrab.vis.ui.widget.VisWindow
 import com.kotcrab.vis.ui.widget.color.ColorPickerListener
 import com.kotcrab.vis.ui.widget.color.ColorPickerStyle
-import io.github.some_example_name.old.ui.screens.MyGame
-import io.github.some_example_name.old.ui.screens.applyCustomFont
-import io.github.some_example_name.old.ui.dialogs.setupTitleSize
+import io.github.some_example_name.old.core.DIGameGlobalContainer.game
+import io.github.some_example_name.old.game.applyCustomFont
+import io.github.some_example_name.old.core.ui.setupTitleSize
 
 
 //TODO сделать dispose всех ColorPicker
@@ -24,7 +25,6 @@ class ColorPicker(
     styleName: String = "default",
     title: String = "Color Picker",
     listener: ColorPickerListener? = null,
-    val game: MyGame,
     val colorInit: Color
 ) : VisWindow(title, VisUI.getSkin().get(styleName, ColorPickerStyle::class.java)), Disposable {
 
@@ -45,7 +45,7 @@ class ColorPicker(
         setupTitleSize(game)
 
         val style = style as ColorPickerStyle
-        picker = BasicColorPicker(game, style.pickerStyle, listener)
+        picker = BasicColorPicker(game, style.pickerStyle, listener).also { it.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.COLOR_PICKER }
         picker.setColor(colorInit)
 
         isModal = true
@@ -57,7 +57,7 @@ class ColorPicker(
 //        picker.setAllowAlphaEdit(false)
         add(picker)
         row()
-        val density = Gdx.graphics.density
+        val density = uiDensity
         add(createButtons()).align(Align.center).pad(8f * density)
 
         pack()
@@ -67,7 +67,7 @@ class ColorPicker(
     }
 
     private fun createButtons(): VisTable {
-        val density = Gdx.graphics.density
+        val density = uiDensity
         val buttonBar = ButtonBar()
         buttonBar.isIgnoreSpacing = true
 //        buttonBar.setButton(ButtonType.LEFT, VisTextButton(RESTORE.get()).also {
@@ -92,6 +92,8 @@ class ColorPicker(
             game.applyCustomFont(it)
             it.labelCell.pad(10f * density).padLeft(35f * density).padRight(35f * density)
             okButton = it
+            // Проводник обучения подсвечивает «Ok» (TutorialGuide).
+            it.name = io.github.some_example_name.old.editor.tutorial.TutorialTargets.COLOR_OK
             table.add(it).align(Align.center)
             it.addListener(object : ChangeListener() {
                 override fun changed(event: ChangeEvent, actor: Actor) {
@@ -158,6 +160,9 @@ class ColorPicker(
 //    fun restoreLastColor() {
 //        picker.restoreLastColor()
 //    }
+
+    /** Цвет, выбранный в палитре сейчас (до «Ok»): по нему проводник обучения решает, что подсветить. */
+    val pickedColor: Color get() = picker.color
 
     override fun setColor(newColor: Color) {
         picker.setColor(newColor)

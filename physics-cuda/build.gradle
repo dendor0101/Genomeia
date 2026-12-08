@@ -1,0 +1,184 @@
+// ОПЫТ: ФИЗИКА НА CUDA (26.11.2026, CUDA_PORT.md). Только ПК (Windows x64). Драйверный API CUDA — через libffi ядра
+// LWJGL (nvcuda.dll ставится вместе с драйвером), ядра — файлы src/main/cuda/*.cu, собранные nvcc в PTX; PTX лежит в
+// ресурсах, поэтому запуск тулкита не требует — он нужен только задаче compileCudaKernels. Игра, :core и :physics о
+// модуле не знают; эталон — Kotlin (:physics), сверка побитовая.
+//
+// Проверки и стенды карты (cudaSubstepCheck и соседи) — в своём наборе исходников verification: им нужны стенды
+// (:physics-lab), а игра (:lwjgl3 через DesktopPhysics) берёт только main — устройство тика, драйвер и PTX. Прежде
+// :physics-lab был зависимостью main, и код стендов с их ресурсами (11 МБ) попадал в jar игры (замечание сессии слияния,
+// 29.11).
+sourceSets {
+  verification {
+    compileClasspath += sourceSets.main.output
+    runtimeClasspath += sourceSets.main.output
+  }
+}
+configurations {
+  verificationImplementation.extendsFrom implementation
+  verificationRuntimeOnly.extendsFrom runtimeOnly
+}
+// Проверки — в том же пакете, что код карты, и пользуются его internal: та же область видимости, что у main.
+kotlin.target.compilations.verification.associateWith(kotlin.target.compilations.main)
+dependencies {
+  implementation project(':physics')
+  implementation "org.lwjgl:lwjgl:$lwjgl3Version"
+  runtimeOnly "org.lwjgl:lwjgl:$lwjgl3Version:natives-windows"
+  // Мир из тел настоящих геномов (StandWorld, GenomeBodies) — как у genomeBench; только проверкам.
+  verificationImplementation project(':physics-lab')
+  testImplementation "junit:junit:4.13.2"
+}
+
+def cudaJvmArgs = ['-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8',
+                   // Раскладка кучи одна и та же в каждом запуске — как у стендов :physics-lab (4K aliasing).
+                   '-XX:G1HeapRegionSize=32m']
+
+// ЭТАП 0: драйвер, карта, загрузка PTX, запуск, таймеры и арифметика IEEE на карте против JVM.
+// gradlew --no-daemon :physics-cuda:cudaSmoke
+tasks.register('cudaSmoke', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: имя карты и драйвер, запуск ядра из PTX, побитовая сверка умножения, сложения, корня и деления с JVM'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaSmokeKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs
+}
+
+// ЭТАП 1: проход связей блоков на GPU против Kotlin — побитовая сверка и замер.
+// gradlew --no-daemon :physics-cuda:cudaLinkBench -Pcells=20000 -PmaxBody=1000 -Ppasses=20
+tasks.register('cudaLinkBench', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: проход связей блоков на GPU против Kotlin (один поток и воркеры) — биты и время'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaLinkBenchKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  // mode (без links.ptx): plain — ручное ядро обычной связи, cells — ручное ядро связи игры (клетки, волокно).
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('passes') ?: '20', project.findProperty('workers') ?: '8',
+          project.findProperty('warm') ?: '30', project.findProperty('mode') ?: 'plain']
+  if (project.hasProperty('substeps')) systemProperty 'genomeia.substeps', project.property('substeps')
+  // Нитей на блок CUDA (по умолчанию 32 — CudaLinkPass.THREADS): -Pthreads=128.
+  if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
+}
+
+// Все варианты ядра связей links.cu (мышцы-кластеры, scaled, soft, утолщение волокна 0.5 и 1) против Kotlin, в обоих порядках.
+// gradlew --no-daemon :physics-cuda:cudaKernelCheck   (нужен links.ptx — задача compileCudaKernels)
+tasks.register('cudaKernelCheck', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: все варианты ядра связей links.cu против Kotlin побитово, в порядке по цветам и по номерам'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaKernelCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs
+}
+
+// Этап 2: подшаг на карте против Kotlin — обход блоков по стадиям (блоки, швы, общий предел) и целиком, скорости,
+// сопротивление среды и учёт импульса за тик, подшаги без касаний подряд; биты и время (нужен substep.ptx). -Pbounds=1 —
+// рамка мира впритык к телам (интегрирование упирается в неё).
+// gradlew --no-daemon :physics-cuda:cudaSubstepCheck -Pcells=20000 -PmaxBody=1000
+tasks.register('cudaSubstepCheck', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: подшаг без касаний (обход блоков, скорости, сопротивление среды, учёт импульса, мышцы и рост по подшагам) против Kotlin — биты и время'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaSubstepCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  if (project.hasProperty('bounds')) systemProperty 'cuda.bounds', project.property('bounds')
+  if (project.hasProperty('jitter')) systemProperty 'cuda.jitter', project.property('jitter')
+  if (project.hasProperty('gravity')) systemProperty 'cuda.gravity', project.property('gravity')
+  if (project.hasProperty('ticks')) systemProperty 'cuda.ticks', project.property('ticks')
+  if (project.hasProperty('soft')) systemProperty 'cuda.soft', project.property('soft')
+  if (project.hasProperty('contacts')) systemProperty 'cuda.contacts', project.property('contacts')
+  if (project.hasProperty('contactScene')) systemProperty 'cuda.contactScene', project.property('contactScene')
+  if (project.hasProperty('only')) systemProperty 'cuda.only', project.property('only')
+  if (project.hasProperty('chainSteps')) systemProperty 'cuda.chainSteps', project.property('chainSteps')
+  if (project.hasProperty('contactSpeed')) systemProperty 'cuda.contactSpeed', project.property('contactSpeed')
+  if (project.hasProperty('ccdSpeed')) systemProperty 'cuda.ccdSpeed', project.property('ccdSpeed')
+  if (project.hasProperty('threads')) systemProperty 'cuda.threads', project.property('threads')
+  if (project.hasProperty('packed')) systemProperty 'cuda.packed', project.property('packed')
+  if (project.hasProperty('packedProfile')) systemProperty 'cuda.packedProfile', project.property('packedProfile')
+  if (project.hasProperty('packedShards')) systemProperty 'cuda.packedShards', project.property('packedShards')
+  if (project.hasProperty('packedOnly')) systemProperty 'cuda.packedOnly', project.property('packedOnly')
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
+  // -PeventsB=0 — события посреди тика по-старому (тик с событием — Kotlin с подшага события).
+  if (project.hasProperty('eventsB')) systemProperty 'cuda.eventsB', project.property('eventsB')
+  // Свежая память карты — байты 0xFF (CudaDriver.POISON): чтение незалитого места расходится с Kotlin. -Ppoison=0 — без.
+  systemProperty 'cuda.poison', project.findProperty('poison') ?: '1'
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('passes') ?: '10', project.findProperty('workers') ?: '8', project.findProperty('warm') ?: '30']
+}
+
+// Цена событий мира на карте (задание автора 29.11: события инкрементально и локально): вызов и шаг после каждого события
+// против шага без событий, сборка мира. Миллион — мимо Gradle под сторожем памяти (-Xmx30g).
+// gradlew --no-daemon :physics-cuda:cudaEventBench -Pcells=20000 -Prounds=8
+tasks.register('cudaEventBench', JavaExec) {
+  group = 'verification'
+  description = 'CUDA: цена событий мира (гибель, разрыв, рождение, свободная частица, новое тело, удаление, уплотнение) — вызов и шаг после'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.physics.cuda.CudaEventBenchKt'
+  if (project.hasProperty('patchCheck')) systemProperty 'cuda.patchCheck', project.property('patchCheck')
+  if (project.hasProperty('eventsB')) systemProperty 'cuda.eventsB', project.property('eventsB')
+  workingDir = rootProject.projectDir
+  jvmArgs cudaJvmArgs + ["-Xmx${project.findProperty('xmx') ?: '6g'}"]
+  args = [project.findProperty('cells') ?: '20000', project.findProperty('maxBody') ?: '1000',
+          project.findProperty('rounds') ?: '8', project.findProperty('workers') ?: '8']
+}
+
+// Путь классов модуля в build/cuda/classpath.txt — для запуска java мимо Gradle (большие миры под сторожем памяти).
+tasks.register('writeCudaClasspath') {
+  group = 'build'
+  description = 'Пишет путь классов :physics-cuda в build/cuda/classpath.txt'
+  def out = layout.buildDirectory.file('cuda/classpath.txt')
+  inputs.files sourceSets.verification.runtimeClasspath
+  outputs.file out
+  doLast { out.get().asFile.text = sourceSets.verification.runtimeClasspath.asPath }
+}
+
+// СБОРКА ЯДЕР: nvcc → PTX в ресурсы. Нужен CUDA Toolkit (CUDA_PATH) и компилятор C++ из Visual Studio Build Tools.
+// gradlew --no-daemon :physics-cuda:compileCudaKernels
+//
+// Флаги ради побитового совпадения с JVM (CUDA_PORT.md, «Биты»): -fmad=false — умножение и сложение не сливаются в FMA
+// (в PTX они идут с пометкой .rn, и драйвер их тоже не сливает); -prec-div=true, -prec-sqrt=true, -ftz=false — деление
+// и корень по IEEE, денормали не обнуляются (это и так умолчания без --use_fast_math, но пусть будут видны). PTX — под
+// виртуальную архитектуру compute_61 (GTX 10xx и новее): драйвер сам переводит его под карту игрока.
+// После сборки задача проверяет, что в PTX нет ни одной инструкции fma — иначе биты разошлись бы молча.
+def cudaSources = fileTree('src/main/cuda') { include '*.cu' }
+// Общие заголовки (law.cuh — закон, block.cuh — стадии набора): правка в них пересобирает все ядра.
+def cudaHeaders = fileTree('src/main/cuda') { include '*.cuh' }
+def ptxDir = file('src/main/resources/cuda')
+// PTX пишется в ресурсы, а их забирает processResources: в одной сборке — сначала ядра. mustRunAfter, а не dependsOn:
+// обычная сборка тулкита не требует и берёт PTX из ресурсов как есть.
+tasks.named('processResources') { mustRunAfter 'compileCudaKernels' }
+tasks.register('compileCudaKernels') {
+  group = 'build'
+  description = 'nvcc: src/main/cuda/*.cu → src/main/resources/cuda/*.ptx (флаги точных битов)'
+  inputs.files cudaSources
+  inputs.files cudaHeaders
+  outputs.dir ptxDir
+  doLast {
+    def cudaPath = System.getenv('CUDA_PATH')
+    if (cudaPath == null) throw new GradleException('Нет CUDA_PATH: поставьте CUDA Toolkit (см. CUDA_PORT.md)')
+    def nvcc = new File(cudaPath, 'bin/nvcc.exe')
+    // nvcc даже для PTX прогоняет исходник через препроцессор cl.exe, а тому нужны заголовки CRT и Windows SDK из
+    // окружения vcvars64: без него «cannot open include file». Путь — -Pvcvars=…, иначе Build Tools 2022 по умолчанию.
+    def vcvars = project.findProperty('vcvars') ?:
+      'C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat'
+    if (!new File(vcvars.toString()).exists()) throw new GradleException("Нет ${vcvars}: нужен C++ из Visual Studio Build Tools")
+    ptxDir.mkdirs()
+    cudaSources.each { File cu ->
+      def ptx = new File(ptxDir, cu.name.replace('.cu', '.ptx'))
+      // Команда — через .bat: кавычки в аргументе cmd /c из Java на Windows ломаются.
+      def bat = project.layout.buildDirectory.file("tmp/nvcc-${cu.name}.bat").get().asFile
+      bat.parentFile.mkdirs()
+      bat.text = "@echo off\r\ncall \"${vcvars}\" >nul\r\n\"${nvcc.path}\" -ptx -arch=compute_61 -fmad=false " +
+                 "-prec-div=true -prec-sqrt=true -ftz=false -O3 -o \"${ptx.path}\" \"${cu.path}\"\r\n"
+      def proc = ['cmd', '/c', bat.path].execute(null, projectDir)
+      def out = new StringBuffer(); def err = new StringBuffer()
+      proc.waitForProcessOutput(out, err)
+      if (proc.exitValue() != 0) throw new GradleException("nvcc ${cu.name}: ${err}${out}")
+      def fused = ptx.readLines().findAll { it.trim().startsWith('fma.') }
+      if (!fused.isEmpty()) throw new GradleException("${ptx.name}: в PTX есть FMA (${fused.size()}), биты разошлись бы с JVM")
+      println "PTX: ${ptx.name} (${ptx.length()} байт)"
+    }
+  }
+}

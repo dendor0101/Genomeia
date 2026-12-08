@@ -1,60 +1,54 @@
 package io.github.some_example_name.old.core
 
-import com.badlogic.gdx.Application
-import com.badlogic.gdx.Gdx
-import com.badlogic.gdx.graphics.Color
-import com.badlogic.gdx.graphics.Texture
-import com.badlogic.gdx.graphics.g2d.NinePatch
-import com.badlogic.gdx.scenes.scene2d.utils.NinePatchDrawable
 import com.badlogic.gdx.utils.Disposable
-import com.kotcrab.vis.ui.VisUI
-import com.kotcrab.vis.ui.widget.VisTextButton
 import io.github.some_example_name.old.cells.base.CellListBuilder
 import io.github.some_example_name.old.commands.UserCommandManager
 import io.github.some_example_name.old.commands.WorldCommandsManager
-import io.github.some_example_name.old.core.DIGameGlobalContainer.genomeJsonReader
-import io.github.some_example_name.old.core.DIGameGlobalContainer.shaderManager
-import io.github.some_example_name.old.core.DIGameGlobalContainer.substrateSettings
+import io.github.some_example_name.old.core.DIGameGlobalContainer.worldRenderer
 import io.github.some_example_name.old.entities.CellEntity
-import io.github.some_example_name.old.entities.EyeEntity
 import io.github.some_example_name.old.entities.LinkEntity
 import io.github.some_example_name.old.entities.NeuralEntity
+import io.github.some_example_name.old.entities.TriangleEntity
+import io.github.some_example_name.old.entities.NeuralLinkEntity
 import io.github.some_example_name.old.entities.OrganEntity
 import io.github.some_example_name.old.entities.ParticleEntity
-import io.github.some_example_name.old.entities.PheromoneEmitterEntity
 import io.github.some_example_name.old.entities.PheromoneEntity
-import io.github.some_example_name.old.entities.ProducerEntity
 import io.github.some_example_name.old.entities.SpecialEntity
 import io.github.some_example_name.old.entities.SpecialModDataEntity
 import io.github.some_example_name.old.systems.simulation.SimulationData
 import io.github.some_example_name.old.entities.SubstancesEntity
-import io.github.some_example_name.old.entities.TailEntity
 import io.github.some_example_name.old.systems.pheromone.PheromonesManager
 import io.github.some_example_name.old.systems.genomics.CellSystem
 import io.github.some_example_name.old.systems.genomics.DivideManager
 import io.github.some_example_name.old.systems.genomics.MutateManager
 import io.github.some_example_name.old.systems.genomics.OrganManager
 import io.github.some_example_name.old.systems.genomics.genome.GenomeManager
-import io.github.some_example_name.old.systems.pheromone.PheromoneShaderManager
-import io.github.some_example_name.old.systems.pheromone.PheromoneShaderManagerLibgdx
 import io.github.some_example_name.old.systems.physics.GridManager
 import io.github.some_example_name.old.systems.physics.LinkPhysicsSystem
 import io.github.some_example_name.old.systems.physics.ParticlePhysicsSystem
 import io.github.some_example_name.old.systems.render.RenderBufferManager
 import io.github.some_example_name.old.systems.render.RenderSystem
-import io.github.some_example_name.old.systems.render.ShaderManager
 import io.github.some_example_name.old.systems.simulation.SimulationSystem
 import io.github.some_example_name.old.systems.simulation.ThreadManager
-import io.github.some_example_name.old.ui.screens.GlobalSettings.GRID_HEIGHT
-import io.github.some_example_name.old.ui.screens.GlobalSettings.GRID_WIDTH
-import io.github.some_example_name.old.ui.screens.androidPheromoneRendererFactory
-import io.github.some_example_name.old.ui.screens.androidRendererFactory
+import io.github.some_example_name.old.features.worldeditor.WorldTerrainManager
+import io.github.some_example_name.old.systems.genomics.NeuralLinkManager
+import io.github.some_example_name.old.systems.maps.MapSave
+import io.github.some_example_name.old.systems.physics.CollisionManager
+import io.github.some_example_name.old.physics.bridge.GamePhysicsWorkers
+import io.github.some_example_name.old.physics.bridge.WorldPhysics
+import io.github.some_example_name.old.systems.rules.WorldRules
 import kotlin.getValue
 
-object DISimulationContainer:  DIContext, Disposable {
+object DISimulationContainer : DIContext, Disposable {
 
-    override var gridWidth = 128
-    override var gridHeight = 128
+    /**
+     * Мир без рецепта (тест генома из редактора) — 256×256. Мир из редактора карты берёт
+     * размер из рецепта, сохранённый — из сохранения: см. [resizeWorld].
+     */
+    const val DEFAULT_GRID_SIZE = 256
+
+    override var gridWidth = DEFAULT_GRID_SIZE
+    override var gridHeight = DEFAULT_GRID_SIZE
     const val HALF_CHUNK_HEIGHT = 4 // Also max particle speed
     var chunkHeight = HALF_CHUNK_HEIGHT * 2
     var heightMultiplier = chunkHeight * 2
@@ -63,46 +57,20 @@ object DISimulationContainer:  DIContext, Disposable {
     override var totalChunks = threadCount * 2
     override var chunkSize = gridSize / totalChunks
 
-    var energyTransportRate = substrateSettings.data.rateOfEnergyTransferInLinks
+    /**
+     * Свои настройки у мира: их на ходу меняют настройки мира ([worldRules]). Общие
+     * (DIGameGlobalContainer.substrateSettings) читает и редактор генома — правка мира их не трогает.
+     */
+    val substrateSettings = WorldRules.ownSettings(DIGameGlobalContainer.substrateSettings, DIGameGlobalContainer.defaultCellSettingsMap)
+
+    var energyTransportRate = substrateSettings.data.rateOfEnergyTransferInLinks * 8f
     var linkMaxLength2 = 3f * 3f
     var cellsSettings = substrateSettings.cellsSettings
-    var roundStyle: VisTextButton.VisTextButtonStyle
-    var roundStyleToggle: VisTextButton.VisTextButtonStyle
-
 
     init {
         if (gridHeight % heightMultiplier != 0) throw Exception("gridHeight should be a multiple of (halfChunkHeight * 2 * 2)")
         println("thread count: $threadCount")
         println("thread count: $heightMultiplier")
-        val patch = NinePatch(Texture(Gdx.files.internal("button.png")), 20, 20, 20, 20)
-
-        //разрабочтик привет, я тут тебе пару подсказок оставлю
-        //общие стили
-        val roundUp = NinePatchDrawable(patch).tint(Color(0.44f, 0.40f, 0.40f, 1f))
-        val roundDown = NinePatchDrawable(patch).tint(Color(0.2f,0.2f,0.2f,1f))
-        val roundOver = NinePatchDrawable(patch).tint(Color(0f, 0.9f, 1f, 1f))
-
-        val baseStyle = VisUI.getSkin().get("blue", VisTextButton.VisTextButtonStyle::class.java)
-//        val toggleRoundChecked = NinePatchDrawable(patch).tint(Color(0f, 0.9f, 1f, 1f))
-
-        //Стиль для обычных кнопок
-        roundStyle = VisTextButton.VisTextButtonStyle(baseStyle).apply {
-            up = roundUp
-            down = roundDown
-            over = roundOver
-        }
-
-        //
-        val toggleBaseStyle = VisUI.getSkin().get("toggle", VisTextButton.VisTextButtonStyle::class.java)
-        roundStyleToggle = VisTextButton.VisTextButtonStyle(toggleBaseStyle).apply {
-            up = roundUp
-            over = roundOver
-            down = roundDown
-
-            // Перезаписываем прямоугольные текстуры toggle на наши скругленные
-            checked = roundOver
-            checkedOver = roundOver
-        }
     }
 
     override val gridManager = GridManager(
@@ -111,17 +79,16 @@ object DISimulationContainer:  DIContext, Disposable {
         diContext = this,
         maxAmountOfParticles = 4
     )
-    private val cellListBuilder = CellListBuilder(this)
+    private val cellListBuilder = CellListBuilder().apply {
+        bindToDIContext(this@DISimulationContainer)
+    }
     val cellList = cellListBuilder.instances
     val zygote = cellListBuilder.zygote
 
-    val tailEntity = TailEntity(
-        tailStartMaxAmount = 1_000
-    )
     override val organEntity = OrganEntity(
         organStartMaxAmount = 400
     )
-    val simulationData = SimulationData()
+    override val simulationData = SimulationData()
     override val particleEntity = ParticleEntity(
         particlesStartMaxAmount = 30_000,
         gridManager = gridManager
@@ -130,26 +97,13 @@ object DISimulationContainer:  DIContext, Disposable {
         neuralStartMaxAmount = 10_000,
         cellList = cellList
     )
-    private val eyeEntity = EyeEntity(
-        eyeStartMaxAmount = 3_000
-    )
-    private val producerEntity = ProducerEntity(
-        producerStartMaxAmount = 100
-    )
     val specialModDataEntity = SpecialModDataEntity(
-        specialModDataStartMaxAmount = 100
-    )
-    val pheromoneEmitterEntity = PheromoneEmitterEntity(
-        pheromoneEmitterStartMaxAmount = 100
+        specialModDataStartMaxAmount = 4_300
     )
 
     override val specialEntity = SpecialEntity(
         cellsStartMaxAmount = 10_000,
-        eyeEntity = eyeEntity,
-        tailEntity = tailEntity,
-        specialModDataEntity = specialModDataEntity,
-        producerEntity = producerEntity,
-        pheromoneEmitterEntity = pheromoneEmitterEntity
+        specialModDataEntity = specialModDataEntity
     )
     override val cellEntity = CellEntity(
         cellsStartMaxAmount = 10_000,
@@ -158,15 +112,31 @@ object DISimulationContainer:  DIContext, Disposable {
         substrateSettings = substrateSettings,
         cellList = cellList,
         neuralEntity = neuralEntity,
-        specialEntity = specialEntity
+        specialEntity = specialEntity,
+        organEntity = organEntity
     )
     override val linkEntity = LinkEntity(
         20_000,
         cellEntity = cellEntity,
         gridManager = gridManager,
         particleEntity = particleEntity,
-        diContext = this
+        diContext = this,
+        organEntity = organEntity
     )
+    override val neuralLinkEntity = NeuralLinkEntity(
+        5_000,
+        cellEntity = cellEntity
+    )
+
+    /** Треугольники тел по аренам организмов, см. TriangleEntity. */
+    val triangleEntity = TriangleEntity(20_000)
+
+    init {
+        // Связывается здесь, а не конструктором: organEntity создаётся раньше всех,
+        // потому что CellEntity/LinkEntity/NeuralLinkEntity уже зависят от него.
+        // Без этого вызова арены просто не выдаются, и всё идёт прежним путём.
+        organEntity.bindEntities(cellEntity, particleEntity, linkEntity, neuralLinkEntity, triangleEntity)
+    }
     override val pheromoneEntity = PheromoneEntity(
         gridManager = gridManager
     )
@@ -177,26 +147,21 @@ object DISimulationContainer:  DIContext, Disposable {
     )
 
     override val entityList = listOf(
-        tailEntity,
         organEntity,
         particleEntity,
         neuralEntity,
-        eyeEntity,
         specialModDataEntity,
         specialEntity,
         cellEntity,
         linkEntity,
+        neuralLinkEntity,
         pheromoneEntity,
         substancesEntity,
-        producerEntity,
-        pheromoneEmitterEntity
+        triangleEntity
     )
 
     override val genomeManager = GenomeManager(
-        genomeJsonReader = genomeJsonReader,
-        simulationData = simulationData,
-        isGenomeEditor = false,
-        genomeName = null
+        simulationData = simulationData
     )
 
     override val organManager = OrganManager(
@@ -205,39 +170,22 @@ object DISimulationContainer:  DIContext, Disposable {
         cellEntity = cellEntity
     )
 
-
-    var androidPheromoneRenderer: PheromoneShaderManager? = androidPheromoneRendererFactory?.invoke()
-    val pheromoneShaderManager: PheromoneShaderManager = when (Gdx.app.type) {
-        Application.ApplicationType.Desktop -> PheromoneShaderManagerLibgdx()
-        Application.ApplicationType.Android -> androidPheromoneRenderer!!
-        Application.ApplicationType.HeadlessDesktop -> TODO()
-        Application.ApplicationType.Applet -> TODO()
-        Application.ApplicationType.WebGL -> TODO()
-        Application.ApplicationType.iOS -> TODO()
-    }
-
-
-
     val renderBufferManager = RenderBufferManager(
+        genomes = genomeManager.genomes,
         simulationData = simulationData,
         cellEntity = cellEntity,
         particleEntity = particleEntity,
         linkEntity = linkEntity,
         cellList = cellList,
         specialEntity = specialEntity,
-        pheromoneEntity = pheromoneEntity
+        pheromoneEntity = pheromoneEntity,
+        neuralLinkEntity = neuralLinkEntity
     )
 
     val renderSystem = RenderSystem(
-        cellEntity = cellEntity,
-        linkEntity = linkEntity,
-        shaderManager = shaderManager,
-        pheromoneShaderManager = pheromoneShaderManager,
-        particleEntity = particleEntity,
-        renderBufferManager = renderBufferManager,
-        diContext = this,
-        pheromoneEntity = pheromoneEntity
-    )
+        worldRenderer = worldRenderer,
+        renderBufferManager = renderBufferManager
+    ).also { renderBufferManager.playerMarks = io.github.some_example_name.old.features.simulation.PlayerMarks() }
 
     val userCommandManager = UserCommandManager(
         organEntity = organEntity,
@@ -247,7 +195,9 @@ object DISimulationContainer:  DIContext, Disposable {
         simulationData = simulationData,
         gridManager = gridManager,
         particleEntity = particleEntity,
-        zygote = zygote
+        zygote = zygote,
+        isEditor = false,
+        isJournaled = true
     )
 
     override val worldCommandsManager = WorldCommandsManager(
@@ -256,6 +206,7 @@ object DISimulationContainer:  DIContext, Disposable {
         organEntity = organEntity,
         cellEntity = cellEntity,
         linkEntity = linkEntity,
+        neuralLinkEntity = neuralLinkEntity,
         particleEntity = particleEntity,
         pheromoneEntity = pheromoneEntity,
         substrateSettings = substrateSettings,
@@ -275,6 +226,19 @@ object DISimulationContainer:  DIContext, Disposable {
         particleEntity = particleEntity,
         cellEntity = cellEntity
     )
+    val worldTerrainManager = WorldTerrainManager(
+        particleEntity = particleEntity,
+        substancesEntity = substancesEntity
+    )
+
+    val collisionManager = CollisionManager(
+        entity = particleEntity,
+        worldCommandsManager = worldCommandsManager,
+        linkEntity = linkEntity,
+        cellList = cellList,
+        cellEntity = cellEntity,
+        substancesEntity = substancesEntity
+    )
 
     val particlePhysicsSystem = ParticlePhysicsSystem(
         entity = particleEntity,
@@ -286,12 +250,17 @@ object DISimulationContainer:  DIContext, Disposable {
         cellList = cellList,
         cellEntity = cellEntity,
         substancesEntity = substancesEntity,
-        pheromonesManager = pheromonesManager
+        pheromonesManager = pheromonesManager,
+        collisionManager = collisionManager
     )
 
     val threadManager = ThreadManager(
         simulationData = simulationData
-    )
+    ).apply {
+        // Порядок команд мира не зависит от того, какой воркер что посчитал (WorkOrder).
+        workOrder = worldCommandsManager.workOrder
+        renderBufferManager.threads = this
+    }
 
     val divideManager = DivideManager(
         cellEntity = cellEntity,
@@ -304,12 +273,12 @@ object DISimulationContainer:  DIContext, Disposable {
     val mutateManager = MutateManager(
         cellEntity = cellEntity,
         linkEntity = linkEntity,
+        neuralLinkEntity = neuralLinkEntity,
         worldCommandsManager = worldCommandsManager,
         particleEntity = particleEntity,
         gridManager = gridManager,
         specialEntity = specialEntity,
-        organEntity = organEntity,
-        isEditor = false
+        organEntity = organEntity
     )
 
     val cellSystem = CellSystem(
@@ -331,9 +300,37 @@ object DISimulationContainer:  DIContext, Disposable {
         cellEntity = cellEntity,
         worldCommandsManager = worldCommandsManager,
         cellSystem = cellSystem,
+        simulationData = simulationData,
         diContext = this
     )
 
+    val neuralLinkManager = NeuralLinkManager(
+        neuralLinkEntity = neuralLinkEntity,
+        cellEntity = cellEntity,
+        threadManager = threadManager
+    )
+
+    /** Настройки мира: окно «Настройки мира», команды SetWorldRule и ResetWorldRules. */
+    val worldRules = WorldRules(
+        settings = substrateSettings,
+        base = DIGameGlobalContainer.substrateSettings,
+        cellKeys = cellList.keys(),
+        cellEntity = cellEntity,
+        cellSystem = cellSystem
+    ).also { userCommandManager.worldRules = it }
+
+    /** Физика-библиотека на воркерах игры (этап B1). */
+    val worldPhysics = WorldPhysics(
+        organEntity = organEntity,
+        cellEntity = cellEntity,
+        linkEntity = linkEntity,
+        particleEntity = particleEntity,
+        substancesEntity = substancesEntity,
+        gridManager = gridManager,
+        pheromonesManager = pheromonesManager,
+        worldCommandsManager = worldCommandsManager,
+        workers = GamePhysicsWorkers(threadManager)
+    ).also { it.rules = worldRules }
 
     val simulationSystem by lazy {
         SimulationSystem(
@@ -343,9 +340,10 @@ object DISimulationContainer:  DIContext, Disposable {
             organEntity = organEntity,
             cellEntity = cellEntity,
             linkEntity = linkEntity,
+            neuralLinkEntity = neuralLinkEntity,
+            neuralLinkManager = neuralLinkManager,
             particleEntity = particleEntity,
             pheromoneEntity = pheromoneEntity,
-            substancesEntity = substancesEntity,
             substrateSettings = substrateSettings,
             threadManager = threadManager,
             genomeManager = genomeManager,
@@ -354,11 +352,30 @@ object DISimulationContainer:  DIContext, Disposable {
             simulationData = simulationData,
             cellSystem = cellSystem,
             userCommandManager = userCommandManager,
-            shaderManager = shaderManager,
-            renderSystem = renderSystem,
             entityList = entityList,
             renderBufferManager = renderBufferManager,
-            pheromonesManager = pheromonesManager
+            pheromonesManager = pheromonesManager,
+            worldPhysics = worldPhysics,
+            worldTerrainManager = worldTerrainManager,
+            worldRules = worldRules
+        )
+    }
+
+    val mapSave by lazy {
+        MapSave(
+            worldPhysics = worldPhysics,
+            worldRules = worldRules,
+            entities = MapSave.namedEntities(
+                organEntity, particleEntity, neuralEntity, specialModDataEntity, specialEntity, cellEntity,
+                linkEntity, neuralLinkEntity, triangleEntity, pheromoneEntity, substancesEntity
+            ),
+            cellEntity = cellEntity,
+            organEntity = organEntity,
+            genomeManager = genomeManager,
+            simulationData = simulationData,
+            simulationSystem = simulationSystem,
+            diContext = this,
+            resizeWorld = ::resizeWorld
         )
     }
 
@@ -366,11 +383,13 @@ object DISimulationContainer:  DIContext, Disposable {
         TODO("Not yet implemented")
     }
 
-    fun resizeWorld() {
-        if (GRID_WIDTH == gridWidth && GRID_HEIGHT == gridHeight) return
-        gridWidth = GRID_WIDTH
-        gridHeight = GRID_HEIGHT
-
+    /**
+     * Сетка под мир [width]×[height]. Звать только при остановленном потоке симуляции:
+     * массивы сетки, буферы команд и воркеры пересоздаются.
+     */
+    fun resizeWorld(width: Int, height: Int) {
+        gridWidth = width
+        gridHeight = height
         chunkHeight = HALF_CHUNK_HEIGHT * 2
         heightMultiplier = chunkHeight * 2
         gridSize = gridWidth * gridHeight

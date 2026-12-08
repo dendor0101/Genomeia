@@ -4,7 +4,8 @@ buildscript {
     gradlePluginPortal()
   }
   dependencies {
-    classpath "io.github.fourlastor:construo:1.5.1"
+    classpath "io.github.fourlastor:construo:2.1.0"
+    classpath "edu.sc.seis.launch4j:launch4j:4.0.0"
     if(enableGraalNative == 'true') {
       classpath "org.graalvm.buildtools.native:org.graalvm.buildtools.native.gradle.plugin:0.9.28"
     }
@@ -20,44 +21,105 @@ apply plugin: 'org.jetbrains.kotlin.jvm'
 import io.github.fourlastor.construo.Target
 
 sourceSets.main.resources.srcDirs += [ rootProject.file('assets').path ]
-mainClassName = 'io.github.some_example_name.lwjgl3.Lwjgl3Launcher'
-application.setMainClass(mainClassName)
-eclipse.project.name = appName + '-lwjgl3'
-java.sourceCompatibility = 8
-java.targetCompatibility = 8
-if (JavaVersion.current().isJava9Compatible()) {
-        compileJava.options.release.set(8)
+application.mainClass = 'io.github.some_example_name.lwjgl3.Lwjgl3Launcher'
+application.applicationName = appName
+// Проверки игровой логики доступны Gradle, но не входят в распространяемый JAR.
+sourceSets {
+  verification {
+    compileClasspath += sourceSets.main.output
+    runtimeClasspath += sourceSets.main.output
+  }
 }
-kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
+configurations {
+  verificationImplementation.extendsFrom implementation
+  verificationRuntimeOnly.extendsFrom runtimeOnly
+}
+
+
+tasks.register('opticalPreferencesRestartCheck', JavaExec) {
+  group = 'verification'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.OpticalPreferencesRestartCheckKt'
+  workingDir = rootProject.projectDir
+}
+eclipse.project.name = appName + '-lwjgl3'
+java.sourceCompatibility = 21
+java.targetCompatibility = 21
+if (JavaVersion.current().isJava9Compatible()) {
+        compileJava.options.release.set(21)
+}
+kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
 
 dependencies {
+  testImplementation "junit:junit:4.13.2"
   implementation "com.badlogicgames.gdx:gdx-backend-lwjgl3:$gdxVersion"
   implementation "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
   implementation "com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-desktop"
   implementation project(':core')
-  implementation "com.badlogicgames.gdx-video:gdx-video-lwjgl3:1.3.3"
+  // Многопоточность игры (пул воркеров, поток симуляции): Threads.install() в каждом main до MyGame.
+  implementation project(':threads')
+  implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0"
+  implementation "org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.11.0"
+
+  // Сущности симуляции держат списки fastutil, а у core он implementation — без этой строки
+  // проверки из verification (saveRoundTrip) не видят типов aliveList. В сборку не добавляет ничего:
+  // в рантайме он и так приходит через core.
+  implementation "it.unimi.dsi:fastutil:8.5.16"
+  // Физика-библиотека: у core она implementation, а проверки сверяют мир игры со стендом
+  // (standParityCheck) напрямую через PhysicsWorld.
+  implementation project(':physics')
+  // Физика мира на видеокарте (опыт с CUDA, этап 5): устройство тика, если есть карта NVIDIA (DesktopPhysics).
+  implementation project(':physics-cuda')
 
   if(enableGraalNative == 'true') {
     implementation "io.github.berstanio:gdx-svmhelper-backend-lwjgl3:$graalHelperVersion"
-    }
 
+  }
+  // Forces LWJGL3 to use at least $lwjgl3Version, currently 3.4.1, to avoid warnings on Java 25 and up.
+  constraints{
+    implementation("org.lwjgl:lwjgl:$lwjgl3Version")
+    implementation("org.lwjgl:lwjgl-glfw:$lwjgl3Version")
+    implementation("org.lwjgl:lwjgl-jemalloc:$lwjgl3Version")
+    implementation("org.lwjgl:lwjgl-openal:$lwjgl3Version")
+    implementation("org.lwjgl:lwjgl-opengl:$lwjgl3Version")
+    implementation("org.lwjgl:lwjgl-stb:$lwjgl3Version")
+  }
 }
 
-def os = System.properties['os.name'].toLowerCase()
+// Автономный настольный комплект для игрока; пути конфигурации вычисляются на его ПК.
+tasks.register("genomeMcpDist", Copy) {
+  dependsOn tasks.named("jar")
+  from(tasks.named("jar").flatMap { it.archiveFile }) { rename { "Genomeia.jar" } }
+  from(rootProject.file("docs/genome-mcp.md"))
+  from(project.file("src/mcp-dist"))
+  into(layout.buildDirectory.dir("genome-mcp"))
+}
+
+def os = System.properties['os.name'].toLowerCase(Locale.ROOT)
+
+// Число подшагов физики на глаз: gradlew :lwjgl3:run -Psubsteps=16 (см. SolverParameters.SUBSTEPS).
+tasks.withType(JavaExec).configureEach {
+  if (project.hasProperty('substeps')) systemProperty 'genomeia.substeps', project.property('substeps')
+}
 
 run {
   workingDir = rootProject.file('assets').path
 // You can uncomment the next line if your IDE claims a build failure even when the app closed properly.
   //setIgnoreExitValue(true)
-
+  jvmArgs += "--enable-native-access=ALL-UNNAMED"
   if (os.contains('mac')) jvmArgs += "-XstartOnFirstThread"
+// Прокидывает -Dgenomeia.* из командной строки Gradle в JVM игры:
+// gradlew :lwjgl3:run -Dgenomeia.start=GoWorldEditor -Dgenomeia.screenshot=shot.png
+  System.properties.each { key, value ->
+    if (key.toString().startsWith('genomeia.')) systemProperty(key.toString(), value)
+  }
 }
 
 jar {
 // sets the name of the .jar file this produces to the name of the game or app, with the version after.
   archiveFileName.set("${appName}-${projectVersion}.jar")
 // the duplicatesStrategy matters starting in Gradle 7.0; this setting works.
-  duplicatesStrategy(DuplicatesStrategy.EXCLUDE)
+  duplicatesStrategy = DuplicatesStrategy.EXCLUDE
   dependsOn configurations.runtimeClasspath
   from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
 // these "exclude" lines remove some unnecessary duplicate files in the output JAR.
@@ -66,8 +128,10 @@ jar {
     exclude('META-INF/INDEX.LIST', 'META-INF/maven/**')
   }
 // setting the manifest makes the JAR runnable.
+// enabling native access helps avoid a warning when Java 24 or later runs the JAR.
+// setting Multi-Release to true allows LWJGL3 to use different classes on recent Java versions.
   manifest {
-    attributes 'Main-Class': project.mainClassName
+    attributes 'Main-Class': application.mainClass, 'Enable-Native-Access': 'ALL-UNNAMED', 'Multi-Release': 'true'
   }
 // this last step may help on some OSes that need extra instruction to make runnable JARs.
   doLast {
@@ -75,42 +139,90 @@ jar {
   }
 }
 
-construo {
-    // name of the executable
-    name.set(appName)
-    // human-readable name, used for example in the `.app` name for macOS
-    humanName.set(appName)
-    // Optional, defaults to project version property
-    version.set("$projectVersion")
+// Builds a JAR that only includes the files needed to run on macOS, not Windows or Linux.
+// The file size for a Mac-only JAR is about 7MB smaller than a cross-platform JAR.
+tasks.register("jarMac") {
+  dependsOn("jar")
+  group("build")
+  jar.archiveFileName.set("${appName}-${projectVersion}-mac.jar")
+  jar.exclude("windows/x86/**", "windows/x64/**", "linux/arm32/**", "linux/arm64/**", "linux/x64/**", "**/*.dll", "**/*.so",
+    'META-INF/INDEX.LIST', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA')
+  dependencies {
+    jar.exclude("windows/x86/**", "windows/x64/**", "linux/arm32/**", "linux/arm64/**", "linux/x64/**",
+      'META-INF/INDEX.LIST', 'META-INF/maven/**')
+  }
+}
 
-    targets.configure {
-      create("linuxX64", Target.Linux) {
-        architecture.set(Target.Architecture.X86_64)
-        jdkUrl.set("https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.12%2B7/OpenJDK17U-jdk_x64_linux_hotspot_17.0.12_7.tar.gz")
-      }
-      create("macM1", Target.MacOs) {
-        architecture.set(Target.Architecture.AARCH64)
-        jdkUrl.set("https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.12%2B7/OpenJDK17U-jdk_aarch64_mac_hotspot_17.0.12_7.tar.gz")
-        // macOS needs an identifier
-        identifier.set("io.github.some_example_name." + appName)
-        // Optional: icon for macOS
-        macIcon.set(project.file("icons/logo.icns"))
-      }
-      create("macX64", Target.MacOs) {
-        architecture.set(Target.Architecture.X86_64)
-        jdkUrl.set("https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.12%2B7/OpenJDK17U-jdk_x64_mac_hotspot_17.0.12_7.tar.gz")
-        // macOS needs an identifier
-        identifier.set("io.github.some_example_name." + appName)
-        // Optional: icon for macOS
-        macIcon.set(project.file("icons/logo.icns"))
-      }
-      create("winX64", Target.Windows) {
-        architecture.set(Target.Architecture.X86_64)
-        jdkUrl.set("https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.12%2B7/OpenJDK17U-jdk_x64_windows_hotspot_17.0.12_7.zip")
-        // Uncomment the next line to show a console when the game runs, to print messages.
-        //useConsole.set(true)
-      }
+// Builds a JAR that only includes the files needed to run on Linux, not Windows or macOS.
+// The file size for a Linux-only JAR is about 5MB smaller than a cross-platform JAR.
+tasks.register("jarLinux") {
+  dependsOn("jar")
+  group("build")
+  jar.archiveFileName.set("${appName}-${projectVersion}-linux.jar")
+  jar.exclude("windows/x86/**", "windows/x64/**", "macos/arm64/**", "macos/x64/**", "**/*.dll", "**/*.dylib",
+    'META-INF/INDEX.LIST', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA')
+  dependencies {
+    jar.exclude("windows/x86/**", "windows/x64/**", "macos/arm64/**", "macos/x64/**",
+      'META-INF/INDEX.LIST', 'META-INF/maven/**')
+  }
+}
+
+// Builds a JAR that only includes the files needed to run on Windows, not Linux or macOS.
+// The file size for a Windows-only JAR is about 6MB smaller than a cross-platform JAR.
+tasks.register("jarWin") {
+  dependsOn("jar")
+  group("build")
+  jar.archiveFileName.set("${appName}-${projectVersion}-win.jar")
+  jar.exclude("macos/arm64/**", "macos/x64/**", "linux/arm32/**", "linux/arm64/**", "linux/x64/**", "**/*.dylib", "**/*.so",
+    'META-INF/INDEX.LIST', 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA')
+  dependencies {
+    jar.exclude("macos/arm64/**", "macos/x64/**", "linux/arm32/**", "linux/arm64/**", "linux/x64/**",
+      'META-INF/INDEX.LIST', 'META-INF/maven/**')
+  }
+}
+
+construo {
+  // name of the executable
+  name.set(appName)
+  // human-readable name, used for example in the `.app` name for macOS
+  humanName.set(appName)
+  jlink {
+    guessModulesFromJar.set(false)
+    // You may need to add more modules, as needed.
+    modules.addAll("java.base", "java.management", "java.desktop", "jdk.unsupported")
+  }
+
+  targets.configure {
+    register("linuxX64", Target.Linux) {
+      architecture.set(Target.Architecture.X86_64)
+      jdkUrl.set("https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.10%2B7/OpenJDK21U-jdk_x64_linux_hotspot_21.0.10_7.tar.gz")
+      // Linux does not currently have a way to set the icon on the executable
     }
+    register("macM1", Target.MacOs) {
+      architecture.set(Target.Architecture.AARCH64)
+      jdkUrl.set("https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.10%2B7/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.10_7.tar.gz")
+      // macOS needs an identifier
+      identifier.set("io.github.some_example_name." + appName)
+      // Optional: icon for macOS, as an ICNS file
+      macIcon.set(project.file("icons/logo.icns"))
+    }
+    register("macX64", Target.MacOs) {
+      architecture.set(Target.Architecture.X86_64)
+      jdkUrl.set("https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.10%2B7/OpenJDK21U-jdk_x64_mac_hotspot_21.0.10_7.tar.gz")
+      // macOS needs an identifier
+      identifier.set("io.github.some_example_name." + appName)
+      // Optional: icon for macOS, as an ICNS file
+      macIcon.set(project.file("icons/logo.icns"))
+    }
+    register("winX64", Target.Windows) {
+      architecture.set(Target.Architecture.X86_64)
+      // Optional: icon for Windows, as a PNG
+      icon.set(project.file("icons/logo.png"))
+      jdkUrl.set("https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.10%2B7/OpenJDK21U-jdk_x64_windows_hotspot_21.0.10_7.zip")
+      // Uncomment the next line to show a console when the game runs, to print messages.
+      //useConsole.set(true)
+    }
+  }
 }
 
 // Equivalent to the jar task; here for compatibility with gdx-setup.
@@ -135,6 +247,381 @@ distributions {
 startScripts.dependsOn(':lwjgl3:jar')
 startScripts.classpath = project.tasks.jar.outputs.files
 
+// Helps if debugging on Linux with an Nvidia GPU.
+// This means StartupHelper won't try to restart the JVM, which can prevent debugging.
+// This only applies to Gradle tasks, not main methods debugged when launching a main() method directly.
+// As a more general solution, set the environment variable __GL_THREADED_OPTIMIZATIONS to 0 globally, on Linux
+// machines with Nvidia GPUs where you need to debug LWJGL3 apps and games.
+// You can also set __GL_THREADED_OPTIMIZATIONS to 0 in run configurations, which you would need per main() method.
+// StartupHelper will still restart the JVM to set this environment variable when run as a distributable JAR, which is
+// a good thing for end users. They won't need to ever set the debug-specific environment variable.
+tasks.withType(JavaExec.class).configureEach {
+  environment("__GL_THREADED_OPTIMIZATIONS", 0)
+}
+
 if(enableGraalNative == 'true') {
   apply from: file("nativeimage.gradle")
+}
+
+// exe с иконкой из одного файла и общая сборка для игроков — см. release.gradle.
+apply from: file("release.gradle")
+
+
+// Лаунчеры стенда компилируются отдельно: библиотека и её проверки не входят в JAR игры.
+// main.output даёт StartupHelper, но не подтягивает зависимости основной игры в стенд.
+sourceSets {
+  lab {
+    compileClasspath += sourceSets.main.output
+    runtimeClasspath += sourceSets.main.output + files(rootProject.file('assets'))
+  }
+}
+dependencies {
+  labImplementation project(':physics-lab')
+  labImplementation "com.badlogicgames.gdx:gdx-backend-lwjgl3:$gdxVersion"
+  labRuntimeOnly "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-desktop"
+}
+
+
+// Регрессия рецепта мира: gradlew :lwjgl3:worldSpecCheck
+// Ненулевой код, если карта по WorldSpec разошлась с картой редактора.
+tasks.register('worldSpecCheck', JavaExec) {
+  group = 'verification'
+  description = 'Совпадает ли карта по рецепту с картой на экране редактора'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.WorldSpecCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8'
+}
+
+// Тело стенда в мире игры: gradlew :lwjgl3:standParityCheck [-Pgenome=… -Pbody=…]
+// Одно взрослое тело (A-11) в мире по правилам стенда и в мире игры с теми же входами —
+// побитово ли, и какое отличие мира игры ломает биты; сопротивление (толчок) и гребок.
+tasks.register('standParityCheck', JavaExec) {
+  group = 'verification'
+  description = 'Взрослое тело в мире стенда и в мире игры: побитово, толчок, гребок'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.StandParityCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('genome') ?: 'docs/physics/genomes/A-11.genome',
+          project.findProperty('body') ?: 'docs/physics/repros/detached-fragments-2026-10-21/body.txt']
+}
+
+// Рост тела с нуля в мире игры с разбором каждого разрыва: gradlew :lwjgl3:growthCheck
+// [-Pgenome=… -Pticks=1,5,20]. По умолчанию Burdock leaf.
+tasks.register('growthCheck', JavaExec) {
+  group = 'verification'
+  description = 'Рост тела по стадиям генома в мире игры: каждый разрыв с причиной'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.GrowthCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('genome') ?: 'assets/genomes/Burdock leaf.genome',
+          project.findProperty('ticks') ?: '1,5,20']
+}
+
+// Готовая сцена фона меню (assets/menu/scene.map): организмы растут заранее с опорой в позе
+// редактора, затем сцена грузится и живёт -check тиков с отчётом. См. MenuSceneBake.kt.
+//   gradlew :lwjgl3:menuSceneBake [-Pscene=docs/menu-scene/scene.txt] [-Pout=assets/menu/scene.map]
+tasks.register('menuSceneBake', JavaExec) {
+  group = 'verification'
+  description = 'Выращивает и записывает сцену фона главного меню'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.MenuSceneBakeKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('scene') ?: 'docs/menu-scene/scene.txt',
+          project.findProperty('out') ?: 'assets/menu/scene.map']
+}
+
+// Замер производительности настоящей игры: мир 256×256, сетка организмов одного генома. См. PerfCheck.kt.
+//   gradlew :lwjgl3:perfCheck -Pgenome="Burdock leaf" -Pcount=4 -Pterrain=1
+tasks.register('perfCheck', JavaExec) {
+  group = 'verification'
+  description = 'UPS, загрузка процессора и фазы тика на сетке организмов, с террейном и без'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.PerfCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  ['genome', 'count', 'terrain', 'grow', 'measure', 'workers', 'clear', 'stages', 'sleep', 'jfr', 'snapshot', 'warm', 'render', 'world', 'fps'].each { p ->
+    if (project.hasProperty(p)) systemProperty "perf.$p", project.property(p)
+  }
+}
+
+// Регрессия сохранения мира: gradlew :lwjgl3:saveRoundTrip
+// Игра в окне сохраняет мир, загружает его и сверяет состояние побайтно; ненулевой код — регрессия.
+// -Pkeep оставляет файл сохранения в maps/.
+tasks.register('saveRoundTrip', JavaExec) {
+  group = 'verification'
+  description = 'Сохранение и загрузка мира восстанавливают его состояние побайтно'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.SaveRoundTripKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  if (project.hasProperty('keep')) systemProperty 'keep', 'true'
+  if (project.hasProperty('loadSlot')) systemProperty 'saveRoundTrip.load', project.property('loadSlot')
+}
+
+// Несколько копий игры, запущенных разом, не роняют друг друга: gradlew :lwjgl3:parallelLaunchCheck
+// (отчёты 13.11: копии делили папку сессии и падали на старте с AccessDeniedException).
+tasks.register('parallelLaunchCheck', JavaExec) {
+  group = 'verification'
+  description = 'Четыре копии игры стартуют одновременно и закрываются без краша'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.ParallelLaunchCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+}
+
+// Память записи роста в редакторе генома на всех встроенных геномах: gradlew :lwjgl3:editorMemoryCheck
+// (отчёт игрока 11.11: OutOfMemoryError при открытии Megalodon на телефоне с кучей 256 МБ).
+tasks.register('editorMemoryCheck', JavaExec) {
+  group = 'verification'
+  description = 'Запись роста в редакторе укладывается в предел памяти на всех встроенных геномах'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.EditorMemoryCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+}
+
+// Перевод старых JSON-геномов в .genome с запеканием из редактора: gradlew :lwjgl3:genomeJsonCheck
+// Каждый файл переводится тем же путём, что импорт в игре, и сверяется с «открыть в редакторе и
+// сохранить» побайтно; ненулевой код — перевод не совпал. -Pfrom=каталог с JSON, -Pto=куда класть.
+tasks.register('genomeJsonCheck', JavaExec) {
+  group = 'verification'
+  description = 'Старые JSON-геномы переводятся в .genome так же, как их сохранил бы редактор'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.GenomeJsonCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('from') ?: 'core/src/test/resources/legacy-genomes', project.findProperty('to') ?: 'lwjgl3/build/genomeJsonCheck']
+}
+
+// Допекание встроенных геномов (снимок для превью и т.п.) тем же кодом, что свои при запуске:
+// gradlew :lwjgl3:bakeBundledGenomes [-Pdir=каталог]. Ненулевой код — не
+// допёкся или снимок не повторился при втором выращивании.
+tasks.register('bakeBundledGenomes', JavaExec) {
+  group = 'verification'
+  description = 'Встроенные геномы допекаются, как свои при запуске игры, и снимок превью повторяется'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BakeBundledGenomesKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('dir') ?: 'assets/genomes']
+}
+
+// Тела настоящих геномов для стендов физики:
+//   gradlew --no-daemon :lwjgl3:standGenomeExport -Pfrom=путь[;путь…] [-Pto=каталог]
+// Каждый файл (.genome или старый JSON) проходит импорт игры с запеканием, и из него выгружается то, из
+// чего мост заводит тело в физике, вместе со стадиями роста. См. StandGenomeExport.kt.
+tasks.register('standGenomeExport', JavaExec) {
+  group = 'verification'
+  description = 'Выгружает тела геномов (поза, связи, треугольники, стадии роста) для стендов физики'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.StandGenomeExportKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  args = [project.findProperty('to') ?: 'physics-lab/src/main/resources/stand-genomes', project.findProperty('from') ?: '']
+}
+
+// Запись и повтор бага целиком: gradlew :lwjgl3:bugReplayCheck
+// Ручная проверка отправки на настоящий сервер: -PbugFile=путь/к/отчёту.bug.
+tasks.register('bugUploadCheck', JavaExec) {
+  group = 'verification'
+  description = 'Отправляет указанный .bug на сервер тем же кодом, что кнопка игры'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BugUploadCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  doFirst {
+    if (!project.hasProperty('bugFile')) throw new GradleException('Укажите -PbugFile=путь/к/отчёту.bug')
+    args project.property('bugFile')
+  }
+}
+
+// Движок физики записи или повтора (RustEngine.kt): -PrecordEngine=rust / -PreplayEngine=rust. Запись на Kotlin и
+// повтор на Rust — проверка, что .bug и хэши состояния мира одни на обоих движках.
+def physicsEngine = { Task task, String key ->
+  if (!project.hasProperty(key)) return
+  def engine = project.property(key).toString()
+  task.systemProperty 'genomeia.physics.engine', engine
+  if (engine == 'rust') {
+    task.dependsOn ':physics:cargoBuild'
+    task.systemProperty 'genomeia.physics.native',
+      rootProject.file('physics-native/target/release/' + System.mapLibraryName('genomeia_physics_jni')).absolutePath
+  }
+}
+
+// Встроенные уровни: рецепт карты без пустых мазков, карта побитово та же, запись журнала
+// меньше предела. gradlew :lwjgl3:levelAssetsCompact; -PcheckOnly — только проверить.
+tasks.register('levelAssetsCompact', JavaExec) {
+  group = 'verification'
+  description = 'Сжать рецепты карт встроенных уровней и проверить, что карты не изменились'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.LevelAssetsCompactKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  if (project.hasProperty('checkOnly')) systemProperty 'levelAssets.checkOnly', 'true'
+}
+
+// Первый запуск игры проходит сценарий через команды и собирает .bug, второй проигрывает его и
+// сверяет контрольные суммы журнала и хэши состояния мира; ненулевой код — повтор разошёлся.
+tasks.register('bugReplayCheckRecord', JavaExec) {
+  group = 'verification'
+  description = 'Сценарий игрока через команды и .bug в конце (первая половина bugReplayCheck)'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BugReplayCheckKt'
+  args 'record'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  physicsEngine(it, 'recordEngine')
+  if (project.hasProperty('hashPeriod')) systemProperty 'genomeia.stateHashPeriod', project.property('hashPeriod')
+  if (project.hasProperty('workers')) systemProperty 'bugReplayCheck.workers', project.property('workers')
+  if (project.hasProperty('growTicks')) systemProperty 'bugReplayCheck.growTicks', project.property('growTicks')
+  if (project.hasProperty('spawnGrid')) systemProperty 'bugReplayCheck.spawnGrid', project.property('spawnGrid')
+  if (project.hasProperty('spawnGenome')) systemProperty 'bugReplayCheck.spawnGenome', project.property('spawnGenome')
+  if (project.hasProperty('stressTicks')) systemProperty 'bugReplayCheck.stressTicks', project.property('stressTicks')
+  if (project.hasProperty('killEvery')) systemProperty 'bugReplayCheck.killEvery', project.property('killEvery')
+  if (project.hasProperty('flingEvery')) systemProperty 'bugReplayCheck.flingEvery', project.property('flingEvery')
+  if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
+  // -PrecordGpu=1 — запись с физикой мира на карте (CUDA), -PrecordGpu=0 — только процессор.
+  if (project.hasProperty('recordGpu')) systemProperty 'genomeia.gpuPhysics', project.property('recordGpu')
+  // Мир стартует уровнем с lua (BugReplayCheck.WITH_LEVEL). Только записи: повтор берёт уровень из журнала.
+  if (project.hasProperty('level')) systemProperty 'bugReplayCheck.level', 'true'
+}
+
+tasks.register('bugReplayCheck', JavaExec) {
+  group = 'verification'
+  description = 'Повтор .bug совпадает с записью: команды, контрольные суммы, хэши состояния мира'
+  dependsOn 'bugReplayCheckRecord'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BugReplayCheckKt'
+  args 'replay'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  physicsEngine(it, 'replayEngine')
+  if (project.hasProperty('hashPeriod')) systemProperty 'genomeia.stateHashPeriod', project.property('hashPeriod')
+  // Повтор может идти при другом числе воркеров, чем запись: -PreplayWorkers=1 — проверка,
+  // что мир не зависит от числа потоков.
+  if (project.hasProperty('replayWorkers')) systemProperty 'bugReplayCheck.workers', project.property('replayWorkers')
+  else if (project.hasProperty('workers')) systemProperty 'bugReplayCheck.workers', project.property('workers')
+  if (project.hasProperty('growTicks')) systemProperty 'bugReplayCheck.growTicks', project.property('growTicks')
+  if (project.hasProperty('spawnGrid')) systemProperty 'bugReplayCheck.spawnGrid', project.property('spawnGrid')
+  if (project.hasProperty('spawnGenome')) systemProperty 'bugReplayCheck.spawnGenome', project.property('spawnGenome')
+  if (project.hasProperty('stressTicks')) systemProperty 'bugReplayCheck.stressTicks', project.property('stressTicks')
+  if (project.hasProperty('killEvery')) systemProperty 'bugReplayCheck.killEvery', project.property('killEvery')
+  if (project.hasProperty('flingEvery')) systemProperty 'bugReplayCheck.flingEvery', project.property('flingEvery')
+  if (project.hasProperty('spawnEvery')) systemProperty 'bugReplayCheck.spawnEvery', project.property('spawnEvery')
+  // -PreplayGpu=1 / =0 — повтор принудительно на карте (CUDA) или на процессоре; без ключа — тем же, чем шла запись (журнал
+  // PhysicsDeviceUsed): с вариантом Б событий посреди тика биты мира на карте и на процессоре другие (CUDA_PORT.md).
+  if (project.hasProperty('replayGpu')) systemProperty 'genomeia.gpuPhysics', project.property('replayGpu')
+}
+
+// Физический стенд с окном: то же тело и тот же решатель, что в collisionBench,
+// но видно глазами. Сцены столкновений — клавиша N выбрать, M запустить.
+//   gradlew :lwjgl3:realBodyDemo
+//   gradlew :lwjgl3:realBodyDemo -Pbody=body-export-кирпич.txt
+// Стенд чистой мягкой ткани: решётка 10x10 без костей и мышц, треть связей убита.
+//   gradlew :lwjgl3:softGridLab
+//   gradlew :lwjgl3:softGridLab -Pseed=12345
+tasks.register('softGridLab', JavaExec) {
+  group = 'application'
+  description = 'Окно: мягкая решётка 10x10, треть связей убита, сид печатается'
+  classpath = sourceSets.lab.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.demo.SoftGridLauncherKt'
+  workingDir = rootProject.projectDir
+  args = [project.findProperty('seed') ?: '', project.findProperty('kill') ?: '']
+  jvmArgs '-Dfile.encoding=UTF-8'
+}
+
+tasks.register('realBodyDemo', JavaExec) {
+  group = 'application'
+  description = 'Окно физического стенда: сцены столкновений на N/M'
+  classpath = sourceSets.lab.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.demo.RealBodyDemoKt'
+  workingDir = rootProject.projectDir
+  // -Pplay=player-log.txt — воспроизвести журнал В ОКНЕ: тело и параметры берутся из его
+  // заголовка, живой ввод не читается, итог проверки контрольных сумм виден в HUD.
+  args = [project.findProperty('body') ?: 'body-export.txt', project.findProperty('play') ?: '', project.findProperty('speed') ?: '']
+  jvmArgs '-Dfile.encoding=UTF-8'
+  // ВЫЛЕТ НА ПРОНИКНОВЕНИИ ВКЛЮЧЁН В ОКНЕ: пока проникновение не побеждено, окно падает
+  // на первой же клетке, попавшей в чужую ткань, с полным описанием места. Журнал перед
+  // падением сбрасывается на диск (см. trapCrashScan), поэтому запись остаётся пригодной
+  // для побитового воспроизведения.
+  // Выключить: gradlew :lwjgl3:realBodyDemo -Pnocrash=1
+  // Вылет на проникновении по умолчанию ВЫКЛЮЧЕН: он не даёт поставить метку на
+  // проникшую клетку. Включить: -Pcrash=1
+  if (project.hasProperty('crash')) environment 'RB_TRAP_CRASH', '1'
+}
+
+// Старые команды сохранены для записанных инструкций; реализация задач теперь в :physics-lab.
+// Для --args используйте задачу непосредственно в :physics-lab.
+[
+  'physicsAudit', 'solverBench', 'precisionScale',
+  'physicsCheck', 'dragReplay', 'collisionBench', 'perfBench',
+  'scaleBench', 'layoutBench', 'refactorCheck', 'scaleParityCheck', 'softGridBench',
+  'playerReplay', 'trapHunt', 'playerLogSelfTest', 'demoWindowCheck'
+].each { tool ->
+  tasks.register(tool) {
+    group = 'verification'
+    description = "Совместимый вызов :physics-lab:${tool}"
+    dependsOn(":physics-lab:${tool}")
+  }
+}
+
+// Повтор присланного .bug без окна и без предела по времени (BugReplayRun.kt); -PsaveAt=эпоха:тик — записать мир на этом
+// тике рядом с .bug и остановиться (ReplaySaves.kt):
+//   gradlew --no-daemon :lwjgl3:bugReplayRun -PbugFile=путь/к/отчёту.bug -PsaveAt=1:87500
+tasks.register('bugReplayRun', JavaExec) {
+  group = 'verification'
+  description = 'Повтор .bug без окна и без предела по времени; -PsaveAt=эпоха:тик — записать мир на тике и остановиться'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.BugReplayRunKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '--enable-native-access=ALL-UNNAMED'
+  if (project.hasProperty('saveAt')) systemProperty 'genomeia.replaySaveAt', project.property('saveAt')
+  if (project.hasProperty('workers')) systemProperty 'bugReplayRun.workers', project.property('workers')
+  if (project.hasProperty('replayGpu')) systemProperty 'genomeia.gpuPhysics', project.property('replayGpu')
+  doFirst {
+    if (!project.hasProperty('bugFile')) throw new GradleException('Укажите -PbugFile=путь/к/отчёту.bug')
+    args rootProject.file(project.property('bugFile')).absolutePath
+  }
+}
+
+// Записанный мир (.map, например из bugReplayRun -PsaveAt) без окна: прогнать N тиков, -Ppiece — следить за куском клетки.
+//   gradlew --no-daemon :lwjgl3:mapRun -PmapFile=мир.map -Pticks=2000 [-Pworkers=1] [-PnoTail=1] [-Ppiece=55 -PpieceOut=…]
+tasks.register('mapRun', JavaExec) {
+  group = 'verification'
+  description = 'Записанный мир без окна: N тиков с места перед багом, по желанию — центр масс и скорость куска клетки'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.MapRunKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '--enable-native-access=ALL-UNNAMED'
+  if (project.hasProperty('workers')) systemProperty 'mapRun.workers', project.property('workers')
+  if (project.hasProperty('noTail')) systemProperty 'mapRun.noTail', project.property('noTail')
+  if (project.hasProperty('piece')) systemProperty 'mapRun.piece', project.property('piece')
+  if (project.hasProperty('pieceOut')) systemProperty 'mapRun.pieceOut', project.property('pieceOut')
+  doFirst {
+    if (!project.hasProperty('mapFile')) throw new GradleException('Укажите -PmapFile=путь/к/миру.map')
+    args rootProject.file(project.property('mapFile')).absolutePath, (project.findProperty('ticks') ?: '600').toString()
+  }
+}
+
+tasks.register('uiAuditClasspath') {
+  dependsOn 'verificationClasses', configurations.verificationRuntimeClasspath
+  doLast { file("$buildDir/ui-audit-classpath.txt").text = sourceSets.verification.runtimeClasspath.asPath }
+}
+
+
+tasks.register('uiAudit', JavaExec) {
+  group = 'verification'
+  description = 'Снимки и геометрия UI: размеры, плотность, язык и Android-ветка'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.UiAuditKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8'
+  systemProperty 'audit.out', file("$buildDir/ui-audit").absolutePath
+  System.properties.each { key, value ->
+    if (key.toString().startsWith('audit.')) systemProperty key.toString(), value
+  }
 }

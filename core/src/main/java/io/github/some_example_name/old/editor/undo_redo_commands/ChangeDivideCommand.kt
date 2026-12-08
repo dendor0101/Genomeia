@@ -8,15 +8,19 @@ class ChangeDivideCommand(
     val clickedCell: EditorCell,
     val divide: Action,
     stageInstruction: MutableList<GenomeStage>,
-    currentStage: Int
-) : UndoRedoCommand(
-    stage = currentStage,
-    genomeStageInstruction = stageInstruction
+    currentTick: Int
+) : StageCommand(
+    tick = currentTick,
+    genomeStageInstruction = stageInstruction,
+    doesNeedAddNewStage = false
 ) {
 
-    override fun execute() {
-        genomeStageInstruction[stage].cellActions.compute(clickedCell.parentId) { _, oldValue ->
-            oldValue?.copy(divide = oldValue.divide?.copy(
+    override fun executeOnStage(stage: GenomeStage): StageResult {
+        val oldValue = stage.cellActions[clickedCell.parentId] ?: throw Exception("Nothing to change")
+        val existingDivide = oldValue.divide ?: throw Exception("Nothing to change")
+
+        val newValue = oldValue.copy(
+            divide = existingDivide.copy(
                 cellType = divide.cellType,
                 radius = divide.radius,
                 color = divide.color,
@@ -28,8 +32,13 @@ class ChangeDivideCommand(
                 isSum = divide.isSum,
                 colorRecognition = divide.colorRecognition,
                 lengthDirected = divide.lengthDirected,
-                pheromoneType = divide.pheromoneType
-            ))
-        }
+                pheromoneType = divide.pheromoneType,
+                // Свои данные клетки (начальный вес и торможение синапса, клавиша контроллера, задержка): до 01.12
+                // их здесь не было, и всё, что игрок менял в них через «изменить деление», молча терялось.
+                special = divide.special
+            )
+        )
+
+        return StageResult.Keep(stage.copy(cellActions = stage.cellActions + (clickedCell.parentId to newValue)))
     }
 }

@@ -2,56 +2,32 @@ package io.github.some_example_name.old.cells.base
 
 import io.github.some_example_name.old.cells.*
 import io.github.some_example_name.old.core.DIContext
-import io.github.some_example_name.old.core.DISimulationContainer.threadCount
 import io.github.some_example_name.old.core.WorldResizable
 import java.util.BitSet
 
-class CellListBuilder(
-    val context: DIContext
-): WorldResizable {
+/** Список клеток одного контейнера: экземпляры по реестру [CellTypes], привязанные к его DI. */
+class CellListBuilder: WorldResizable {
 
-    val visitedBits = Array(threadCount) { BitSet(context.gridManager.gridSize) }
+    lateinit var context: DIContext
 
-    val zygote = Zygote(18)
-    val eye = Eye(14, visitedBits)
+    val instances: CellTypeList = CellTypes.createAll()
 
-    val instances = listOf(
-        Leaf(0),
-        Fat(1),
-        Bone(2),
-        Tail(3),
-        Neuron(4),
-        Muscle(5),
-        FoodSensor(6),
-        Sucker(7),
-        Stem(8),
-        Excreta(9),
-        SuctionCup(10),
-        Sticky(11),
-        Pumper(12),
-        Chameleon(13),
-        eye,
-        Compass(15),
-        NonWorkingCell1(16),
-        TouchTrigger(17),
-        zygote,
-        Producer(19),
-        Breakaway(20),
-        NonWorkingCell2(21),
-        PheromoneEmitter(22),
-        PheromoneSensor(23),
-        Punisher(24)
-    ).sortedBy { it.cellTypeId }
+    val zygote: Zygote = instances.filterIsInstance<Zygote>().single()
+
+    private val eyes = instances.filterIsInstance<Eye>()
 
     override fun resize() {
-        eye.visitedBits = Array(threadCount) { BitSet(context.gridManager.gridSize) }
-        eye.checkedObjectListId = Array(threadCount) { IntArray(16) { -1 } }
+        eyes.forEach { it.bindBuffers() }
     }
 
-    init {
-        instances.forEach {
-            it.context = context
-        }
+    fun bindToDIContext(context: DIContext) {
+        this.context = context
+        instances.forEach { it.context = context }
+        eyes.forEach { it.bindBuffers() }
     }
 
+    private fun Eye.bindBuffers() {
+        visitedBits = Array(this@CellListBuilder.context.threadCount) { BitSet(this@CellListBuilder.context.gridManager.gridSize) }
+        checkedObjectListId = Array(this@CellListBuilder.context.threadCount) { IntArray(16) { -1 } }
+    }
 }

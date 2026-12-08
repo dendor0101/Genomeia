@@ -3,6 +3,7 @@ package io.github.some_example_name.old.cells
 import io.github.some_example_name.old.core.utils.leafColors
 
 class SuctionCup(cellTypeId: Int): Cell(
+    key = "suction_cup",
     defaultColor = leafColors[5],
     cellTypeId = cellTypeId,
     isNeural = true

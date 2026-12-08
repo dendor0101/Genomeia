@@ -1,19 +1,10 @@
 ## Gradle:
 .gradle/
 gradle-app.setting
-/gradle/gradle-daemon-jvm.properties
-/build/
-/android/build/
-/core/build/
-/lwjgl2/build/
-/lwjgl3/build/
-/html/build/
-/teavm/build/
-/ios/build/
-/ios-moe/build/
-/headless/build/
-/server/build/
-/shared/build/
+# Результаты сборки всех модулей, включая новые.
+**/build/
+/scene-dumps/
+/maps/
 
 ## Java:
 *.class
@@ -30,6 +21,10 @@ hs_err_pid*
 /android/gen/
 /android/out/
 local.properties
+# Ключ подписи APK и пароли к нему (android/build.gradle, образец — keystore.properties.example).
+/keystore.properties
+*.jks
+*.keystore
 com_crashlytics_export_strings.xml
 
 ## Robovm:
@@ -69,6 +64,7 @@ www-test/
 .metadata/
 /android/bin/
 /core/bin/
+/render/bin/
 /lwjgl2/bin/
 /lwjgl3/bin/
 /html/bin/
@@ -106,6 +102,7 @@ www-test/
 /nbbuild/
 /android/nbbuild/
 /core/nbbuild/
+/render/nbbuild/
 /lwjgl2/nbbuild/
 /lwjgl3/nbbuild/
 /html/nbbuild/
@@ -155,6 +152,11 @@ Thumbs.db
 *#*#
 /.kotlin/
 /assets/assets.txt
+/genomes/
+
+# MOE / iOS heavy native files
+ios-moe/xcode/native/
+**/xcode/native/
 
 ## Special cases:
 
@@ -163,3 +165,20 @@ Thumbs.db
 ## You could also add that configuration to the text in nativeimage.gradle .
 ## You should delete or comment out the next line if you have configuration in a different resource-config.json .
 **/resource-config.json
+/sim_profile.csv
+
+# Журнал игрока: перезаписывается при каждом запуске демо, разбор — gradlew :lwjgl3:playerReplay
+/player-log.txt
+
+# Рабочие копии веток Claude Code (git worktree) — не часть проекта
+/.claude/worktrees/
+
+# Рабочие копии веток Codex — не часть проекта
+/.Codex/worktrees/
+
+# Отчёты о багах: текущая сессия (журнал, лог), собранные .bug и папка повтора
+/session/
+/session-*/
+/session*.lock
+/bugs/
+/bug-replay/

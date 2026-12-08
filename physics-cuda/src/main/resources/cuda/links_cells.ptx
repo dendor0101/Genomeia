@@ -1,0 +1,388 @@
+//
+// Hand-written PTX of block_links for the game's link kernels without muscle clusters (Kotlin:
+// solveDistanceConstraintCells / solveDistanceConstraintSoftCells -> muscleLinkCorrection, fiberLinkCorrection,
+// fiberRelaxedSoftness, relaxedLinkCorrection, tensileCompliance, linkMaxLength), see CUDA_PORT.md. Temporary like
+// links_plain.ptx: lets the bit check run on the breathing genome world before the CUDA Toolkit is installed; links.cu
+// (built by nvcc) replaces it. Fiber thickening k = 0 only (the law of the game): with fibers and k != 0 the kernel sets
+// error flag 2 and does nothing. Same layout and schedule as links_plain.ptx. Every float op is .rn without .ftz
+// (no FMA, denormals kept), in the Kotlin order; Java Math.min / Math.max (NaN wins, -0 < +0) are written out.
+// ASCII only.
+//
+// block_links_cells(firstParticle, blockGroup, groupStart, linkOf, px, py, invMass, conA, conB, conRest, conDead,
+//                   conBoundary, conCellScale, conSoftness, conFiberC2, fiberSize, alpha, softOn, fiberK,
+//                   muscleMaxPull, linkMaxStretch, relaxedDelta, backwards, err)
+//
+.version 7.0
+.target sm_52
+.address_size 64
+
+.shared .align 4 .f32 sx[512];
+.shared .align 4 .f32 sy[512];
+.shared .align 4 .f32 sw[512];
+
+.visible .entry block_links_cells(
+	.param .u64 p_first,
+	.param .u64 p_bgroup,
+	.param .u64 p_gstart,
+	.param .u64 p_linkof,
+	.param .u64 p_px,
+	.param .u64 p_py,
+	.param .u64 p_inv,
+	.param .u64 p_a,
+	.param .u64 p_b,
+	.param .u64 p_rest,
+	.param .u64 p_dead,
+	.param .u64 p_boundary,
+	.param .u64 p_cs,
+	.param .u64 p_soft,
+	.param .u64 p_fiber,
+	.param .u32 p_fsize,
+	.param .f32 p_alpha,
+	.param .u32 p_softon,
+	.param .f32 p_fiberk,
+	.param .f32 p_mmp,
+	.param .f32 p_lms,
+	.param .f32 p_rd,
+	.param .u32 p_back,
+	.param .u64 p_err
+)
+{
+	.reg .pred 	%p<40>;
+	.reg .b16 	%rs<4>;
+	.reg .b32 	%r<48>;
+	.reg .f32 	%f<80>;
+	.reg .b64 	%rd<80>;
+
+	ld.param.u64 	%rd60, [p_first];
+	cvta.to.global.u64 	%rd1, %rd60;
+	ld.param.u64 	%rd60, [p_bgroup];
+	cvta.to.global.u64 	%rd2, %rd60;
+	ld.param.u64 	%rd60, [p_gstart];
+	cvta.to.global.u64 	%rd3, %rd60;
+	ld.param.u64 	%rd60, [p_linkof];
+	cvta.to.global.u64 	%rd4, %rd60;
+	ld.param.u64 	%rd60, [p_px];
+	cvta.to.global.u64 	%rd5, %rd60;
+	ld.param.u64 	%rd60, [p_py];
+	cvta.to.global.u64 	%rd6, %rd60;
+	ld.param.u64 	%rd60, [p_inv];
+	cvta.to.global.u64 	%rd7, %rd60;
+	ld.param.u64 	%rd60, [p_a];
+	cvta.to.global.u64 	%rd8, %rd60;
+	ld.param.u64 	%rd60, [p_b];
+	cvta.to.global.u64 	%rd9, %rd60;
+	ld.param.u64 	%rd60, [p_rest];
+	cvta.to.global.u64 	%rd10, %rd60;
+	ld.param.u64 	%rd60, [p_dead];
+	cvta.to.global.u64 	%rd11, %rd60;
+	ld.param.u64 	%rd60, [p_boundary];
+	cvta.to.global.u64 	%rd12, %rd60;
+	ld.param.u64 	%rd60, [p_cs];
+	cvta.to.global.u64 	%rd13, %rd60;
+	ld.param.u64 	%rd60, [p_soft];
+	cvta.to.global.u64 	%rd17, %rd60;
+	ld.param.u64 	%rd60, [p_fiber];
+	cvta.to.global.u64 	%rd18, %rd60;
+	ld.param.u64 	%rd60, [p_err];
+	cvta.to.global.u64 	%rd19, %rd60;
+	ld.param.u32 	%r30, [p_fsize];
+	ld.param.f32 	%f1, [p_alpha];
+	ld.param.u32 	%r31, [p_softon];
+	ld.param.f32 	%f72, [p_fiberk];
+	ld.param.f32 	%f2, [p_mmp];
+	ld.param.f32 	%f70, [p_lms];
+	ld.param.f32 	%f71, [p_rd];
+	ld.param.u32 	%r1, [p_back];
+	mov.f32 	%f3, 0f3F800000;
+	mov.f32 	%f4, 0f2B8CBCCC;
+	mov.f32 	%f5, 0f00000000;
+	mov.f32 	%f73, 0f40000000;
+	mov.f32 	%f74, 0f40400000;
+	mov.u64 	%rd14, sx;
+	mov.u64 	%rd15, sy;
+	mov.u64 	%rd16, sw;
+	setp.ne.u32 	%p20, %r31, 0;
+
+	// fibers present and k != 0 (or NaN): fiberAcross2 is not 1 -> not supported here, flag 2
+	setp.neu.f32 	%p21, %f72, %f5;
+	setp.gt.s32 	%p34, %r30, 0;
+	and.pred 	%p21, %p21, %p34;
+	@%p21 atom.global.or.b32 	%r33, [%rd19], 2;
+	@%p21 bra 	DONE;
+
+	mov.u32 	%r2, %ctaid.x;
+	mov.u32 	%r3, %tid.x;
+	mov.u32 	%r4, %ntid.x;
+	mul.wide.u32 	%rd20, %r2, 4;
+	add.s64 	%rd21, %rd1, %rd20;
+	ld.global.u32 	%r5, [%rd21];
+	ld.global.u32 	%r6, [%rd21+4];
+	sub.s32 	%r7, %r6, %r5;
+	setp.gt.s32 	%p1, %r7, 512;
+	@%p1 atom.global.or.b32 	%r33, [%rd19], 1;
+	@%p1 bra 	DONE;
+
+	mov.u32 	%r8, %r3;
+LOAD_LOOP:
+	setp.ge.s32 	%p2, %r8, %r7;
+	@%p2 bra 	LOAD_DONE;
+	add.s32 	%r9, %r5, %r8;
+	mul.wide.s32 	%rd22, %r9, 4;
+	add.s64 	%rd23, %rd5, %rd22;
+	ld.global.f32 	%f6, [%rd23];
+	add.s64 	%rd24, %rd6, %rd22;
+	ld.global.f32 	%f7, [%rd24];
+	add.s64 	%rd25, %rd7, %rd22;
+	ld.global.f32 	%f8, [%rd25];
+	mul.wide.s32 	%rd26, %r8, 4;
+	add.s64 	%rd27, %rd14, %rd26;
+	st.shared.f32 	[%rd27], %f6;
+	add.s64 	%rd28, %rd15, %rd26;
+	st.shared.f32 	[%rd28], %f7;
+	add.s64 	%rd29, %rd16, %rd26;
+	st.shared.f32 	[%rd29], %f8;
+	add.s32 	%r8, %r8, %r4;
+	bra 	LOAD_LOOP;
+LOAD_DONE:
+	bar.sync 	0;
+
+	add.s64 	%rd30, %rd2, %rd20;
+	ld.global.u32 	%r10, [%rd30];
+	ld.global.u32 	%r11, [%rd30+4];
+	sub.s32 	%r12, %r11, %r10;
+	setp.ne.u32 	%p3, %r1, 0;
+	mov.u32 	%r13, 0;
+STEP_LOOP:
+	setp.ge.s32 	%p4, %r13, %r12;
+	@%p4 bra 	STEP_DONE;
+	add.s32 	%r14, %r10, %r13;
+	add.s32 	%r15, %r10, %r12;
+	sub.s32 	%r15, %r15, 1;
+	sub.s32 	%r15, %r15, %r13;
+	selp.b32 	%r16, %r15, %r14, %p3;
+	mul.wide.s32 	%rd31, %r16, 4;
+	add.s64 	%rd32, %rd3, %rd31;
+	ld.global.u32 	%r17, [%rd32];
+	ld.global.u32 	%r18, [%rd32+4];
+	add.s32 	%r19, %r17, %r3;
+LINK_LOOP:
+	setp.ge.s32 	%p5, %r19, %r18;
+	@%p5 bra 	LINK_DONE;
+	mul.wide.s32 	%rd33, %r19, 4;
+	add.s64 	%rd34, %rd4, %rd33;
+	ld.global.u32 	%r20, [%rd34];
+	cvt.s64.s32 	%rd35, %r20;
+	add.s64 	%rd36, %rd11, %rd35;
+	ld.global.u8 	%rs1, [%rd36];
+	setp.ne.s16 	%p6, %rs1, 0;
+	@%p6 bra 	LINK_NEXT;
+	mul.wide.s32 	%rd37, %r20, 4;
+	add.s64 	%rd38, %rd8, %rd37;
+	ld.global.u32 	%r22, [%rd38];
+	sub.s32 	%r22, %r22, %r5;
+	add.s64 	%rd39, %rd9, %rd37;
+	ld.global.u32 	%r23, [%rd39];
+	sub.s32 	%r23, %r23, %r5;
+	mul.wide.s32 	%rd40, %r22, 4;
+	mul.wide.s32 	%rd41, %r23, 4;
+	add.s64 	%rd45, %rd14, %rd40;
+	add.s64 	%rd46, %rd14, %rd41;
+	add.s64 	%rd47, %rd15, %rd40;
+	add.s64 	%rd48, %rd15, %rd41;
+	add.s64 	%rd49, %rd16, %rd40;
+	add.s64 	%rd50, %rd16, %rd41;
+	ld.shared.f32 	%f10, [%rd49];
+	ld.shared.f32 	%f11, [%rd50];
+	add.rn.f32 	%f12, %f10, %f11;
+	setp.eq.f32 	%p7, %f12, %f5;
+	@%p7 bra 	LINK_NEXT;
+	ld.shared.f32 	%f13, [%rd45];
+	ld.shared.f32 	%f14, [%rd46];
+	ld.shared.f32 	%f15, [%rd47];
+	ld.shared.f32 	%f16, [%rd48];
+	sub.rn.f32 	%f17, %f13, %f14;
+	sub.rn.f32 	%f18, %f15, %f16;
+	mul.rn.f32 	%f19, %f17, %f17;
+	mul.rn.f32 	%f20, %f18, %f18;
+	add.rn.f32 	%f21, %f19, %f20;
+	sqrt.rn.f32 	%f22, %f21;
+	setp.lt.f32 	%p8, %f22, %f4;
+	@%p8 bra 	LINK_NEXT;
+	div.rn.f32 	%f23, %f3, %f22;
+	mul.rn.f32 	%f24, %f17, %f23;
+	mul.rn.f32 	%f25, %f18, %f23;
+
+	// rest, scale = conCellScale[c], alpha (soft kernel: alpha * conSoftness[c]), cos^2 to the fiber
+	add.s64 	%rd52, %rd10, %rd37;
+	ld.global.f32 	%f26, [%rd52];
+	add.s64 	%rd53, %rd13, %rd37;
+	ld.global.f32 	%f27, [%rd53];
+	mov.f32 	%f50, %f1;
+	@!%p20 bra 	ALPHA_DONE;
+	add.s64 	%rd54, %rd17, %rd37;
+	ld.global.f32 	%f51, [%rd54];
+	mul.rn.f32 	%f50, %f1, %f51;
+ALPHA_DONE:
+	// c2 = fiber[c] if c < fiber.size, else 1 (then "c2 < 1" is false: no fiber)
+	setp.lt.s32 	%p22, %r20, %r30;
+	mov.f32 	%f52, %f3;
+	@!%p22 bra 	C2_DONE;
+	add.s64 	%rd55, %rd18, %rd37;
+	ld.global.f32 	%f52, [%rd55];
+C2_DONE:
+	setp.lt.f32 	%p23, %f52, %f3;
+	setp.le.f32 	%p24, %f27, %f3;
+	@!%p24 bra 	RELAXED;
+	setp.lt.f32 	%p25, %f27, %f3;
+	and.pred 	%p26, %p25, %p23;
+	@%p26 bra 	FIBER;
+
+	// muscleLinkCorrection, scale <= 1, no fiber: over = len - rest*scale; contracting: at most MUSCLE_MAX_PULL*rest
+	mul.rn.f32 	%f28, %f26, %f27;
+	sub.rn.f32 	%f29, %f22, %f28;
+	mul.rn.f32 	%f30, %f2, %f26;
+	setp.gt.f32 	%p27, %f29, %f30;
+	and.pred 	%p27, %p25, %p27;
+	selp.f32 	%f29, %f30, %f29, %p27;
+	bra 	DIVIDE;
+
+FIBER:
+	// fiberLinkCorrection, k = 0: factor = sqrt(s*s*c2 + 1*(1 - c2)); 1*x == x for every x, the product is dropped
+	mul.rn.f32 	%f53, %f27, %f27;
+	mul.rn.f32 	%f53, %f53, %f52;
+	sub.rn.f32 	%f54, %f3, %f52;
+	add.rn.f32 	%f53, %f53, %f54;
+	sqrt.rn.f32 	%f55, %f53;
+	mul.rn.f32 	%f56, %f26, %f55;
+	mul.rn.f32 	%f30, %f2, %f26;
+	sub.rn.f32 	%f29, %f22, %f56;
+	setp.gt.f32 	%p27, %f29, %f30;
+	@%p27 mov.f32 	%f29, %f30;
+	@%p27 bra 	DIVIDE;
+	setp.lt.f32 	%p28, %f29, %f5;
+	setp.gt.f32 	%p29, %f56, %f26;
+	and.pred 	%p28, %p28, %p29;
+	@!%p28 bra 	DIVIDE;
+	// tissue = len < rest ? len - rest : 0
+	setp.lt.f32 	%p29, %f22, %f26;
+	sub.rn.f32 	%f57, %f22, %f26;
+	selp.f32 	%f57, %f57, %f5, %p29;
+	// muscle = Math.max(len, rest) - target, at least -cap
+	setp.ge.f32 	%p30, %f22, %f26;
+	selp.f32 	%f58, %f22, %f26, %p30;
+	setp.nan.f32 	%p31, %f22, %f22;
+	selp.f32 	%f58, %f22, %f58, %p31;
+	mov.b32 	%r32, %f22;
+	setp.eq.u32 	%p32, %r32, 0x80000000;
+	setp.eq.f32 	%p33, %f26, %f5;
+	and.pred 	%p32, %p32, %p33;
+	selp.f32 	%f58, %f26, %f58, %p32;
+	sub.rn.f32 	%f58, %f58, %f56;
+	neg.f32 	%f59, %f30;
+	setp.lt.f32 	%p30, %f58, %f59;
+	selp.f32 	%f58, %f59, %f58, %p30;
+	add.rn.f32 	%f29, %f57, %f58;
+	bra 	DIVIDE;
+
+RELAXED:
+	// soft = fiber ? sqrt(1 + (s*s - 1)*c2) : s
+	mov.f32 	%f60, %f27;
+	@!%p23 bra 	SOFT_DONE;
+	mul.rn.f32 	%f53, %f27, %f27;
+	sub.rn.f32 	%f53, %f53, %f3;
+	mul.rn.f32 	%f53, %f53, %f52;
+	add.rn.f32 	%f53, %f3, %f53;
+	sqrt.rn.f32 	%f60, %f53;
+SOFT_DONE:
+	// relaxedLinkCorrection: stretch <= 0 -> -stretch / (w + alpha)
+	sub.rn.f32 	%f29, %f22, %f26;
+	setp.le.f32 	%p27, %f29, %f5;
+	@%p27 bra 	DIVIDE;
+	// elastic = -stretch / (w + alpha*(1 + 3*relaxation(soft))), relaxation(x) = (x - 1)*2, at most 1
+	sub.rn.f32 	%f61, %f60, %f3;
+	mul.rn.f32 	%f61, %f61, %f73;
+	setp.gt.f32 	%p28, %f61, %f3;
+	selp.f32 	%f61, %f3, %f61, %p28;
+	mul.rn.f32 	%f61, %f74, %f61;
+	add.rn.f32 	%f61, %f3, %f61;
+	mul.rn.f32 	%f61, %f50, %f61;
+	add.rn.f32 	%f61, %f12, %f61;
+	neg.f32 	%f62, %f29;
+	div.rn.f32 	%f33, %f62, %f61;
+	// len <= LINK_MAX_STRETCH*rest or boundary link: elastic
+	mul.rn.f32 	%f63, %f70, %f26;
+	setp.le.f32 	%p28, %f22, %f63;
+	add.s64 	%rd56, %rd12, %rd35;
+	ld.global.u8 	%rs2, [%rd56];
+	setp.ne.s16 	%p29, %rs2, 0;
+	or.pred 	%p28, %p28, %p29;
+	@%p28 bra 	APPLY;
+	// Math.min(elastic, (linkMaxLength(rest, scale) - len) / w), scale > 1: rest*(LMS + RD*relaxation(scale))
+	sub.rn.f32 	%f64, %f27, %f3;
+	mul.rn.f32 	%f64, %f64, %f73;
+	setp.gt.f32 	%p30, %f64, %f3;
+	selp.f32 	%f64, %f3, %f64, %p30;
+	mul.rn.f32 	%f64, %f71, %f64;
+	add.rn.f32 	%f64, %f70, %f64;
+	mul.rn.f32 	%f64, %f26, %f64;
+	sub.rn.f32 	%f64, %f64, %f22;
+	div.rn.f32 	%f64, %f64, %f12;
+	setp.le.f32 	%p30, %f33, %f64;
+	selp.f32 	%f65, %f33, %f64, %p30;
+	setp.nan.f32 	%p31, %f33, %f33;
+	selp.f32 	%f65, %f33, %f65, %p31;
+	mov.b32 	%r32, %f64;
+	setp.eq.u32 	%p32, %r32, 0x80000000;
+	setp.eq.f32 	%p33, %f33, %f5;
+	and.pred 	%p32, %p32, %p33;
+	selp.f32 	%f33, %f64, %f65, %p32;
+	bra 	APPLY;
+
+DIVIDE:
+	neg.f32 	%f31, %f29;
+	add.rn.f32 	%f32, %f12, %f50;
+	div.rn.f32 	%f33, %f31, %f32;
+APPLY:
+	mul.rn.f32 	%f34, %f24, %f33;
+	mul.rn.f32 	%f35, %f25, %f33;
+	mul.rn.f32 	%f36, %f34, %f10;
+	add.rn.f32 	%f37, %f13, %f36;
+	st.shared.f32 	[%rd45], %f37;
+	mul.rn.f32 	%f38, %f35, %f10;
+	add.rn.f32 	%f39, %f15, %f38;
+	st.shared.f32 	[%rd47], %f39;
+	mul.rn.f32 	%f40, %f34, %f11;
+	sub.rn.f32 	%f41, %f14, %f40;
+	st.shared.f32 	[%rd46], %f41;
+	mul.rn.f32 	%f42, %f35, %f11;
+	sub.rn.f32 	%f43, %f16, %f42;
+	st.shared.f32 	[%rd48], %f43;
+LINK_NEXT:
+	add.s32 	%r19, %r19, %r4;
+	bra 	LINK_LOOP;
+LINK_DONE:
+	bar.sync 	0;
+	add.s32 	%r13, %r13, 1;
+	bra 	STEP_LOOP;
+STEP_DONE:
+
+	mov.u32 	%r8, %r3;
+STORE_LOOP:
+	setp.ge.s32 	%p13, %r8, %r7;
+	@%p13 bra 	DONE;
+	add.s32 	%r9, %r5, %r8;
+	mul.wide.s32 	%rd22, %r9, 4;
+	mul.wide.s32 	%rd26, %r8, 4;
+	add.s64 	%rd27, %rd14, %rd26;
+	ld.shared.f32 	%f6, [%rd27];
+	add.s64 	%rd28, %rd15, %rd26;
+	ld.shared.f32 	%f7, [%rd28];
+	add.s64 	%rd23, %rd5, %rd22;
+	st.global.f32 	[%rd23], %f6;
+	add.s64 	%rd24, %rd6, %rd22;
+	st.global.f32 	[%rd24], %f7;
+	add.s32 	%r8, %r8, %r4;
+	bra 	STORE_LOOP;
+DONE:
+	ret;
+}

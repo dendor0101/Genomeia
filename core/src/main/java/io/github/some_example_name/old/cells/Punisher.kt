@@ -4,6 +4,7 @@ import io.github.some_example_name.old.commands.WorldCommandType
 import io.github.some_example_name.old.core.utils.redColors
 
 class Punisher(cellTypeId: Int) : Cell(
+    key = "punisher",
     defaultColor = redColors[0],
     cellTypeId = cellTypeId,
     effectOnContact = true

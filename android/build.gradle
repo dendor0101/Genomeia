@@ -9,8 +9,8 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 
 android {
-  namespace "io.github.some_example_name"
-  compileSdk 34
+  namespace = "io.github.some_example_name"
+  compileSdk 36
   sourceSets {
     main {
       manifest.srcFile 'AndroidManifest.xml'
@@ -18,7 +18,8 @@ android {
       aidl.setSrcDirs(['src/main/java', 'src/main/kotlin'])
       renderscript.setSrcDirs(['src/main/java', 'src/main/kotlin'])
       res.setSrcDirs(['res'])
-      assets.setSrcDirs(['../assets'])
+      // Второй каталог — копия индонезийского перевода под старым кодом языка (legacyLocaleAssets).
+      assets.setSrcDirs(['../assets', "$buildDir/generated/legacyLocaleAssets"])
       jniLibs.setSrcDirs(['libs'])
     }
   }
@@ -32,26 +33,82 @@ android {
   }
   defaultConfig {
     applicationId 'io.github.some_example_name'
-    minSdkVersion 19
-    targetSdkVersion 34
-    versionCode 1
-    versionName "1.0"
-    multiDexEnabled true
+    minSdkVersion 21
+    targetSdkVersion 36
+    // Растёт с каждой выкладкой для игроков: 1 — 0.2.3, 2 — первая выкладка 0.2.4 на itch.io, 3 — 0.2.4 с починками
+    // отчётов от 07.12, 4 — с починками от 08.12 (itch-5), 5 — с номером сборки в отчёте (itch-6). Меньше установленного Android поверх не поставит.
+    versionCode 5
+    // Та же версия, что у jar и exe (gradle.properties), — её видит игрок в свойствах приложения.
+    versionName projectVersion
+    manifestPlaceholders = [appLabel: '@string/app_name']
   }
   compileOptions {
-    sourceCompatibility "8"
-    targetCompatibility "8"
-    coreLibraryDesugaringEnabled true
+    sourceCompatibility "21"
+    targetCompatibility "21"
+    coreLibraryDesugaringEnabled = true
+  }
+  // Подпись APK для игроков. Ключ и пароли — в keystore.properties в корне проекта (в git не попадает,
+  // образец — keystore.properties.example). Нет файла — :android:assembleRelease даёт неподписанный APK
+  // (app-release-unsigned.apk), его можно подписать позже через apksigner или Android Studio.
+  def releaseKeystore = rootProject.file('keystore.properties')
+  if (releaseKeystore.exists()) {
+    def keystore = new Properties()
+    releaseKeystore.withInputStream { keystore.load(it) }
+    signingConfigs {
+      release {
+        storeFile rootProject.file(keystore.getProperty('storeFile'))
+        storePassword keystore.getProperty('storePassword')
+        keyAlias keystore.getProperty('keyAlias')
+        keyPassword keystore.getProperty('keyPassword')
+      }
+    }
   }
   buildTypes {
+    shaderTest {
+      initWith debug
+      applicationIdSuffix '.shadertest'
+      versionNameSuffix '-shader-test'
+      manifestPlaceholders = [appLabel: 'Genomeia Shader Test']
+      matchingFallbacks = ['debug']
+      signingConfig signingConfigs.debug
+    }
+    // Стенд замера настоящей игры на телефоне (src/perf, PhonePerfLauncher). Ставится рядом с игрой.
+    // Не отлаживаемая: в отлаживаемом приложении ART не встраивает методы, и замер врал бы.
+    perf {
+      initWith debug
+      debuggable false
+      applicationIdSuffix '.perf'
+      versionNameSuffix '-perf'
+      manifestPlaceholders = [appLabel: 'Genomeia Perf']
+      matchingFallbacks = ['debug']
+      signingConfig signingConfigs.debug
+    }
     release {
       minifyEnabled true
-      shrinkResources true
-      proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+      proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), 'proguard-rules.pro'
+      if (releaseKeystore.exists()) signingConfig signingConfigs.release
+    }
+    // Проверка релизной сборки на телефоне (R8 и всё остальное — как у release), но подписана отладочным ключом и
+    // ставится рядом с игрой: установленную игру игрока не трогает. Со стендом замера (src/perf) — та же сцена и тот
+    // же хэш мира, что у perf, но после R8: am start -n io.github.some_example_name.rc/io.github.some_example_name
+    // .android.PhonePerfLauncher … (ключи — в PhonePerfLauncher).
+    releaseCheck {
+      initWith release
+      applicationIdSuffix '.rc'
+      versionNameSuffix '-rc'
+      manifestPlaceholders = [appLabel: 'Genomeia RC']
+      matchingFallbacks = ['release']
+      signingConfig signingConfigs.debug
+    }
+  }
+  sourceSets {
+    releaseCheck {
+      java.srcDirs += ['src/perf/java']
+      manifest.srcFile 'src/perf/AndroidManifest.xml'
     }
   }
 
-  kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8)
+  kotlin.compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
 
 }
 
@@ -63,12 +120,13 @@ repositories {
 configurations { natives }
 
 dependencies {
-  implementation 'androidx.activity:activity-ktx:1.9.0'
-  coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.0.4'
+  coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
   implementation "com.badlogicgames.gdx:gdx-backend-android:$gdxVersion"
   implementation 'androidx.core:core:1.13.1'
 
   implementation project(':core')
+  // Многопоточность игры (пул воркеров, поток симуляции): Threads.install() в лаунчере до MyGame.
+  implementation project(':threads')
 
   natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-arm64-v8a"
   natives "com.badlogicgames.gdx:gdx-platform:$gdxVersion:natives-armeabi-v7a"
@@ -80,7 +138,7 @@ dependencies {
   natives "com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-arm64-v8a"
   natives "com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-x86"
   natives "com.badlogicgames.gdx:gdx-freetype-platform:$gdxVersion:natives-x86_64"
-  implementation "games.spooky.gdx:gdx-nativefilechooser-android:$gdxNativefilechooserVersion"
+  implementation "games.spooky.gdx:gdx-nativefilechooser-android:2.4.0"
 
 }
 
@@ -111,8 +169,44 @@ tasks.register('copyAndroidNatives') {
   }
 }
 
+// Java на Android до сих пор пишет индонезийский старым кодом: Locale("id").language == "in"
+// (на ПК с JDK 17+ — "id"). I18NBundle ищет файл по этому коду, MyBundle_in.properties не было,
+// и игрок с индонезийским языком на телефоне видел английский (проверка вёрстки 28.11).
+// Копия делается при сборке, чтобы перевод правили в одном файле, как и остальные.
+tasks.register('legacyLocaleAssets', Copy) {
+  from('../assets/ui/i18n') { include 'MyBundle_id.properties' }
+  into "$buildDir/generated/legacyLocaleAssets/ui/i18n"
+  rename { 'MyBundle_in.properties' }
+}
+// Каталог копии читают слияние ассетов и проверка lint (у неотлаживаемых сборок — perf, release, releaseCheck — она идёт
+// при сборке): без явной зависимости Gradle 9 отказывается собирать (28.11: generatePerfLintVitalReportModel).
+tasks.matching { (it.name.startsWith("merge") && it.name.endsWith("Assets")) || it.name.toLowerCase(Locale.ROOT).contains("lint") }.configureEach {
+  it.dependsOn 'legacyLocaleAssets'
+}
+
 tasks.matching { it.name.contains("merge") && it.name.contains("JniLibFolders") }.configureEach { packageTask ->
   packageTask.dependsOn 'copyAndroidNatives'
+}
+
+// ФИЗИКА НА RUST ДЛЯ ТЕЛЕФОНОВ (RUST_PORT.md, «Rust в игре»): библиотека arm64-v8a кладётся в APK рядом с natives libGDX,
+// лаунчер включает движок Rust, если она загрузилась (AndroidLauncher, RustEngine). Нет cargo или NDK, или -PnoRust —
+// APK без неё: игра на Kotlin с теми же битами. armeabi-v7a и x86 без Rust — тоже на Kotlin.
+evaluationDependsOn(':physics')
+def physicsProject = project(':physics')
+if (!project.hasProperty('noRust') && physicsProject.ext.has('rustAndroidAvailable') && physicsProject.ext.rustAndroidAvailable) {
+  tasks.named('copyAndroidNatives') {
+    dependsOn ':physics:cargoBuildAndroid'
+    doLast {
+      copy {
+        from physicsProject.ext.physicsAndroidLib
+        into file('libs/arm64-v8a')
+      }
+    }
+  }
+} else {
+  logger.lifecycle('APK без физики на Rust: нет cargo или NDK (или -PnoRust) — игра на телефоне пойдёт на Kotlin')
+  // Прежняя сборка могла оставить библиотеку в libs/ (папка не в git): без неё APK обязан быть честно без Rust.
+  tasks.named('copyAndroidNatives') { doLast { delete file('libs/arm64-v8a/libgenomeia_physics_jni.so') } }
 }
 
 tasks.register('run', Exec) {

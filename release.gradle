@@ -1,0 +1,205 @@
+// Сборка для игроков одной командой (подключается из build.gradle):
+//   gradlew --no-daemon releaseDist      — всё ниже;
+//   gradlew --no-daemon releaseDesktop   — только ПК, без Android SDK;
+//   gradlew --no-daemon releaseAndroid   — только APK.
+// Результат — build/release/<версия>/:
+//   Genomeia-<версия>.jar              нужна Java 21+ (java -jar);
+//   Genomeia-<версия>.exe              тот же jar внутри exe с иконкой, нужна Java 21+ в системе (lwjgl3/release.gradle);
+//   Genomeia-<версия>-windows-x64.zip  Genomeia.exe с иконкой + своя Java, ставить ничего не нужно (construo);
+//   Genomeia-<версия>.apk              подписанный ключом из keystore.properties, иначе Genomeia-<версия>-unsigned.apk.
+// APK с физикой на Rust только при cargo и NDK на машине сборки (android/build.gradle), иначе на Kotlin — биты те же.
+
+def releaseDir = layout.buildDirectory.dir("release/$projectVersion")
+
+tasks.register('releaseDesktop', Copy) {
+  group = 'distribution'
+  description = 'jar, exe с иконкой и zip с Java для Windows — в build/release/<версия>'
+  dependsOn ':lwjgl3:jar', ':lwjgl3:createExe', ':lwjgl3:packageWinX64'
+  into releaseDir
+  from(file("lwjgl3/build/libs/Genomeia-${projectVersion}.jar"))
+  from(file("lwjgl3/build/launch4j/Genomeia-${projectVersion}.exe"))
+  from(file('lwjgl3/build/construo/dist/Genomeia-winX64.zip')) { rename { "Genomeia-${projectVersion}-windows-x64.zip" } }
+}
+
+tasks.register('releaseAndroid', Copy) {
+  group = 'distribution'
+  description = 'Релизный APK (R8) — в build/release/<версия>'
+  dependsOn ':android:assembleRelease'
+  into releaseDir
+  from(file('android/build/outputs/apk/release')) {
+    include '*.apk'
+    rename { name -> name.contains('unsigned') ? "Genomeia-${projectVersion}-unsigned.apk" : "Genomeia-${projectVersion}.apk" }
+  }
+  // Подписанный и неподписанный APK одной версии рядом путали бы, какой отдавать игрокам.
+  doFirst { delete fileTree(releaseDir) { include '*.apk' } }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// ФАЙЛ СООТВЕТСТВИЯ R8 (mapping.txt) К КАЖДОЙ ВЫПУЩЕННОЙ СБОРКЕ.
+// Стек краша с телефона написан именами после обфускации. Читается он только тем mapping.txt, которым собран именно этот
+// APK, а в android/build/outputs/mapping/release он перезаписывается каждой сборкой (08.12: крашу с A20 не нашлось
+// файла, в котором можно быть уверенным). Поэтому после каждого releaseAndroid mapping.txt копируется в постоянный
+// каталог вне репозитория и build/: <коммит8>[-dirty]-<время сборки>-<id карты>/.
+// Идентификатор карты — pg_map_id из шапки mapping.txt. R8 вшивает его же в classes.dex APK (маркер ~~R8{"pg-map-id"}),
+// и задача сверяет: карта не от этого APK — сборка падает, а не кладёт в архив чужой файл.
+// Каталог — -PreleaseArchiveDir=…, по умолчанию <домашний каталог>/Genomeia-release-archive.
+// Разбор краша: gradlew retraceStack -Pstack=crash.txt -Pbug=отчёт.bug  (см. ниже).
+// ПК-сборки (jar, exe, zip) не обфусцируются — расшифровывать там нечего.
+// ---------------------------------------------------------------------------------------------------------------------
+def releaseArchiveRoot = {
+  def dir = project.findProperty('releaseArchiveDir') ?: "${System.getProperty('user.home')}/Genomeia-release-archive"
+  new File(dir.toString())
+}
+
+// pg_map_id из шапки mapping.txt (первые строки; файл на десятки МБ целиком не читаем).
+def readMapId = { File mapping ->
+  String id = null
+  mapping.withReader('UTF-8') { reader ->
+    for (int i = 0; i < 20 && id == null; i++) {
+      def line = reader.readLine()
+      if (line == null) break
+      def m = line =~ /^# pg_map_id: (\w+)/
+      if (m) id = m.group(1)
+    }
+  }
+  id
+}
+
+tasks.register('archiveAndroidMapping') {
+  group = 'distribution'
+  description = 'mapping.txt релизного APK — в постоянный архив рядом с коммитом, версией и хэшем APK'
+  doLast {
+    def mapping = file('android/build/outputs/mapping/release/mapping.txt')
+    def apk = fileTree(releaseDir) { include '*.apk' }.files.sort().find { true }
+    if (!mapping.exists() || apk == null) {
+      throw new GradleException('нет mapping.txt или APK в build/release: сначала gradlew releaseAndroid')
+    }
+    def mapId = readMapId(mapping)
+    if (mapId == null) throw new GradleException("в шапке ${mapping} нет pg_map_id")
+
+    // Карта обязана быть от этого APK: R8 кладёт её id в classes.dex.
+    def marker = "\"pg-map-id\":\"${mapId}\""
+    boolean inApk = false
+    new java.util.zip.ZipFile(apk).withCloseable { zip ->
+      zip.entries().each { e ->
+        if (!inApk && e.name ==~ /classes\d*\.dex/) {
+          def text = new String(zip.getInputStream(e).bytes, 'ISO-8859-1')
+          if (text.contains(marker)) inApk = true
+        }
+      }
+    }
+    if (!inApk) throw new GradleException("mapping.txt (pg_map_id ${mapId}) не от ${apk.name}: в его classes.dex такого id нет")
+
+    def git = { List<String> args ->
+      try {
+        def p = new ProcessBuilder(['git'] + args).directory(rootDir).redirectErrorStream(true).start()
+        def text = p.inputStream.getText('UTF-8').trim()
+        p.waitFor() == 0 ? text : null
+      } catch (Exception ignored) { null }
+    }
+    def commit = git(['rev-parse', 'HEAD']) ?: 'unknown'
+    def branch = git(['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown'
+    def status = git(['status', '--porcelain', '--untracked-files=no'])
+    def dirty = status != null && !status.isEmpty()
+    def sha256 = { File f ->
+      def md = java.security.MessageDigest.getInstance('SHA-256')
+      f.withInputStream { s -> byte[] buf = new byte[1 << 16]; int n; while ((n = s.read(buf)) > 0) md.update(buf, 0, n) }
+      md.digest().collect { String.format('%02x', it & 0xff) }.join()
+    }
+    // Время сборки — время APK: повторный запуск задачи на той же сборке даёт тот же каталог.
+    def builtAt = new java.text.SimpleDateFormat('yyyyMMdd-HHmmss').format(new Date(apk.lastModified()))
+    def dir = new File(releaseArchiveRoot(), "${commit.take(8)}${dirty ? '-dirty' : ''}-${builtAt}-${mapId}")
+    dir.mkdirs()
+    java.nio.file.Files.copy(mapping.toPath(), new File(dir, 'mapping.txt').toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    def info = new Properties()
+    info.setProperty('version', "${projectVersion}")
+    info.setProperty('versionCode', (file('android/build.gradle').text =~ /versionCode\s+(\d+)/)[0][1])
+    info.setProperty('build.commit', commit)
+    info.setProperty('build.branch', branch)
+    info.setProperty('build.dirty', dirty.toString())
+    info.setProperty('buildType', 'release')
+    info.setProperty('builtAt', builtAt)
+    info.setProperty('apk.name', apk.name)
+    info.setProperty('apk.sha256', sha256(apk))
+    info.setProperty('mapId', mapId)
+    info.setProperty('mapping.sha256', sha256(mapping))
+    new File(dir, 'build.properties').withWriter('UTF-8') { info.store(it, 'Genomeia release build (archiveAndroidMapping)') }
+    println "mapping.txt (pg_map_id ${mapId}) сохранён: ${dir}"
+  }
+}
+tasks.named('releaseAndroid') { finalizedBy 'archiveAndroidMapping' }
+
+// Разбор стека краша по сохранённой карте.
+//   gradlew retraceStack -Pstack=crash.txt [-Pbug=отчёт.bug] [-PmapId=2bc15b4 | -PmapDir=<каталог архива>]
+// Какую карту брать: -PmapDir или -PmapId; иначе по build.commit из manifest.properties отчёта (-Pbug) — если такая
+// сборка в архиве одна. Несколько сборок одного коммита (dirty-сборки) — печатается список, выбор за человеком:
+// угадывать карту нельзя, чужая даст правдоподобные, но неверные строки. Без -Pstack берётся crash.txt из .bug.
+configurations.create('r8Retrace')
+repositories { google() }
+dependencies { r8Retrace 'com.android.tools:r8:8.9.35' }
+
+tasks.register('retraceStack') {
+  group = 'distribution'
+  description = 'Расшифровать стек краша (R8 retrace) по mapping.txt из архива сборок'
+  doLast {
+    def archive = releaseArchiveRoot()
+    File bugFile = project.hasProperty('bug') ? file(project.property('bug').toString()) : null
+    Properties manifest = new Properties()
+    String stackText = project.hasProperty('stack') ? file(project.property('stack').toString()).getText('UTF-8') : null
+    if (bugFile != null) {
+      // .bug — не чистый zip: 8 байт "genombug" и 4 байта версии, потом zip (BugFile.kt). ZipFile такой файл не откроет.
+      bugFile.withInputStream { raw ->
+        def head = new byte[12]
+        new DataInputStream(raw).readFully(head)
+        if (new String(head, 0, 8, 'US-ASCII') != 'genombug') throw new GradleException("${bugFile} — не .bug Genomeia")
+        def zip = new java.util.zip.ZipInputStream(raw)
+        java.util.zip.ZipEntry e
+        while ((e = zip.nextEntry) != null) {
+          if (e.name == 'manifest.properties') manifest.load(new StringReader(new String(zip.readAllBytes(), 'UTF-8')))
+          else if (e.name == 'crash.txt') { def t = new String(zip.readAllBytes(), 'UTF-8'); if (stackText == null) stackText = t }
+        }
+      }
+    }
+    if (stackText == null) throw new GradleException('нужен -Pstack=crash.txt или -Pbug=отчёт.bug с crash.txt внутри')
+
+    File dir = null
+    if (project.hasProperty('mapDir')) {
+      dir = file(project.property('mapDir').toString())
+    } else {
+      def all = (archive.listFiles() ?: new File[0]).findAll { it.isDirectory() && new File(it, 'mapping.txt').exists() }.sort { it.name }
+      def wantId = project.findProperty('mapId') ?: manifest.getProperty('build.mapId')
+      def wantCommit = manifest.getProperty('build.commit')
+      def found = wantId ? all.findAll { it.name.endsWith("-${wantId}") }
+                : wantCommit ? all.findAll { it.name.startsWith(wantCommit.take(8)) } : all
+      // Один id карты — одна и та же карта (id — её хэш): пересборка без правок кода (другой versionCode, подпись) даёт
+      // новый каталог архива с тем же id, и брать из них можно любой.
+      if (found.size() == 1 || (wantId && found.size() > 1 && found.collect { it.name.substring(it.name.lastIndexOf('-') + 1) }.unique().size() == 1)) dir = found[-1]
+      else {
+        println "Подходящих сборок в ${archive}: ${found.size()}. Укажите -PmapId=… или -PmapDir=…:"
+        (found ?: all).each { println "  ${it.name}" }
+        throw new GradleException('карта не выбрана однозначно')
+      }
+    }
+    def mapping = new File(dir, 'mapping.txt')
+    println "карта: ${dir.name}"
+    def stackFile = File.createTempFile('stack', '.txt')
+    stackFile.setText(stackText, 'UTF-8')
+    try {
+      // project.javaexec в Gradle 9 убран — запускаем java напрямую.
+      def java = new File(System.getProperty('java.home'), 'bin/java').absolutePath
+      def cp = configurations.r8Retrace.files.join(File.pathSeparator)
+      def p = new ProcessBuilder([java, '-cp', cp, 'com.android.tools.r8.retrace.Retrace', mapping.absolutePath, stackFile.absolutePath])
+          .redirectErrorStream(true).start()
+      println p.inputStream.getText('UTF-8')
+      if (p.waitFor() != 0) throw new GradleException('retrace завершился с ошибкой')
+    } finally {
+      stackFile.delete()
+    }
+  }
+}
+
+tasks.register('releaseDist') {
+  group = 'distribution'
+  description = 'Всё для игроков: jar, exe, zip с Java и APK — в build/release/<версия>'
+  dependsOn 'releaseDesktop', 'releaseAndroid'
+}

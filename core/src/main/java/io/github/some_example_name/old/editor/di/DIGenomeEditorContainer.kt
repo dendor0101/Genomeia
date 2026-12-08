@@ -3,35 +3,41 @@ package io.github.some_example_name.old.editor.di
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.utils.Disposable
 import io.github.some_example_name.old.cells.base.CellListBuilder
+import io.github.some_example_name.old.cells.base.CellPalette
 import io.github.some_example_name.old.commands.UserCommandManager
 import io.github.some_example_name.old.commands.WorldCommandsManager
 import io.github.some_example_name.old.core.DIContext
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.editor.system.command.CommandEditorStackManager
 import io.github.some_example_name.old.editor.entities.CellReplay
-import io.github.some_example_name.old.editor.entities.EyeReplay
-import io.github.some_example_name.old.editor.entities.LinkReplay
+import io.github.some_example_name.old.editor.entities.NeuralLinkReplay
 import io.github.some_example_name.old.editor.entities.NeuralReplay
+import io.github.some_example_name.old.editor.entities.SpecialModDataReplay
 import io.github.some_example_name.old.editor.system.CellSearchManager
 import io.github.some_example_name.old.editor.system.control.LeftRightClickManager
 import io.github.some_example_name.old.editor.system.logic.EditorLogicSystem
 import io.github.some_example_name.old.editor.system.render.EditorRenderSystem
 import io.github.some_example_name.old.editor.system.simulation.EditorSimulationSystem
 import io.github.some_example_name.old.editor.system.SymmetryManager
+import io.github.some_example_name.old.editor.system.control.TryActionManager
+import io.github.some_example_name.old.editor.system.logic.MoveCellManager
 import io.github.some_example_name.old.editor.system.logic.ToEditorDataMapper
+import io.github.some_example_name.old.editor.system.logic.UiScreenCommands
+import io.github.some_example_name.old.editor.system.render.DrawingHelperElements
 import io.github.some_example_name.old.entities.CellEntity
-import io.github.some_example_name.old.entities.EyeEntity
+import io.github.some_example_name.old.editor.baking.BodyExport
+import io.github.some_example_name.old.editor.baking.GenomeBaker
+import io.github.some_example_name.old.editor.baking.GenomePreviewCapture
+import io.github.some_example_name.old.editor.baking.RCMSort
 import io.github.some_example_name.old.entities.LinkEntity
 import io.github.some_example_name.old.entities.NeuralEntity
+import io.github.some_example_name.old.entities.NeuralLinkEntity
 import io.github.some_example_name.old.entities.OrganEntity
 import io.github.some_example_name.old.entities.ParticleEntity
-import io.github.some_example_name.old.entities.PheromoneEmitterEntity
 import io.github.some_example_name.old.entities.PheromoneEntity
-import io.github.some_example_name.old.entities.ProducerEntity
 import io.github.some_example_name.old.entities.SpecialEntity
 import io.github.some_example_name.old.entities.SpecialModDataEntity
 import io.github.some_example_name.old.entities.SubstancesEntity
-import io.github.some_example_name.old.entities.TailEntity
 import io.github.some_example_name.old.systems.genomics.CellSystem
 import io.github.some_example_name.old.systems.genomics.DivideManager
 import io.github.some_example_name.old.systems.genomics.MutateManager
@@ -49,13 +55,16 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
     override var totalChunks = 1
 
     override var currentTick = 0
-    override var currentStage = 0
     override var lastTick = 0
-    override var lastStage = 0
     override var grabbedCellIndex = -1
     override var lastGrabbedCellX = 0.0f
     override var lastGrabbedCellY = 0.0f
+    override var isDruggingCamera = false
     override var isRightClick = false
+    /** Режим нейросвязей: Ctrl на десктопе, кнопка на телефоне. Меняется командой SetNeuralLinking. */
+    var isNeuralLinking = false
+    /** Связи парой касаний, а не цепочкой (SetNeuralLinking.pairs): кнопка телефона. */
+    var linkInPairs = false
     var previousCtrlClicked = -1
     var linkColor: Color = Color.CYAN
 
@@ -66,22 +75,35 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         maxAmountOfParticles = 8
     )
 
-    private val cellListBuilder = CellListBuilder(this)
-    val cellsTypeNames = cellListBuilder.instances.map { it.name }.toTypedArray()
+    private val cellListBuilder = CellListBuilder().apply {
+        bindToDIContext(this@DIGenomeEditorContainer)
+    }
     val cellList = cellListBuilder.instances
+
+    /**
+     * Что игрок может выбрать в диалоге клетки (см. CellPalette). Пока задаётся кодом; уровни
+     * будут выставлять её при старте — командой, чтобы повтор .bug видел те же списки.
+     */
+    var cellPalette: CellPalette = CellPalette.FULL
+        set(value) {
+            val unknown = value.unknownKeys(cellList)
+            check(unknown.isEmpty()) { "в палитре неизвестные клетки или формулы: $unknown" }
+            field = value
+        }
     val zygote = cellListBuilder.zygote
 
-    val simulationData = SimulationData()
+    override val simulationData = SimulationData()
 
     override val genomeManager = GenomeManager(
-        genomeJsonReader = DIGameGlobalContainer.genomeJsonReader,
-        simulationData = simulationData,
-        isGenomeEditor = true,
-        genomeName = null
+        simulationData = simulationData
     )
 
     override val organEntity = OrganEntity(
-        organStartMaxAmount = 1
+        organStartMaxAmount = 1,
+        // В редакторе арены не нужны: один организм, параллельных фаз нет, а ёмкость
+        // арены (рассчитанная на взрослое тело) растянула бы все массивы редактора
+        // на порядок. С false всё создание идёт прежним путём, через общий аллокатор.
+        arenasEnabled = false
     )
 
     override val particleEntity = ParticleEntity(
@@ -93,31 +115,13 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         neuralStartMaxAmount = 30,
         cellList = cellList
     )
-    private val eyeEntity = EyeEntity(
-        eyeStartMaxAmount = 15
-    )
-    private val producerEntity = ProducerEntity(
-        producerStartMaxAmount = 3
-    )
     val specialModDataEntity = SpecialModDataEntity(
         specialModDataStartMaxAmount = 100
     )
 
-    val tailEntity = TailEntity(
-        tailStartMaxAmount = 5
-    )
-
-    val pheromoneEmitterEntity = PheromoneEmitterEntity(
-        pheromoneEmitterStartMaxAmount = 1
-    )
-
     override val specialEntity = SpecialEntity(
         cellsStartMaxAmount = 10,
-        eyeEntity = eyeEntity,
-        tailEntity = tailEntity,
-        specialModDataEntity = specialModDataEntity,
-        producerEntity = producerEntity,
-        pheromoneEmitterEntity = pheromoneEmitterEntity
+        specialModDataEntity = specialModDataEntity
     )
 
     override val cellEntity = CellEntity(
@@ -127,7 +131,8 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         substrateSettings = DIGameGlobalContainer.substrateSettings,
         cellList = cellList,
         neuralEntity = neuralEntity,
-        specialEntity = specialEntity
+        specialEntity = specialEntity,
+        organEntity = organEntity
     )
 
     override val linkEntity = LinkEntity(
@@ -135,8 +140,41 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         cellEntity = cellEntity,
         gridManager = gridManager,
         particleEntity = particleEntity,
-        diContext = this
+        diContext = this,
+        organEntity = organEntity
     )
+
+    override val neuralLinkEntity = NeuralLinkEntity(
+        50,
+        cellEntity = cellEntity
+    )
+
+    /**
+     * Запекание раскладки организма. Живёт только в редакторе: считает порядок один раз
+     * при сохранении генома, когда тело уже выращено целиком. В симуляции этот порядок
+     * просто читается из генома.
+     */
+    val rcmSort = RCMSort(
+        linkEntity = linkEntity,
+        cellEntity = cellEntity,
+        neuralLinkEntity = neuralLinkEntity
+    )
+
+    /** Снимок выращенного тела для превью генома; снимается при запекании, как и раскладка. */
+    val genomePreviewCapture = GenomePreviewCapture(
+        cellEntity = cellEntity,
+        particleEntity = particleEntity
+    )
+
+    /**
+     * Выгрузка топологии выращенного тела в текстовый файл. Как и запекание, живёт только
+     * в редакторе и срабатывает в тот же момент — при сохранении генома.
+     */
+    val bodyExport = BodyExport(
+        cellEntity = cellEntity,
+        linkEntity = linkEntity
+    )
+
     override val substancesEntity = SubstancesEntity(
         startMaxAmount = 1,
         particleEntity = particleEntity,
@@ -156,6 +194,7 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         organEntity = organEntity,
         cellEntity = cellEntity,
         linkEntity = linkEntity,
+        neuralLinkEntity = neuralLinkEntity,
         particleEntity = particleEntity,
         substrateSettings = DIGameGlobalContainer.substrateSettings,
         genomeManager = genomeManager,
@@ -186,12 +225,12 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
     val mutateManager = MutateManager(
         cellEntity = cellEntity,
         linkEntity = linkEntity,
+        neuralLinkEntity = neuralLinkEntity,
         worldCommandsManager = worldCommandsManager,
         particleEntity = particleEntity,
         gridManager = gridManager,
         specialEntity = specialEntity,
-        organEntity = organEntity,
-        isEditor = true
+        organEntity = organEntity
     )
 
     val cellSystem = CellSystem(
@@ -207,48 +246,41 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
     )
 
     val cellReplay = CellReplay(
-        startCapacity = 1_000,
         particleEntity = particleEntity,
         cellEntity = cellEntity
     )
 
-    val linkReplay = LinkReplay(
-        startCapacity = 1_000,
-        linkEntity = linkEntity
-    )
-
-    val eyeReplay = EyeReplay(
-        startCapacity = 300,
-        specialEntity = specialEntity,
-        eyeEntity = eyeEntity
+    val neuralLinkReplay = NeuralLinkReplay(
+        neuralLinkEntity = neuralLinkEntity
     )
 
     val neuralReplay = NeuralReplay(
-        startCapacity = 300,
         neuralEntity = neuralEntity
     )
 
+    val specialModDataReplay = SpecialModDataReplay(
+        startCapacity = 100,
+        specialModDataEntity = specialModDataEntity
+    )
+
     override val entityList = listOf(
-        tailEntity,
         organEntity,
         particleEntity,
         neuralEntity,
-        eyeEntity,
         specialModDataEntity,
         specialEntity,
         cellEntity,
         linkEntity,
+        neuralLinkEntity,
         substancesEntity,
-        producerEntity,
-        pheromoneEntity,
-        pheromoneEmitterEntity
+        pheromoneEntity
     )
 
     private val replays = listOf(
         cellReplay,
-        linkReplay,
-        eyeReplay,
-        neuralReplay
+        neuralLinkReplay,
+        neuralReplay,
+        specialModDataReplay
     )
 
     val userCommandManager = UserCommandManager(
@@ -259,7 +291,8 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         simulationData = simulationData,
         gridManager = gridManager,
         particleEntity = particleEntity,
-        zygote = zygote
+        zygote = zygote,
+        isEditor = true
     )
 
     val editorSimulationSystem = EditorSimulationSystem(
@@ -271,13 +304,27 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         replays = replays,
         cellSystem = cellSystem,
         gridManager = gridManager,
+        particleEntity = particleEntity,
         zygote = zygote,
         entityList = entityList,
+        neuralLinkEntity = neuralLinkEntity,
         userCommandManager = userCommandManager
     )
 
-    val nextStageTick
-        get() = editorSimulationSystem.tickByStage[(currentStage + 1).coerceIn(0, lastStage)]
+    /**
+     * Запекание генома: и для кнопки «Сохранить», и для геномов не из редактора (импорт,
+     * перенос старых JSON) — те выращиваются в этом же мире.
+     */
+    val genomeBaker = GenomeBaker(
+        editorSimulationSystem = editorSimulationSystem,
+        rcmSort = rcmSort,
+        previewCapture = genomePreviewCapture,
+        cellEntity = cellEntity,
+        linkEntity = linkEntity,
+        neuralLinkEntity = neuralLinkEntity
+    )
+
+    val nextStageTick get() = (currentTick + 1).coerceIn(0, lastTick)
 
     val commandEditorStackManager = CommandEditorStackManager()
 
@@ -285,7 +332,9 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         cellEntity = cellEntity,
         cellReplay = cellReplay,
         editorSimulationSystem = editorSimulationSystem,
-        particleEntity = particleEntity
+        particleEntity = particleEntity,
+        neuralReplay = neuralReplay,
+        specialModDataReplay = specialModDataReplay
     )
 
     val cellSearchManager = CellSearchManager(
@@ -300,15 +349,34 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         cellSearchManager = cellSearchManager
     )
 
+    val tryActionManager = TryActionManager(
+        commandEditorStackManager = commandEditorStackManager,
+        editorSimulationSystem = editorSimulationSystem,
+        cellEntity = cellEntity,
+        linkEntity = linkEntity,
+        cellSearchManager = cellSearchManager,
+        toEditorDataMapper = toEditorDataMapper,
+    )
+
     val leftRightClickManager = LeftRightClickManager(
         commandEditorStackManager = commandEditorStackManager,
         editorSimulationSystem = editorSimulationSystem,
-        cellReplay = cellReplay,
-        linkReplay = linkReplay,
-        eyeReplay = eyeReplay,
-        neuralReplay = neuralReplay,
         cellEntity = cellEntity,
         linkEntity = linkEntity,
+        neuralLinkReplay = neuralLinkReplay,
+        symmetryManager = symmetryManager,
+        cellSearchManager = cellSearchManager,
+        toEditorDataMapper = toEditorDataMapper,
+        tryActionManager = tryActionManager
+    )
+
+    var uiScreenCommands: UiScreenCommands? = null
+
+    val moveCellManager = MoveCellManager(
+        commandEditorStackManager = commandEditorStackManager,
+        editorSimulationSystem = editorSimulationSystem,
+        cellEntity = cellEntity,
+        particleEntity = particleEntity,
         symmetryManager = symmetryManager,
         cellSearchManager = cellSearchManager,
         toEditorDataMapper = toEditorDataMapper
@@ -321,24 +389,31 @@ object DIGenomeEditorContainer: DIContext, Disposable, EditorVariables {
         cellEntity = cellEntity,
         particleEntity = particleEntity,
         linkEntity = linkEntity,
-        symmetryManager = symmetryManager,
         gridManager = gridManager,
         cellSearchManager = cellSearchManager,
         toEditorDataMapper = toEditorDataMapper,
-        leftRightClickManager = leftRightClickManager
+        leftRightClickManager = leftRightClickManager,
+        moveCellManager = moveCellManager,
+        tryActionManager = tryActionManager
     )
 
-    val editorRenderSystem = EditorRenderSystem(
-        shaderManager = DIGameGlobalContainer.shaderManager,
+    val drawingHelperElements = DrawingHelperElements(
         cellReplay = cellReplay,
-        linkReplay = linkReplay,
-        editorLogicSystem = editorLogicSystem,
-        cellEntity = cellEntity,
         particleEntity = particleEntity,
         editorSimulationSystem = editorSimulationSystem,
         symmetryManager = symmetryManager,
+        cellSearchManager = cellSearchManager,
+    )
+
+    val editorRenderSystem = EditorRenderSystem(
+        worldRenderer = DIGameGlobalContainer.worldRenderer,
+        cellReplay = cellReplay,
+        neuralLinkReplay = neuralLinkReplay,
+        particleEntity = particleEntity,
+        cellEntity = cellEntity,
         cellList = cellList,
-        cellSearchManager = cellSearchManager
+        editorSimulationSystem = editorSimulationSystem,
+        drawingHelperElements = drawingHelperElements
     )
 
     override fun dispose() {

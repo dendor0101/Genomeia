@@ -1,17 +1,25 @@
 package io.github.some_example_name.old.cells
 
+import io.github.some_example_name.old.cells.base.SpecialModData
 import io.github.some_example_name.old.cells.base.activation
-import io.github.some_example_name.old.core.DISimulationContainer.threadCount
 import io.github.some_example_name.old.core.utils.invSqrt
 import io.github.some_example_name.old.core.utils.skyBlueColors
+import io.github.some_example_name.old.entities.SpecialEntity
+import io.github.some_example_name.old.features.editor.dialog.EyeSection
+import io.github.some_example_name.old.systems.genomics.genome.Action
 import java.util.BitSet
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.round
 import kotlin.math.sqrt
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.protobuf.ProtoNumber
 
-class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
+class Eye(cellTypeId: Int): Cell(
+    key = "eye",
     defaultColor = skyBlueColors[2],
     cellTypeId = cellTypeId,
     isNeural = true,
@@ -19,31 +27,38 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
     isDirected = true
 ) {
 
-    override fun doOnTick(cellIndex: Int, threadId: Int) = with(cellEntity) {
+    override fun editorSections() = super.editorSections() + EyeSection
+
+    /**
+     * Параметры глаза в геноме лежат в общих полях Action (colorRecognition, lengthDirected —
+     * так они записаны во всех геномах), а у клетки — объектом EyeData. Объект на клетку
+     * создаётся при делении — событие, а не тик.
+     */
+    override fun createSpecialData(action: Action): SpecialModData =
+        if (action.colorRecognition == null && action.lengthDirected == null) EyeData.DEFAULT
+        else EyeData(action.colorRecognition ?: EyeData.DEFAULT.colorRecognition, action.lengthDirected ?: EyeData.DEFAULT.visibilityRange)
+
+    /** Мутация глаза в глаз меняет только заданные в геноме поля, остальные — как были. */
+    override fun mutateSpecialData(current: SpecialModData, action: Action): SpecialModData? {
+        if (action.colorRecognition == null && action.lengthDirected == null) return null
+        val eye = current as? EyeData ?: EyeData.DEFAULT
+        return EyeData(action.colorRecognition ?: eye.colorRecognition, action.lengthDirected ?: eye.visibilityRange)
+    }
+
+    lateinit var visitedBits: Array<BitSet>
+    lateinit var checkedObjectListId: Array<IntArray>
+
+    override fun doOnTick(cellIndex: Int, threadId: Int): Unit = with(cellEntity) {
         //TODO у глаза будет другая система с диапозоном
         if (simulationData.tickCounter % 4 == 0) {
             if (energy[cellIndex] > 0) {
 
-                // Рассчитываем направление движения
-                val directionX = angleCos[cellIndex]
-                val directionY = angleSin[cellIndex]
+                val eye = specialEntity.getSpecialData(cellIndex) as? EyeData ?: return
+                val index = firstVisibleParticle(cellIndex, eye.visibilityRange, threadId)
 
-                val visonDist = specialEntity.getVisibilityRange(cellIndex)
+                val visibleColor = eye.colorRecognition
 
-                val particle = drawThickLineGridTraversalCell(
-                    x1 = getX(cellIndex) + directionX * 0.51f,
-                    y1 = getY(cellIndex) + directionY * 0.51f,
-                    x2 = getX(cellIndex) + directionX * visonDist,
-                    y2 = getY(cellIndex) + directionY * visonDist,
-                    pixelSize = 1f,
-                    threadId = threadId
-                )
-
-                val visibleColor = specialEntity.getColorDifferentiation(cellIndex).toInt()
-
-                val impulse = if (particle != null) {
-                    val index = particle.first
-
+                val impulse = if (index >= 0) {
                     val color = particleEntity.color[index]
                     val r: Float = (color and 0xFF) / 255f
                     val g: Float = ((color ushr 8) and 0xFF) / 255f
@@ -66,6 +81,17 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
     }
 
 
+
+    /** Первая видимая частица. Диагностика макета пользуется тем же лучом, что и нейронный выход глаза. */
+    fun firstVisibleParticle(cellIndex: Int, range: Float, threadId: Int): Int = with(cellEntity) {
+        val x = getX(cellIndex)
+        val y = getY(cellIndex)
+        val dx = angleCos[cellIndex]
+        val dy = angleSin[cellIndex]
+        drawThickLineGridTraversalCell(
+            x + dx * 0.51f, y + dy * 0.51f, x + dx * range, y + dy * range, 1f, threadId
+        )?.first ?: -1
+    }
 
     private fun Int.averageVisibleColor(r: Float, g: Float, b: Float): Float {
         var sum = 0f
@@ -118,9 +144,13 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
         var tMaxX = if (dx == 0f) Float.POSITIVE_INFINITY else abs((xBound - x1) / dx)
         var tMaxY = if (dy == 0f) Float.POSITIVE_INFINITY else abs((yBound - y1) / dy)
 
-        val dirLength = 1.0f / invSqrt(dx * dx + dy * dy)
-        val normX = -dy / dirLength
-        val normY = dx / dirLength
+        // invSqrt возвращает 1/длину — им и надо умножать. Раньше здесь было
+        // 1f / invSqrt(...) (то есть деление, чтобы получить длину) и потом ещё два
+        // деления на неё же: три деления там, где достаточно двух умножений.
+        val invDirLength = invSqrt(dx * dx + dy * dy)
+        val normX = -dy * invDirLength
+        val normY = dx * invDirLength
+
         var objectsCount = 0
         val gridWidth = gridManager.gridWidth
         val gridHeight = gridManager.gridHeight
@@ -139,23 +169,22 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
                 val pack = nx * gridHeight + ny
                 if (!visitedBits[threadId].get(pack)) {
                     visitedBits[threadId].set(pack)
-                    val items = gridManager.getParticles(nx, ny)
-                    if (items.isNotEmpty()) {
-                        for (index in items) {
-                            if (isSegmentIntersectingCircle(
-                                    x1,
-                                    y1,
-                                    x2,
-                                    y2,
-                                    particleEntity.x[index],
-                                    particleEntity.y[index],
-                                    r = particleEntity.radius[index]
-                                )
-                            ) {
-                                if (objectsCount < checkedObjectListId[threadId].size) {
-                                    checkedObjectListId[threadId][objectsCount] = index
-                                    objectsCount++
-                                }
+                    // Обход без аллокации: раньше getParticles копировал слоты клетки
+                    // в новый IntArray на каждый шаг DDA (3 клетки на шаг).
+                    gridManager.forEachParticleOrStaticAt(nx, ny) { index ->
+                        if (isSegmentIntersectingCircle(
+                                x1,
+                                y1,
+                                x2,
+                                y2,
+                                particleEntity.x(index),
+                                particleEntity.y(index),
+                                r = particleEntity.radius[index]
+                            )
+                        ) {
+                            if (objectsCount < checkedObjectListId[threadId].size) {
+                                checkedObjectListId[threadId][objectsCount] = index
+                                objectsCount++
                             }
                         }
                     }
@@ -171,7 +200,7 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
                 val index = checkedObjectListId[threadId][i]
                 val hit = segmentCircleIntersection(
                     x1, y1, x2, y2,
-                    particleEntity.x[index], particleEntity.y[index],
+                    particleEntity.x(index), particleEntity.y(index),
                     r = particleEntity.radius[index],
                     threadId = threadId
                 )
@@ -262,7 +291,23 @@ class Eye(cellTypeId: Int, var visitedBits: Array<BitSet>): Cell(
         return distSq <= r * r
     }
 
-
-    var checkedObjectListId = Array(threadCount) { IntArray(16) { -1 } }  // Увеличен размер для безопасности
-
 }
+
+/**
+ * Свои данные глаза: какие цвета он различает (биты r = 1, g = 2, b = 4) и как далеко видит.
+ * Неизменяемые: меняет их только мутация, новым объектом в слоте клетки.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+@SerialName("eye")
+data class EyeData(
+    @ProtoNumber(1) val colorRecognition: Int = 7,
+    @ProtoNumber(2) val visibilityRange: Float = 4.25f
+) : SpecialModData {
+    companion object {
+        val DEFAULT = EyeData()
+    }
+}
+
+/** Данные глаза для рендера и редактора; не глаз (данных нет) — значения по умолчанию. */
+fun SpecialEntity.eyeData(cellIndex: Int): EyeData = getSpecialData(cellIndex) as? EyeData ?: EyeData.DEFAULT
