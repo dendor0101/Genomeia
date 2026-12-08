@@ -26,10 +26,18 @@ final class WebStorage {
         void done(String error);
     }
 
-    /** Открыть базу и выдать все файлы по одному; затем [done] (null — без ошибок). */
+    /**
+     * Открыть базу и выдать все файлы по одному; затем [done] (null — без ошибок).
+     *
+     * Браузер может запретить странице хранилище — тогда indexedDB.open бросает сразу, а не через onerror (09.12,
+     * itch-6, Firefox 161 на Windows ARM: игра падала при старте «The operation is insecure», SecurityError). Так бывает,
+     * когда закрыты куки сторонних сайтов: itch.io показывает игру во фрейме с другого адреса. Игра идёт дальше без
+     * сохранения файлов, как и без IndexedDB вовсе.
+     */
     @JSBody(params = {"onEntry", "done"}, script =
-        "if (!window.indexedDB) { done('нет IndexedDB'); return; }" +
-        "var req = indexedDB.open('genomeia-files', 1);" +
+        "var req;" +
+        "try { if (!window.indexedDB) { done('нет IndexedDB'); return; } req = indexedDB.open('genomeia-files', 1); }" +
+        "catch (e) { done('закрыт браузером: ' + e); return; }" +
         "req.onupgradeneeded = function() { req.result.createObjectStore('files'); };" +
         "req.onerror = function() { done('' + req.error); };" +
         "req.onsuccess = function() {" +

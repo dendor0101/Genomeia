@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.systems.render
 
+import io.github.some_example_name.old.core.PlatformTuning
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.Color
 import com.badlogic.gdx.graphics.GL20
@@ -192,6 +193,11 @@ class RenderSystem(
         val snapshot = renderBufferManager.currentSnapshot()
         val spec = snapshot.spec
 
+        // Микроскоп на этом устройстве не рисуется (нет EXT_color_buffer_float или буфер не собрался) — режим
+        // переключается на отладочный вид у самого снимка: упаковка тоже пойдёт под него (PlatformTuning.microscopeSupported).
+        if (this.mode == RenderMode.TISSUE_MAP && (!PlatformTuning.microscopeSupported || worldRenderer.microscopeFailed)) {
+            this.mode = RenderMode.DEBUG
+        }
         // Один раз на кадр: упаковка, рендер и отладка должны работать в одном режиме.
         val mode = this.mode
         val lag = interpolationLag(snapshot)

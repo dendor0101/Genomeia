@@ -46,6 +46,9 @@
     // Графику сбросил браузер: всё, что упадёт следом, — его следствие. Экран с объяснением даёт
     // loading.js, вместо краша уходит пометка context-lost (graphicsLost).
     if (important && graphicsLost()) { onContextLost(); if (!forced) return; }
+    // Код игры не скачался и после повторов (loading.js): связь, а не игра — экран загрузки уже просит проверить
+    // интернет, отчёт о падении не нужен.
+    if (important && window.__genomeiaNetworkFailed && !forced) return;
     // Ошибка — экран загрузки (loading.js) убрать: иначе круг крутился бы над упавшей игрой.
     if (important && window.genomeiaLoadingHide) window.genomeiaLoadingHide();
     if (important) scheduleReport(text);
@@ -208,6 +211,7 @@
 
   add('UA: ' + navigator.userAgent);
   if (navigator.deviceMemory) add('deviceMemory: ' + navigator.deviceMemory + ' GB');
+  if (window.__genomeiaMemoryStorage) add('localStorage закрыт браузером — настройки только в памяти / storage blocked', false);
 
   // WebAssembly GC: модуль с одним типом struct {} — его принимает только браузер с GC.
   var gc = false;
@@ -250,8 +254,11 @@
       (e.error && e.error.stack ? '\n' + e.error.stack : ''), true);
   });
   window.addEventListener('unhandledrejection', function (e) {
-    var r = e.reason;
-    add('unhandled: ' + (r && (r.stack || r.message) || r), true);
+    // Текст ошибки и стек вместе: в Firefox стек не начинается с текста ошибки, и отчёт без него немой (09.12,
+    // Firefox 161 на Windows ARM прислал один стек, без причины).
+    var r = e.reason, s = String(r);
+    if (r && r.stack) s = String(r.stack).indexOf(s) === 0 ? String(r.stack) : s + '\n' + r.stack;
+    add('unhandled: ' + s, true);
   });
 
   // Исключения игры TeaVM печатает в консоль (Fatal error, стек). Этапы запуска — по её же строкам.
@@ -267,6 +274,12 @@
         else if (/TissueMicroscope:/.test(s)) stage('menu');
         // Текст краша для журнала (CrashHandler) — игра сама показывает окно отчёта, панель не нужна.
         if (/^GenomeiaCrash:/.test(s)) return original.apply(console, arguments);
+        // База файлов не открылась (хранилище закрыто браузером, loading.js): игра идёт без сохранения — это сведение
+        // для отчёта, а не падение (09.12; и наш TeaVMLauncher, и LocalDBStorage gdx-teavm пишут об этом в System.err).
+        if (/IndexedDB/.test(s) && !/Exception|Fatal|RuntimeError/.test(s)) {
+          add(kind + ': ' + s, false);
+          return original.apply(console, arguments);
+        }
         if (kind === 'error' || /Exception|Fatal|RuntimeError|Error:/.test(s)) add(kind + ': ' + s, true);
       } catch (e) { /* диагностика не должна ломать игру */ }
       return original.apply(console, arguments);

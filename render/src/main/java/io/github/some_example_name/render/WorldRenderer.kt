@@ -53,6 +53,10 @@ class WorldRenderer(
     private var tissue: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer? = null
     private var tissuePreview: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer? = null
 
+    /** Микроскоп на этом устройстве не собрался (неполный буфер кадра): хозяин рисует вместо него отладочный вид. */
+    var microscopeFailed = false
+        private set
+
     private val components = mutableListOf<RenderComponent>()
 
     /** Номер GL-контекста, под который созданы ресурсы, — см. [checkContext]. */
@@ -206,12 +210,26 @@ class WorldRenderer(
     private fun draw(frame: RenderFrame, scene: FrameBuffer?, output: FrameBuffer?, pixelWidth: Int) {
         if (frame.mode == RenderMode.TISSUE_MAP) {
             uploadedCells=null // После микроскопа VBO обычного режима надо заполнить заново.
-            val renderer = if (output == null) {
-                tissue ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissue = it }
-            } else {
-                tissuePreview ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissuePreview = it }
+            if (microscopeFailed) return
+            // НЕ СОБРАЛСЯ — НЕ ПАДАТЬ. Буферы микроскопа (RGBA32F) рисуемы не везде: Firefox на Windows падал в мире
+            // «Frame buffer couldn't be constructed: incomplete attachment» (08.12.2026). Заранее это ловит
+            // PlatformTuning.microscopeSupported (по расширениям браузера); здесь — на случай причины, которую заранее
+            // не видно: кадр пропускается, со следующего хозяин рисует отладочный вид (см. [microscopeFailed]).
+            // try — раз на кадр, не во внутреннем цикле; libGDX при неполном буфере сам освобождает его и бросает.
+            try {
+                val renderer = if (output == null) {
+                    tissue ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissue = it }
+                } else {
+                    tissuePreview ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissuePreview = it }
+                }
+                renderer.render(frame, output, pixelWidth, output?.height ?: currentHeight)
+            } catch (e: IllegalStateException) {
+                microscopeFailed = true
+                runCatching { tissue?.dispose() }; tissue = null
+                runCatching { tissuePreview?.dispose() }; tissuePreview = null
+                FrameBuffer.unbind()
+                Gdx.app?.error("WorldRenderer", "микроскоп не собрался на этом устройстве (${e.message}) — дальше отладочный вид")
             }
-            renderer.render(frame, output, pixelWidth, output?.height ?: currentHeight)
             return
         }
         // Освобождаем карты и программы при выходе из микроскопа.

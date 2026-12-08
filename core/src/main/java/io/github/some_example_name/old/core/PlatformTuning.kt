@@ -46,6 +46,15 @@ object PlatformTuning {
     @Volatile
     var buildMapId: String? = null
 
+    /**
+     * Можно ли рисовать «микроскоп» (render/microscope): он рисует в текстуры RGBA32F, а для этого браузеру нужен
+     * EXT_color_buffer_float. Веб-лаунчер ставит false, если браузер его не дал (08.12.2026, Firefox на Windows: меню
+     * на RGBA16F жило, а мир падал «Frame buffer couldn't be constructed: incomplete attachment»). Тогда режим микроскопа
+     * рисуется отладочным видом (RenderSystem). Только вид: на мир не влияет.
+     */
+    @Volatile
+    var microscopeSupported: Boolean = true
+
     /** Основной ввод — палец (см. [touchUiOverride]). */
     val isTouchUi: Boolean
         get() = touchUiOverride ?: isMobile
