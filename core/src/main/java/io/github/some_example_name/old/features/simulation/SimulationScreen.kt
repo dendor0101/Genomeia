@@ -112,7 +112,9 @@ class SimulationScreen(
         zoom = 0.08f,
         // Центр мира ставится в show(), когда размер сетки уже взят из мира.
         onTouchDown = { x, y, isLeft ->
-            viewModel.pushWorldCommand(PlayerCommand.TouchDown(x, y, isLeft, renderSystem.displayedCellAt(x, y)))
+            if (!levelMessageOpen(hint = false)) {
+                viewModel.pushWorldCommand(PlayerCommand.TouchDown(x, y, isLeft, renderSystem.displayedCellAt(x, y)))
+            }
         },
         onTap = ::onWorldTap,
         onMiddleClick = ::markCellAt,
@@ -376,7 +378,22 @@ class SimulationScreen(
         )
     }
 
+    /**
+     * ОКНО УРОВНЯ ОТКРЫТО — МИР СТОИТ (LogicEnv.popup ждёт закрытия), и касание мира ничего бы не сделало: оно встало бы
+     * в очередь до тика, а тика нет. 09.12, отчёт ff1dfb3ab01d (itch-7, веб, уровень Fat во второй раз): игрок не закрыл
+     * вводные окна и 15 раз касался мира — «my cells are not spawning even after doing everything correctly». Теперь
+     * касание не принимается, а [hint] — надпись «Сначала закройте сообщение» (решение автора 09.12). Только вид: до
+     * команды, в журнал ничего не идёт.
+     */
+    private var closeMessageToast: Actor? = null
+    private fun levelMessageOpen(hint: Boolean): Boolean {
+        if (!DISimulationContainer.simulationData.isLevel || !DIGameGlobalContainer.luaEnv.env.isPopupOpen) return false
+        if (hint && closeMessageToast?.stage == null) closeMessageToast = showToast("level.closeMessage")
+        return true
+    }
+
     private fun onWorldTap(x: Float, y: Float, isLeft: Boolean) {
+        if (levelMessageOpen(hint = true)) return
         val target = renderSystem.displayedCellAt(x, y)
         // Решается здесь, при создании команды: в запись сессии уходит уже итоговое действие.
         when (val tool = viewModel.tool) {
@@ -466,7 +483,7 @@ class SimulationScreen(
     }
 
     /** Короткая надпись сверху по центру, сама гаснет — отклик на сохранение мира. */
-    private fun showToast(key: String) {
+    private fun showToast(key: String): Actor {
         val game = DIGameGlobalContainer.game
         val label = VisLabel(DIGameGlobalContainer.bundle.get(key))
         game.applyCustomFontMedium(label)
@@ -483,6 +500,7 @@ class SimulationScreen(
             addAction(Actions.sequence(Actions.delay(1.5f), Actions.fadeOut(0.4f), Actions.removeActor()))
         }
         screenStage.addActor(toast)
+        return toast
     }
 
     override fun render(delta: Float) {
