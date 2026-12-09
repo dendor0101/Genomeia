@@ -1,8 +1,12 @@
 package io.github.some_example_name.old.core.ui
 
 import io.github.some_example_name.old.core.DIGameGlobalContainer
+import io.github.some_example_name.old.core.PlatformTuning
 import com.badlogic.gdx.scenes.scene2d.Stage
+import com.badlogic.gdx.utils.Align
 import com.kotcrab.vis.ui.widget.VisDialog
+import com.kotcrab.vis.ui.widget.VisLabel
+import io.github.some_example_name.old.game.applyCustomFontMedium
 import com.kotcrab.vis.ui.widget.VisTable
 import io.github.some_example_name.render.DebugFilter
 import io.github.some_example_name.render.RenderMode
@@ -18,14 +22,60 @@ fun renderModeSelectBox(
     selected: RenderMode,
     onSelect: (RenderMode) -> Unit
 ): StyledSelectBox<String> {
+    val bundle = DIGameGlobalContainer.bundle
     val modes = RenderMode.entries
-    return styledSelectBox(
+    // Реалистичный вид (микроскоп) рисует в RGBA32F, а браузер без EXT_color_buffer_float этого не даёт: вид тогда
+    // молча заменяется отладочным (RenderSystem, 09.12). Пункт в списке подписан «недоступен», а при попытке выбрать —
+    // объяснение и прежний пункт; команда не уходит, выбор игрока в настройках не трогается (в другом браузере он
+    // снова заработает). Пункт списка scene2d отдельно не выключить — поэтому так.
+    val microscopeOff = !PlatformTuning.microscopeSupported
+    val shown = if (microscopeOff && selected == RenderMode.TISSUE_MAP) RenderMode.DEBUG else selected
+    var current = modes.indexOf(shown)
+    var reverting = false
+    lateinit var box: StyledSelectBox<String>
+    box = styledSelectBox(
         items = modes
-            .map { DIGameGlobalContainer.bundle.get("renderMode." + it.name.lowercase()) }
+            .map {
+                if (microscopeOff && it == RenderMode.TISSUE_MAP) bundle.get("renderMode.tissue_map.unavailable")
+                else bundle.get("renderMode." + it.name.lowercase())
+            }
             .toTypedArray(),
-        selectedIndex = modes.indexOf(selected),
-        onChange = { _, index -> onSelect(modes[index]) }
+        selectedIndex = current,
+        onChange = { _, index ->
+            if (reverting) return@styledSelectBox
+            if (microscopeOff && modes[index] == RenderMode.TISSUE_MAP) {
+                reverting = true
+                box.selectedIndex = current
+                reverting = false
+                box.stage?.let(::showMicroscopeUnavailable)
+                return@styledSelectBox
+            }
+            current = index
+            onSelect(modes[index])
+        }
     )
+    return box
+}
+
+/** Почему реалистичный вид не выбирается: окно в оформлении игры, текст с переносом, «OK». */
+private fun showMicroscopeUnavailable(stage: Stage) {
+    val bundle = DIGameGlobalContainer.bundle
+    val game = DIGameGlobalContainer.game
+    val dialog = VisDialog(bundle.get("renderMode.tissue_map"))
+    dialog.setupTitleSize(game)
+    dialog.isModal = true
+    val message = VisLabel(bundle.get("renderMode.microscopeUnavailable"), Align.center)
+    game.applyCustomFontMedium(message)
+    message.wrap = true
+    val content = VisTable()
+    content.add(message).width(minOf(460f.dp(), stage.width * 0.85f)).padBottom(12f.dp())
+    content.row()
+    content.visTextButton(bundle.get("button.ok"), onClick = { dialog.fadeOut() })
+    dialog.contentTable.add(content).pad(8f.dp())
+    dialog.closeOnEscape()
+    dialog.pack()
+    dialog.centerWindow()
+    dialog.show(stage)
 }
 
 fun Stage.showDebugFilterDialog(selected: DebugFilter, onSelect: (DebugFilter) -> Unit) {
