@@ -171,6 +171,7 @@ fun Stage.saveDialog(
     val fromWorld = previous is GoSimulation && previous.genomeName == null
     SaveGenomeDialog(
         genomeName = genomeName,
+        savedFileName = DIGenomeEditorContainer.editorSimulationSystem.savedFileName,
         onSave = { name -> editorLogicSystem.putUiCommand(SaveGenome(name)) },
         // Оба перехода идут через менеджер, а не через game.screen = ...: только так они
         // попадают в журнал действий, и только так чистится стек прошлого маршрута.

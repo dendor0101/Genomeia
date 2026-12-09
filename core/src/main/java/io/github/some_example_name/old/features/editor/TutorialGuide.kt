@@ -22,7 +22,7 @@ import io.github.some_example_name.old.editor.tutorial.TutorialTargets
 import io.github.some_example_name.old.features.editor.dialog.ActionDialog
 import io.github.some_example_name.old.features.editor.dialog.ActionDialogType
 import io.github.some_example_name.old.features.editor.dialog.MutateOrDivideDialog
-import io.github.some_example_name.old.systems.genomics.genome.DEFAULT_GENOME_NAME
+import io.github.some_example_name.old.systems.genomics.genome.isDefaultGenomeName
 import kotlin.math.atan2
 import kotlin.math.hypot
 
@@ -769,7 +769,7 @@ class TutorialGuide(private val tutorial: EditorTutorial) {
         // VisTextField, а не TextField libGDX: у VisUI своё поле, не наследник TextField. Прежнее «as? TextField» всегда
         // давало null, и в окне сохранения ничего не подсвечивалось (проверка на эмуляторе 06.12.2026).
         val field = find(top, TutorialTargets.SAVE_NAME) as? VisTextField ?: return button(stage, top, TutorialTargets.SAVE)
-        if (field.text.isBlank() || field.text == DEFAULT_GENOME_NAME) return GuideTarget.Box(field, hintName)
+        if (field.text.isBlank() || isDefaultGenomeName(field.text)) return GuideTarget.Box(field, hintName)
         return button(stage, top, if (andTest) TutorialTargets.SAVE_TEST else TutorialTargets.SAVE_FILE)
     }
 

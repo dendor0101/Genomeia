@@ -23,15 +23,24 @@ import io.github.some_example_name.old.core.ui.visLabel
 import io.github.some_example_name.old.core.ui.visTable
 import io.github.some_example_name.old.core.ui.visTextButton
 import io.github.some_example_name.old.core.ui.visTextField
+import io.github.some_example_name.old.core.ui.ConfirmDialog
 
 /**
  * Сохранение генома. Только вёрстка: сама запись в файл (с запеканием раскладки) — команда
  * редактора, её отдают колбэки. Имя в поле — черновик, в команду уходит то, что в поле
  * на момент нажатия.
+ *
+ * ЧУЖОЙ ГЕНОМ НЕ ЗАТИРАЕТСЯ МОЛЧА (09.12, отчёт игрока из веба: «the gnome file wont stay wen creating a new genome» —
+ * каждый новый геном назывался «User genome» и при сохранении затирал прежний). Свой файл ([savedFileName]: открытый
+ * в редакторе или уже сохранённый из него) перезаписывается как обычно. Если же предложенное имя занято другим
+ * геномом, поле сразу предлагает свободное («User genome (2)»), а если игрок сам вписал занятое имя — вопрос, как у
+ * сохранения мира. Решение принимается до команды: в журнал идёт SaveGenome уже с выбранным именем.
  */
 //TODO перейти на compose стиль
 class SaveGenomeDialog(
     val genomeName: String,
+    /** Свой файл генома (см. EditorSimulationSystem.savedFileName); null — своего файла ещё нет. */
+    val savedFileName: String?,
     val onSave: (name: String) -> Unit,
     val onSaveAndTest: (name: String) -> Unit,
     /** Android: сохранить и отдать файл системе. */
@@ -69,13 +78,38 @@ class SaveGenomeDialog(
             shareButton?.isDisabled = isDisabled
         }
 
+        // Свой файл — молча, чужой занятый — только после вопроса (см. описание класса). Свой меняется и здесь, а не
+        // только в редакторе: команда SaveGenome применится позже, а окно «Сохранить» остаётся открытым.
+        var ownFile = savedFileName
+        fun guarded(name: String, action: () -> Unit) {
+            if (name == ownFile || !GameFiles.genomeExists(name)) {
+                ownFile = name
+                action()
+                return
+            }
+            ConfirmDialog(
+                title = bundle.get("button.saveGenome"),
+                message = bundle.format("label.overwriteGenome", name),
+                confirm = bundle.get("button.overwrite"),
+                cancel = bundle.get("button.otherName"),
+                onConfirm = {
+                    ownFile = name
+                    action()
+                },
+                onCancel = { genomeNameField?.let { field -> stage?.keyboardFocus = field; field.selectAll() } }
+            ).show(stage)
+        }
+
         visTable ( {growX().expandX()}) {
             visLabel(bundle.get("button.name")) {
                 pad(8.dp())
             }.hint(bundle.get("editor.hint.genomeName"))
 
             genomeNameField = visTextField(
-                text = genomeName,
+                // Предложенное имя занято чужим геномом (у нового генома — всегда «User genome») — свободное.
+                text = if (genomeName != savedFileName && GameFiles.genomeExists(genomeName)) {
+                    GameFiles.uniqueGenomeName(genomeName)
+                } else genomeName,
                 textFieldFilter = { _, c -> !GameFilePaths.isForbiddenChar(c) },
                 onTextChange = ::updateButtons,
             ) {
@@ -91,13 +125,15 @@ class SaveGenomeDialog(
             defaults().growX().padTop(4.dp())
             saveToFileAndTestButton = visTextButton(bundle.get("button.saveAndTest"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
-                onSaveAndTest.invoke(name)
-                fadeOut()
+                guarded(name) {
+                    onSaveAndTest.invoke(name)
+                    fadeOut()
+                }
             }).hint(bundle.get("editor.hint.saveAndTest")).also { it.name = TutorialTargets.SAVE_TEST }
             row()
             saveToFileButton = visTextButton(bundle.get("button.saveToFile"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
-                onSave.invoke(name)
+                guarded(name) { onSave.invoke(name) }
             }).hint(bundle.get("editor.hint.saveToFile")).also { it.name = TutorialTargets.SAVE_FILE }
             if (isGoToMenu) {
                 row()
@@ -109,7 +145,7 @@ class SaveGenomeDialog(
                 row()
                 exportButton = visTextButton(bundle.get("button.saveAndExport"), onClick = {
                     val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
-                    onSaveAndExport.invoke(name)
+                    guarded(name) { onSaveAndExport.invoke(name) }
                 }).hint(bundle.get("editor.hint.saveAndExport"))
             }
 
@@ -117,7 +153,7 @@ class SaveGenomeDialog(
             val share = visTextButton(bundle.get("button.shareGenome"), onClick = {
                 val name = genomeNameField?.text ?: throw Exception("genomeNameField is null")
                 // Пока выгрузки на сервер нет, кнопка только сохраняет.
-                onSave.invoke(name)
+                guarded(name) { onSave.invoke(name) }
 
 //                // Загружаем на сервер
 //                val genomeFile = Gdx.files.local("genomes/$name.genome")
