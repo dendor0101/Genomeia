@@ -60,14 +60,7 @@ class AndroidFileProvider(private val context: Context, private val fileChooser:
 
     /** Системное окно «поделиться»: файл уходит как вложение (почта, мессенджер, диск). */
     override fun shareFile(file: File, title: String): Boolean = try {
-        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/octet-stream"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, file.name)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        startShare(context, file, title)
         true
     } catch (e: Exception) {
         Gdx.app.error("Share", "не удалось поделиться ${file.name}", e)
@@ -198,18 +191,33 @@ fun shareGenomeFile(context: Context, relativeFileName: String) {
         println("File to share does not exist: ${file.absolutePath}")
         return
     }
+    try {
+        startShare(context, file, "Share genome file")
+    } catch (e: Exception) {
+        Gdx.app.error("Share", "не удалось поделиться ${file.name}", e)
+    }
+}
 
-    val uri = androidx.core.content.FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.provider",
-        file
-    )
-
+/**
+ * «Поделиться» файлом из личной папки игры по content://-ссылке FileProvider.
+ *
+ * ПРАВО НА ЧТЕНИЕ — И В ClipData, И ОКНУ ВЫБОРА (09.12, отчёт 05ff14a7525e, Xiaomi на Android 11: «исправить баги с
+ * экспортом (нету доступа к файлу)»). Флаг FLAG_GRANT_READ_URI_PERMISSION стоял только у вложенного ACTION_SEND, а
+ * Intent.createChooser его наружу не переносит: часть приложений-получателей (мессенджеры, файловые менеджеры)
+ * получала ссылку без права её открыть. Ссылка в ClipData и флаг у самого chooser — способ, который Android выдаёт
+ * право по нему надёжно на всех версиях. Не проверено на телефоне.
+ */
+private fun startShare(context: Context, file: File, title: String) {
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
     val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "application/octet-stream" // или другой тип, если знаешь
+        type = "application/octet-stream"
         putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, file.name)
+        clipData = android.content.ClipData.newRawUri(file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-
-    context.startActivity(Intent.createChooser(intent, "Share genome file"))
+    val chooser = Intent.createChooser(intent, title).apply {
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    context.startActivity(chooser)
 }
