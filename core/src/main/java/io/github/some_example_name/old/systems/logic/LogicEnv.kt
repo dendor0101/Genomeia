@@ -41,6 +41,12 @@ class LogicEnv {
      */
     private val pendingPopups = AtomicInteger()
 
+    /**
+     * Окно уровня на экране или в очереди — мир стоит, пока его не закроют. Экран мира по нему не принимает касаний и
+     * просит закрыть окно (SimulationScreen.levelMessageOpen). Только поток рендера.
+     */
+    val isPopupOpen: Boolean get() = popupActive || !popups.isEmpty || pendingPopups.get() > 0
+
     /** Состояние уровня для экрана: цель, прогресс, метка, зона, провал. */
     val rules = LevelRules()
 

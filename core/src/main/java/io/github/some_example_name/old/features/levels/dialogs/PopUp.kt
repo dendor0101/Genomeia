@@ -47,8 +47,27 @@ class PopUp(title: String, val text: String) : VisDialog(title.ifEmpty { DIGameG
     }
 
     override fun hide() {
-        DIGameGlobalContainer.luaEnv.env.onPopupClosed()
+        reportClosed()
         super.hide()
+    }
+
+    /**
+     * «×» В ЗАГОЛОВКЕ ТОЖЕ ЗАКРЫВАЕТ ОКНО УРОВНЯ (09.12, отчёт ff1dfb3ab01d, itch-7, веб, уровень Fat во второй раз: «my
+     * cells are not spawning even after doing everything correctly»). Крестик и Escape закрывают окно через close(), мимо
+     * hide(), и уровень не узнавал, что окно закрыто: мир ждал закрытия вечно (LogicEnv.popup), а остальные окна очереди
+     * не показывались — на экране ни окна, ни движения. Воспроизведено в безголовом Chrome на itch-7.
+     */
+    override fun close() {
+        reportClosed()
+        super.close()
+    }
+
+    /** Уровню — один раз, каким бы путём окно ни закрыли. */
+    private var closeReported = false
+    private fun reportClosed() {
+        if (closeReported) return
+        closeReported = true
+        DIGameGlobalContainer.luaEnv.env.onPopupClosed()
     }
 
     override fun remove(): Boolean {
