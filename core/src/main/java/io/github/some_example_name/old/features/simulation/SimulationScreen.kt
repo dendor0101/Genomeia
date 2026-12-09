@@ -544,8 +544,13 @@ class SimulationScreen(
         if (disposed) return
         stage.draw()
 
-        if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Z)) {
-            viewModel.handle(SimulationIntent.SetUiVisible(false))
+        // Z — ПЕРЕКЛЮЧАТЕЛЬ, а с Ctrl/Cmd — не трогать (09.12, отчёт 67b4e444f6c8: игрок нажал Ctrl+Z, как «отменить», —
+        // интерфейс пропал, следующие нажатия снова только прятали его, а о клавише Y он не знал; игру пришлось
+        // перезапустить). Что сделать — решается здесь, до команды: в журнал идёт SetUiVisible уже со значением.
+        val withModifier = Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT) ||
+            Gdx.input.isKeyPressed(Input.Keys.SYM)
+        if (!typing && !withModifier && Gdx.input.isKeyJustPressed(Input.Keys.Z)) {
+            viewModel.handle(SimulationIntent.SetUiVisible(!viewModel.isUiVisible))
         }
         if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Y)) {
             viewModel.handle(SimulationIntent.SetUiVisible(true))

@@ -231,8 +231,14 @@
   var pending = 0;
   var lastBytes = -1, lastChange = Date.now();
   // Ни байта за 30 с, а качать ещё есть что — загрузка встала (сеть пропала, сервер не отвечает).
+  //
+  // ВКЛАДКА В ФОНЕ НЕ СЧИТАЕТСЯ (08.12, нашёл BUILD на itch.io: игру открыли и переключились на другую вкладку —
+  // вернулись к «Загрузка остановилась», хотя сеть была). Скрытую вкладку браузер тормозит: и скачивание, и таймеры.
+  // Пока document.hidden, отсчёт стоит; после возвращения он начинается заново.
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) lastChange = Date.now(); });
   setInterval(function () {
     if (finished || stopped || localFile || !startable) return;
+    if (document.hidden) { lastChange = Date.now(); return; }
     var now = wasmLoaded;
     for (var k in assetLoaded) now += assetLoaded[k];
     var preparing = sizes && assetsTotal && wasmLoaded >= wasmTotal &&
@@ -280,6 +286,20 @@
       function attempt() {
         wasmLoaded = 0;
         return fetch0.apply(self, args).then(function (r) {
+          // Сервер ответил ошибкой (09.12, Chromebook на itch-7 в первые минуты после выкладки: «Failed to execute
+          // 'compile' on 'WebAssembly': HTTP status code is not ok», а через час файл отдавался нормально) — тоже
+          // повторить, как обрыв. Не прошло и после повторов — ответ как есть: краш с кодом ответа уйдёт в отчёт, по нему
+          // видно, что не так с раздачей файлов.
+          // Код ответа — в отчёт (startup-diag.js, __genomeiaLoadNotes): «HTTP status code is not ok» его не называет, а
+          // по нему видно, кто отказал — фильтр сети (403), Cloudflare (503) или файла нет (404).
+          if (!r.ok) {
+            (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || [])
+              .push('app.wasm: HTTP ' + r.status + (r.statusText ? ' ' + r.statusText : '') + ', попытка ' + (tries + 1));
+          }
+          if (!r.ok && tries < 2) {
+            tries++;
+            return new Promise(function (ok) { setTimeout(ok, 1000 * tries); }).then(attempt);
+          }
           if (!r.ok || !r.body) return r;
           var reader = r.body.getReader(), chunks = [];
           function pump() {

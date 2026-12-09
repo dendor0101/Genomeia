@@ -105,6 +105,14 @@ class GenomeManager(
 /** Имя нового генома (getEmptyGenome): обучение просит сохранить под своим (TutorialGuide). */
 const val DEFAULT_GENOME_NAME = "User genome"
 
+/** Имя по умолчанию — и свободное на его основе, «User genome (2)» (SaveGenomeDialog, GameFiles.uniqueGenomeName). */
+fun isDefaultGenomeName(name: String): Boolean {
+    if (name == DEFAULT_GENOME_NAME) return true
+    val prefix = "$DEFAULT_GENOME_NAME ("
+    return name.startsWith(prefix) && name.endsWith(")") &&
+        name.substring(prefix.length, name.length - 1).toIntOrNull() != null
+}
+
 fun getEmptyGenome() = Genome(
     name = DEFAULT_GENOME_NAME,
     version = 24,

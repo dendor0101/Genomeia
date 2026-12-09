@@ -360,5 +360,7 @@ class EditorLogicSystem(
         DIGenomeEditorContainer.bodyExport.exportToFile()
 
         saveGenome(genome, genomeName)
+        // Теперь это свой файл: следующее сохранение под тем же именем — без вопроса (SaveGenomeDialog).
+        editorSimulationSystem.savedFileName = genomeName
     }
 }

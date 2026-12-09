@@ -53,13 +53,22 @@ class EditorSimulationSystem(
     var neuralLinksPeak = 0
         private set
 
+    /**
+     * Свой файл генома, открытый в редакторе или уже сохранённый из него, — его окно сохранения перезаписывает молча, а
+     * любой другой занятый файл — только после вопроса (SaveGenomeDialog). null — геном новый, встроенный или
+     * импортированный: своего файла у него ещё нет. Только вид окна: в мир и в журнал не идёт.
+     */
+    var savedFileName: String? = null
+
     /** [genomeName] — свой или встроенный геном (см. GenomeCatalog), null — новый. */
     fun reinitGenome(genomeName: String?) {
         useGenome(if (genomeName != null) GenomeCatalog.load(genomeName) else getEmptyGenome())
+        savedFileName = genomeName?.takeUnless(GenomeCatalog::isBundled)
     }
 
     /** Геном не из папки: импорт и перенос старых JSON пекут его здесь (GenomeBaker). */
     fun useGenome(genome: Genome) {
+        savedFileName = null
         genomeManager.genomes.clear()
         this.genome = genome
         genomeStageInstruction.clear()

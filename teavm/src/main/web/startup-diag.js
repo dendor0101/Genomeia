@@ -49,6 +49,10 @@
     // Код игры не скачался и после повторов (loading.js): связь, а не игра — экран загрузки уже просит проверить
     // интернет, отчёт о падении не нужен.
     if (important && window.__genomeiaNetworkFailed && !forced) return;
+    // Браузер без WebAssembly GC: игру loading.js не запускает и уже отправил пометку no-wasm-gc, а ошибки дальше —
+    // её следствие (09.12, itch-7, Chromebook на Chrome 77: «SyntaxError: Unexpected token '?'» в wasm-gc-runtime.min.js —
+    // старый движок не разбирает ?. и ??, — и вслед за пометкой ушёл ещё и отчёт как о падении). Строка остаётся в пометке.
+    if (important && window.__genomeiaNoWasmGc && !forced) return;
     // Ошибка — экран загрузки (loading.js) убрать: иначе круг крутился бы над упавшей игрой.
     if (important && window.genomeiaLoadingHide) window.genomeiaLoadingHide();
     if (important) scheduleReport(text);
@@ -133,6 +137,8 @@
     var manifest = ['format=1', 'game=' + meta.game, 'kind=' + kind, 'source=web-loading', 'created=' + iso,
       'build.commit=' + meta.build.commit, 'build.branch=' + meta.build.branch, 'build.dirty=' + meta.build.dirty,
       'platform=WebGL', 'browser=' + navigator.userAgent, 'page=' + location.href.split('?')[0]].join('\n') + '\n';
+    // Сведения загрузчика (loading.js): например, коды ответов на app.wasm.
+    (window.__genomeiaLoadNotes || []).forEach(function (note) { if (lines.indexOf(note) < 0) lines.push(note); });
     var text = (noWebgl2 ? 'Нет WebGL2 — игра не запускалась' : lost ? 'Браузер сбросил графику игры (webglcontextlost)'
       : noGc ? 'Нет WebAssembly GC — игра не запускалась'
       : 'Ошибка загрузки веб-версии (до запуска игры)') +
@@ -253,8 +259,12 @@
   }
 
   window.addEventListener('error', function (e) {
+    // «Script error.» без файла и без объекта ошибки — так браузер прячет ошибку скрипта с ЧУЖОГО адреса (расширение,
+    // обёртка itch.io): наши скрипты лежат на адресе страницы, и их ошибки приходят с текстом и файлом. Это сведение
+    // для отчёта, а не падение игры (09.12, itch-7, Safari 26 на Mac: два «Script error.» — красная панель и отчёт).
+    var foreign = !e.filename && !e.error && /^Script error\.?$/.test(String(e.message));
     add('error: ' + (e.message || e) + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : '') +
-      (e.error && e.error.stack ? '\n' + e.error.stack : ''), true);
+      (e.error && e.error.stack ? '\n' + e.error.stack : ''), !foreign);
   });
   window.addEventListener('unhandledrejection', function (e) {
     // Текст ошибки и стек вместе: в Firefox стек не начинается с текста ошибки, и отчёт без него немой (09.12,
