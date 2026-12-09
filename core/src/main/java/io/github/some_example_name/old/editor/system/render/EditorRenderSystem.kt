@@ -24,6 +24,7 @@ import io.github.some_example_name.render.pack.CellInstanceBuffer
 import io.github.some_example_name.render.pack.CellLook
 import io.github.some_example_name.render.pack.OverlayInstanceBuffer
 import it.unimi.dsi.fastutil.ints.IntArrayList
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -97,6 +98,10 @@ class EditorRenderSystem(
     /** «Нейросвязи»: рисовать нейросвязи. Включены по умолчанию. */
     var showNeuralLinks = true
 
+    /** «Конечная стадия»: полупрозрачный предпросмотр взрослого тела ([writeFinalPreview]). Включён по умолчанию. */
+    var showFinalStage = true
+        set(value) { field = value; isUpdateBuffer = true }
+
     var isUpdateBuffer = true
 
     /**
@@ -164,9 +169,14 @@ class EditorRenderSystem(
         drawingHelperElements.render(touchedCellX, touchedCellY)
     }
 
+    /** Номера клеток текущей стадии и её «призраков» — их предпросмотр не дублирует. Переиспользуется. */
+    private val shownIds = IntOpenHashSet()
+
     private fun fillBuffer() {
         cellBuffer.begin()
         cellCount = 0
+
+        writeFinalPreview()
 
         cellReplay.forEachInTick(currentTick) { cellType, index, _, angleCos, angleSin, color ->
             val type = cellType.toInt()
@@ -232,6 +242,39 @@ class EditorRenderSystem(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * ПРЕДПРОСМОТР КОНЕЧНОЙ СТАДИИ (автор, 09.12: «нужно рисовать клетки конечной стадии в 15% прозрачности, чтобы у
+     * игрока была подсказка, что он поменял в конечном итоге»). Правка ранней стадии двигает и потомков на поздних —
+     * раньше это было видно, только пролистав до конца. Клетки последнего тика, которых на текущей стадии ещё нет,
+     * рисуются ПЕРВЫМИ (под настоящими) почти прозрачными. Места в редакторе не двигаются (CellReplay): последний тик —
+     * это и есть «где клетка будет». В [mesh] (связи, граница) они не идут — это не клетки текущей стадии. Только вид.
+     */
+    private fun writeFinalPreview() {
+        val last = cellReplay.getTickCount() - 1
+        if (!showFinalStage || currentTick >= last) return
+        shownIds.clear()
+        cellReplay.forEachInTick(currentTick) { _, _, id, _, _, _ -> shownIds.add(id) }
+        editorSimulationSystem.genomeStageInstruction.getOrNull(currentTick)?.cellActions?.values?.forEach { action ->
+            action.divide?.let { shownIds.add(it.id) }
+        }
+        cellReplay.forEachInTick(last) { cellType, index, id, angleCos, angleSin, color ->
+            if (id in shownIds) return@forEachInTick
+            val type = cellType.toInt()
+            cellBuffer.putCell(
+                x = particleEntity.x(index),
+                y = particleEntity.y(index),
+                color = if (genomeColors) color else palette.color(type, color),
+                angleCos = angleCos,
+                angleSin = angleSin,
+                radius = particleEntity.radius[index],
+                energy = 0f,
+                cellType = type,
+                noiseSeed = index,
+                look = palette.look(type, action = 0f, transparency = DebugCellPalette.FINAL_PREVIEW_TRANSPARENCY)
+            )
         }
     }
 

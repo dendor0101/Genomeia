@@ -1,6 +1,7 @@
 package io.github.some_example_name.old.features.simulation
 
 import io.github.some_example_name.old.core.FormFactor
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.features.settings.UserPreferences
 import com.badlogic.gdx.Application
@@ -621,6 +622,8 @@ class SimulationScreen(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        // «Карта велика для микроскопа» — про этот мир: настройки из меню о нём не знают.
+        PlatformTuning.microscopeWorldTooBig = false
         // Обучение живёт дальше (TutorialSession); слушатель снимаем, только если его не сменил следующий экран.
         TutorialSession.tutorial?.let { if (it.onChanged === onTutorialChanged) it.onChanged = null }
         tutorialHighlight?.dispose()

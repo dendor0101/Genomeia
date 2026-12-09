@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.physics.bridge
 
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.entities.ParticleEntity
 import it.unimi.dsi.fastutil.ints.IntArrayList
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet
@@ -45,6 +46,8 @@ internal class StaticTerrain(private val particleEntity: ParticleEntity) {
         val list = IntArrayList()
         val alive = pe.aliveList
         for (k in 0 until alive.size) { val p = alive.getInt(k); if (pe.terrainCell[p] >= 0) list.add(p) }
+        // Хватит ли памяти на микроскоп с таким рельефом (только вид, см. PlatformTuning.microscopeWorldTooBig).
+        PlatformTuning.microscopeWorldTooBig = !PlatformTuning.microscopeFits(list.size)
         if (list.isEmpty) return
         val sorted = list.toIntArray().also { a -> sortByCell(a, pe.terrainCell) }
         val cells = IntOpenHashSet(sorted.size)

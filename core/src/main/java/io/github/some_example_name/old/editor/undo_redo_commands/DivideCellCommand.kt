@@ -36,7 +36,8 @@ class DivideCellCommand(
         if (doesNeedAddNewStage) result.add(GenomeStage())
         result[tick] = divideOnStage(result[tick])
         if (laterNeighbours.isNotEmpty()) {
-            for (s in result.indices) result[s] = linkLaterBorn(result[s])
+            val links = laterNeighbours.mapValues { (_, length) -> mapOf(newId to length) }
+            for (s in result.indices) result[s] = result[s].withDivideLinks(links)
         }
         return result
     }
@@ -68,19 +69,5 @@ class DivideCellCommand(
         val newValue = oldValue?.copy(divide = divideAction) ?: CellAction(divide = divideAction)
 
         return stage.copy(cellActions = stage.cellActions + (clickedCell.id to newValue))
-    }
-
-    /** Деления в [stage], рождающие клетки из [laterNeighbours], — со связью к новой дочери. */
-    private fun linkLaterBorn(stage: GenomeStage): GenomeStage {
-        var changed: MutableMap<Int, CellAction>? = null
-        for ((parentId, cellAction) in stage.cellActions) {
-            val later = cellAction.divide ?: continue
-            val length = laterNeighbours[later.id] ?: continue
-            if (later.physicalLink.containsKey(newId)) continue
-            val linked = later.copy(physicalLink = later.physicalLink + (newId to LinkData(length = length)))
-            if (changed == null) changed = LinkedHashMap(stage.cellActions)
-            changed[parentId] = cellAction.copy(divide = linked)
-        }
-        return if (changed == null) stage else stage.copy(cellActions = changed)
     }
 }

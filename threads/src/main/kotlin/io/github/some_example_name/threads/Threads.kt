@@ -19,5 +19,10 @@ object Threads {
             override fun <T> create(): Queue<T> = ConcurrentLinkedQueue()
         }
         Threading.installedBy = "threads"
+        // Свободная куча для оценок вида (PlatformTuning.microscopeFits): в :core нельзя — у TeaVM нет maxMemory.
+        io.github.some_example_name.old.core.PlatformTuning.freeHeapBytes = {
+            val r = Runtime.getRuntime()
+            r.maxMemory() - (r.totalMemory() - r.freeMemory())
+        }
     }
 }

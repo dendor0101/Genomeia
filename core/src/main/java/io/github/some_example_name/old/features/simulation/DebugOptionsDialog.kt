@@ -17,7 +17,7 @@ import io.github.some_example_name.old.game.applyCustomFont
 import io.github.some_example_name.old.game.MyGame
 
 /** Состояние галочек отладочного режима на момент открытия окна. */
-class DebugOptions(val showBoundary: Boolean, val showLinks: Boolean, val showNeuralLinks: Boolean, val fillAreas: Boolean, val genomeColors: Boolean, val noTail: Boolean, val noDeepKill: Boolean)
+class DebugOptions(val showBoundary: Boolean, val showLinks: Boolean, val showNeuralLinks: Boolean, val fillAreas: Boolean, val genomeColors: Boolean, val noTail: Boolean, val noDeepKill: Boolean, val finalStage: Boolean = false)
 
 /**
  * Галочки отладочного режима — окном под своей кнопкой рядом с фильтром, чтобы не занимали
@@ -25,7 +25,8 @@ class DebugOptions(val showBoundary: Boolean, val showLinks: Boolean, val showNe
  * наружу, экран превращает его в команду. Клик мимо закрывает.
  *
  * Общее у симуляции и редактора генома. Галочка с обработчиком null не показывается: у
- * редактора нет заливки между клетками ([onFillAreas]) и мира физики ([onPhysics]).
+ * редактора нет заливки между клетками ([onFillAreas]) и мира физики ([onPhysics]), у симуляции — предпросмотра
+ * конечной стадии ([onFinalStage]).
  */
 class DebugOptionsDialog(
     game: MyGame,
@@ -36,7 +37,8 @@ class DebugOptionsDialog(
     onNeuralLinks: (Boolean) -> Unit,
     onFillAreas: ((Boolean) -> Unit)?,
     onGenomeColors: (Boolean) -> Unit,
-    onPhysics: ((noTail: Boolean, noDeepKill: Boolean) -> Unit)?
+    onPhysics: ((noTail: Boolean, noDeepKill: Boolean) -> Unit)?,
+    onFinalStage: ((Boolean) -> Unit)? = null
 ) : VisDialog(bundle.get("debugOptions")) {
 
     init {
@@ -67,6 +69,7 @@ class DebugOptionsDialog(
         box("debugNeuralLinks", state.showNeuralLinks) { onNeuralLinks(it.isChecked) }
         if (onFillAreas != null) box("debugFillAreas", state.fillAreas) { onFillAreas(it.isChecked) }
         box("debugGenomeColors", state.genomeColors) { onGenomeColors(it.isChecked) }
+        if (onFinalStage != null) box("debugFinalStage", state.finalStage) { onFinalStage(it.isChecked) }
         if (onPhysics != null) {
             // Обе галочки физики идут одной командой мира, сразу с обоими значениями.
             lateinit var noDeepKill: VisCheckBox
