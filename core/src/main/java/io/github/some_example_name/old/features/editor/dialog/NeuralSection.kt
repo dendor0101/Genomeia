@@ -48,7 +48,12 @@ object NeuralSection : CellEditorSection {
 
         visTable ({ left().padBottom(32.dp()) }) {
             visLabel("a:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefA"))
-            val a = actionSystem.action.a ?: actionSystem.clickedCell.actual?.a ?: throw Exception("a is null")
+            // ПУСТОЙ КОЭФФИЦИЕНТ — ЗНАЧЕНИЕ ПО УМОЛЧАНИЮ ИГРЫ, а не падение (09.12, itch-6, веб: «c is null» в окне мутации
+            // встроенного Controlled Spider Agile WASD12 — мутация листа в мышцу задаёт формулу, a и b, но не c; раньше
+            // так же «a is null»). Мир при пустом поле берёт a=1, b=0, c=0, сложение входов, формулу по умолчанию
+            // (MutateManager, DivideManager) — окно показывает то же самое, а в геном ничего не пишет, пока игрок не
+            // изменит поле.
+            val a = actionSystem.action.a ?: actionSystem.clickedCell.actual?.a ?: 1f
             visTextField(
                 text = a.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
@@ -56,7 +61,7 @@ object NeuralSection : CellEditorSection {
             ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefA")).also { it.name = TutorialTargets.FIELD_A }
 
             visLabel("b:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefB"))
-            val b = actionSystem.action.b ?: actionSystem.clickedCell.actual?.b ?: throw Exception("b is null")
+            val b = actionSystem.action.b ?: actionSystem.clickedCell.actual?.b ?: 0f
             visTextField(
                 text = b.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
@@ -64,7 +69,7 @@ object NeuralSection : CellEditorSection {
             ) { padRight(16.dp()).minWidth(0f) }.hint(bundle.get("editor.hint.coefB"))
 
             visLabel("c:", font = game.extraLargeFont).hint(bundle.get("editor.hint.coefC"))
-            val c = actionSystem.action.c ?: actionSystem.clickedCell.actual?.c ?: throw Exception("c is null")
+            val c = actionSystem.action.c ?: actionSystem.clickedCell.actual?.c ?: 0f
             visTextField(
                 text = c.toString(),
                 textFieldFilter = FloatDigitsOnlyFilter(true),
@@ -75,7 +80,7 @@ object NeuralSection : CellEditorSection {
         row()
 
         visTable {
-            val funActivation = actionSystem.action.funActivation ?: actionSystem.clickedCell.actual?.funActivation ?: throw Exception("funActivation is null")
+            val funActivation = actionSystem.action.funActivation ?: actionSystem.clickedCell.actual?.funActivation ?: Formulas.DEFAULT.key
             // Из палитры редактора; формула этой клетки видна, даже если скрыта.
             val formulas = cellPalette.formulaChoices(current = funActivation)
             // Список сложения стоит после списка формул, а формула его блокирует: ссылка
@@ -102,7 +107,7 @@ object NeuralSection : CellEditorSection {
                 it.userObject = formulas.map { f -> f.key }
             }
 
-            val isSum = actionSystem.action.isSum ?: actionSystem.clickedCell.actual?.isSum ?: throw Exception("isSum is null")
+            val isSum = actionSystem.action.isSum ?: actionSystem.clickedCell.actual?.isSum ?: true
             val combineBox = styledSelectBox(
                 items = arrayOf(bundle.get("button.addition"), bundle.get("button.multiplication")),
                 selectedIndex = if (isSum) 0 else 1,

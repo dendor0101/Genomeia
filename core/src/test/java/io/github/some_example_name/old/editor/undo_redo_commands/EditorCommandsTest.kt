@@ -119,6 +119,61 @@ class EditorCommandsTest {
         }
     }
 
+    /**
+     * Клетка 5 рождается на стадии 3 (делением 4) и перекроет новую дочь 6, поставленную на стадии 1. Связь заводит
+     * та из пары, что рождается позже: 6 дописывается в деление 4 → 5, а у самой 6 — только соседи её тика (09.12,
+     * отчёт 79d2fb086fce: перекрытые клетки без связи). Остальные стадии не трогаются.
+     */
+    @Test
+    fun `divide - клетке, которая родится позже, дописывается связь с новой дочерью`() {
+        val newDivide = Action(
+            id = 6,
+            angle = atan2(0f, 0.6f) - 0f,
+            cellType = "leaf",
+            physicalLink = mapOf(1 to link(len(0.6f, 0f)))
+        )
+        val later = dividesOf(4, 3)
+        checkCommand(
+            initial = ::baseGenome,
+            expected = baseGenome()
+                .withAction(1, 1, CellAction(divide = newDivide, mutate = Action(cellType = "tail", color = YELLOW)))
+                .withAction(3, 4, CellAction(divide = later.copy(physicalLink = later.physicalLink + (6 to link(0.55f)))))
+        ) { stages ->
+            DivideCellCommand(
+                clickedCell = cellAt(stages, 1, 1),
+                neighboursCells = listOf(cellAt(stages, 1, 1)),
+                divide = Action(cellType = "leaf"),
+                newId = 6,
+                newPoint = 0.6f to 0f,
+                stageInstruction = stages,
+                currentTick = 1,
+                laterNeighbours = mapOf(5 to 0.55f)
+            )
+        }
+    }
+
+    /** Обычное деление (позже никто не родится рядом) — ровно то же, что до 09.12: пустой список ничего не меняет. */
+    @Test
+    fun `divide - без клеток, рождённых позже, геном тот же, что без новой ветки`() {
+        val build = { stages: MutableList<GenomeStage>, later: Map<Int, Float> ->
+            DivideCellCommand(
+                clickedCell = cellAt(stages, 1, 1),
+                neighboursCells = listOf(cellAt(stages, 1, 1)),
+                divide = Action(cellType = "leaf"),
+                newId = 6,
+                newPoint = 0.6f to 0f,
+                stageInstruction = stages,
+                currentTick = 1,
+                laterNeighbours = later
+            )
+        }
+        val a = EditorHarness(baseGenome()).also { it.execute(build(it.stages, emptyMap())) }.snapshot()
+        // Клетка из списка, которой нет в геноме, тоже ничего не меняет.
+        val b = EditorHarness(baseGenome()).also { it.execute(build(it.stages, mapOf(77 to 0.5f))) }.snapshot()
+        assertEquals(a, b)
+        assertEquals(baseGenome().withStage(2, baseGenome()[2]).withStage(3, baseGenome()[3]).drop(2), a.drop(2))
+    }
+
     // ==================== ChangeDivideCommand ====================
 
     private val changedDivide = Action(
