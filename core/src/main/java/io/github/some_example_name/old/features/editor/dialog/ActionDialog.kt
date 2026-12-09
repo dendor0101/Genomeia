@@ -31,6 +31,7 @@ import io.github.some_example_name.old.core.ui.dialogMaxWidth
 import io.github.some_example_name.old.core.ui.dialogMaxHeight
 import io.github.some_example_name.old.core.ui.wrapIfNarrow
 import com.badlogic.gdx.scenes.scene2d.ui.ScrollPane
+import com.badlogic.gdx.graphics.Color
 import kotlin.math.round
 
 enum class ActionDialogType {
@@ -159,7 +160,7 @@ class ActionDialog(
                 val cellType = clickedCell.actual?.cellType ?: throw Exception("actual cellType can't be null")
                 visCellPreview(
                     cellTypeKey = cellType,
-                    cellColor = clickedCell.actual.color ?: throw Exception("color is null"),
+                    cellColor = clickedCell.actual.color ?: Color.WHITE,
                     angle = if (cellList.byKey(cellType).isDirected) {
                         actionSystem.angleParent + (clickedCell.angleDirected ?: 0f)
                     } else null
@@ -169,9 +170,13 @@ class ActionDialog(
             }
 
             //Как будет вылгядеть клетка после создания при divide
+            // ДЕЛЕНИЕ БЕЗ ЦВЕТА — БЕЛАЯ КЛЕТКА, а не падение (09.12, itch-6, веб: окно «изменить/удалить» у ещё не
+            // родившейся клетки Octopod падало «color is null»). У такой клетки нет actual, а в делении геномов из
+            // игры и старых файлов цвета может не быть: мир (DivideManager) и редактор (EditorRenderSystem) тогда
+            // рисуют её белой — окно показывает то же самое.
             cellPreview = visCellPreview(
                 cellTypeKey = actionSystem.cellType,
-                cellColor = actionSystem.action.color ?: clickedCell.actual?.color ?: throw Exception("color is null"),
+                cellColor = actionSystem.action.color ?: clickedCell.actual?.color ?: Color.WHITE,
                 angle = if (actionSystem.isDirected) actionSystem.angleParent + actionSystem.angleDirected else null
             ).hint(bundle.get("editor.hint.preview"))
         }
@@ -191,7 +196,7 @@ class ActionDialog(
             //Цвет клетки и кнопки action
             visTextButton(bundle.get("button.chooseCellColorDialog"), onClick = {
                 stage.colorPickerDialog(
-                    initColor = actionSystem.action.color ?: clickedCell.actual?.color ?: throw Exception("color is null"),
+                    initColor = actionSystem.action.color ?: clickedCell.actual?.color ?: Color.WHITE,
                     onFinished = {
                         actionSystem.action = actionSystem.action.copy(color = it)
                         cellPreview?.setCellColor(it)

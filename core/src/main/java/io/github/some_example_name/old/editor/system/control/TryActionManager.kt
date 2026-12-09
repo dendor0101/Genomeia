@@ -121,6 +121,12 @@ class TryActionManager(
                 newPoint = newDividedCellPosition,
                 stageInstruction = genomeStageInstruction,
                 currentTick = currentTick,
+                // И с клетками, которые родятся позже: связь им допишет команда (см. DivideCellCommand).
+                laterNeighbours = cellSearchManager.getLaterBornOverlaps(
+                    x = newDividedCellPosition.first,
+                    y = newDividedCellPosition.second,
+                    radius = radius
+                ),
             )
         )
 
