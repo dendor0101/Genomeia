@@ -12,6 +12,7 @@ import io.github.some_example_name.old.editor.system.logic.PanScreen
 import io.github.some_example_name.old.editor.system.logic.PrevTickButtonTap
 import io.github.some_example_name.old.editor.system.logic.SaveGenome
 import io.github.some_example_name.old.editor.system.logic.SetEditorGenomeColors
+import io.github.some_example_name.old.editor.system.logic.SetEditorShowFinalStage
 import io.github.some_example_name.old.editor.system.logic.SetEditorShowBoundary
 import io.github.some_example_name.old.editor.system.logic.SetEditorShowNeuralLinks
 import io.github.some_example_name.old.editor.system.logic.SetNeuralLinkColor
@@ -76,7 +77,8 @@ fun skillOf(command: UiEditorCommands, grabbingCell: Boolean): TutorialSkill? = 
     is SetRepeatLastAction -> if (command.enabled) TutorialSkill.REPEAT else null
     is SetNeuralLinkColor -> TutorialSkill.LINK_COLOR
     is SaveGenome, is ExportGenome -> TutorialSkill.SAVE
-    is SetShowPhysicalLinks, is SetEditorShowBoundary, is SetEditorShowNeuralLinks, is SetEditorGenomeColors -> TutorialSkill.OPTIONS
+    is SetShowPhysicalLinks, is SetEditorShowBoundary, is SetEditorShowNeuralLinks, is SetEditorGenomeColors,
+    is SetEditorShowFinalStage -> TutorialSkill.OPTIONS
     else -> null
 }
 

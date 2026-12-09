@@ -234,6 +234,7 @@ object CommandRegistry {
         t<io.github.some_example_name.old.editor.system.logic.SetEditorShowBoundary>(829),
         t<io.github.some_example_name.old.editor.system.logic.SetEditorShowNeuralLinks>(830),
         t<io.github.some_example_name.old.editor.system.logic.SetEditorGenomeColors>(831),
+        t<io.github.some_example_name.old.editor.system.logic.SetEditorShowFinalStage>(832),
 
         // --- События потока симуляции ---
         t<SessionStarted>(900),

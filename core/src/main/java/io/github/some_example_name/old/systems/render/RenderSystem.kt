@@ -195,7 +195,9 @@ class RenderSystem(
 
         // Микроскоп на этом устройстве не рисуется (нет EXT_color_buffer_float или буфер не собрался) — режим
         // переключается на отладочный вид у самого снимка: упаковка тоже пойдёт под него (PlatformTuning.microscopeSupported).
-        if (this.mode == RenderMode.TISSUE_MAP && (!PlatformTuning.microscopeSupported || worldRenderer.microscopeFailed)) {
+        // Так же — карта, для которой микроскопу не хватит памяти устройства (PlatformTuning.microscopeWorldTooBig).
+        if (this.mode == RenderMode.TISSUE_MAP &&
+            (!PlatformTuning.microscopeSupported || PlatformTuning.microscopeWorldTooBig || worldRenderer.microscopeFailed)) {
             this.mode = RenderMode.DEBUG
         }
         // Один раз на кадр: упаковка, рендер и отладка должны работать в одном режиме.

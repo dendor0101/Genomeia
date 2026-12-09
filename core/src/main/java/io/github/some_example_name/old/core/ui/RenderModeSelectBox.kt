@@ -28,7 +28,12 @@ fun renderModeSelectBox(
     // молча заменяется отладочным (RenderSystem, 09.12). Пункт в списке подписан «недоступен», а при попытке выбрать —
     // объяснение и прежний пункт; команда не уходит, выбор игрока в настройках не трогается (в другом браузере он
     // снова заработает). Пункт списка scene2d отдельно не выключить — поэтому так.
-    val microscopeOff = !PlatformTuning.microscopeSupported
+    // То же — карта, для которой микроскопу не хватит памяти устройства (PlatformTuning.microscopeWorldTooBig, 09.12):
+    // свои подпись и объяснение. Браузер без буферов важнее — его причина показывается первой.
+    val noBuffers = !PlatformTuning.microscopeSupported
+    val microscopeOff = noBuffers || PlatformTuning.microscopeWorldTooBig
+    val unavailableLabel = if (noBuffers) "renderMode.tissue_map.unavailable" else "renderMode.tissue_map.tooBig"
+    val unavailableText = if (noBuffers) "renderMode.microscopeUnavailable" else "renderMode.microscopeTooBig"
     val shown = if (microscopeOff && selected == RenderMode.TISSUE_MAP) RenderMode.DEBUG else selected
     var current = modes.indexOf(shown)
     var reverting = false
@@ -36,7 +41,7 @@ fun renderModeSelectBox(
     box = styledSelectBox(
         items = modes
             .map {
-                if (microscopeOff && it == RenderMode.TISSUE_MAP) bundle.get("renderMode.tissue_map.unavailable")
+                if (microscopeOff && it == RenderMode.TISSUE_MAP) bundle.get(unavailableLabel)
                 else bundle.get("renderMode." + it.name.lowercase())
             }
             .toTypedArray(),
@@ -47,7 +52,7 @@ fun renderModeSelectBox(
                 reverting = true
                 box.selectedIndex = current
                 reverting = false
-                box.stage?.let(::showMicroscopeUnavailable)
+                box.stage?.let { showMicroscopeUnavailable(it, unavailableText) }
                 return@styledSelectBox
             }
             current = index
@@ -58,13 +63,13 @@ fun renderModeSelectBox(
 }
 
 /** Почему реалистичный вид не выбирается: окно в оформлении игры, текст с переносом, «OK». */
-private fun showMicroscopeUnavailable(stage: Stage) {
+private fun showMicroscopeUnavailable(stage: Stage, textKey: String) {
     val bundle = DIGameGlobalContainer.bundle
     val game = DIGameGlobalContainer.game
     val dialog = VisDialog(bundle.get("renderMode.tissue_map"))
     dialog.setupTitleSize(game)
     dialog.isModal = true
-    val message = VisLabel(bundle.get("renderMode.microscopeUnavailable"), Align.center)
+    val message = VisLabel(bundle.get(textKey), Align.center)
     game.applyCustomFontMedium(message)
     message.wrap = true
     val content = VisTable()

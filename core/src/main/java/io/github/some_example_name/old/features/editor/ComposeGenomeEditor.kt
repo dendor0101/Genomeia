@@ -48,6 +48,7 @@ import io.github.some_example_name.old.editor.system.logic.SetShowPhysicalLinks
 import io.github.some_example_name.old.editor.system.logic.SetEditorShowBoundary
 import io.github.some_example_name.old.editor.system.logic.SetEditorShowNeuralLinks
 import io.github.some_example_name.old.editor.system.logic.SetEditorGenomeColors
+import io.github.some_example_name.old.editor.system.logic.SetEditorShowFinalStage
 import io.github.some_example_name.old.features.simulation.DebugOptions
 import io.github.some_example_name.old.features.simulation.DebugOptionsDialog
 import io.github.some_example_name.old.editor.system.logic.SetSymmetry
@@ -234,14 +235,16 @@ class ComposeGenomeEditor {
                             fillAreas = false,
                             genomeColors = editorRenderSystem.genomeColors,
                             noTail = false,
-                            noDeepKill = false
+                            noDeepKill = false,
+                            finalStage = editorRenderSystem.showFinalStage
                         ),
                         onBoundary = { editorLogicSystem.putUiCommand(SetEditorShowBoundary(it)) },
                         onLinks = { editorLogicSystem.putUiCommand(SetShowPhysicalLinks(it)) },
                         onNeuralLinks = { editorLogicSystem.putUiCommand(SetEditorShowNeuralLinks(it)) },
                         onFillAreas = null,
                         onGenomeColors = { editorLogicSystem.putUiCommand(SetEditorGenomeColors(it)) },
-                        onPhysics = null
+                        onPhysics = null,
+                        onFinalStage = { editorLogicSystem.putUiCommand(SetEditorShowFinalStage(it)) }
                     ).showUnder(stage, options)
                 }
             })

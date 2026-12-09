@@ -384,6 +384,20 @@ tasks.register('editorMemoryCheck', JavaExec) {
   jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
 }
 
+// Сборка геномов в настоящем редакторе командами игрока и пересчёт связей после правки (EditorBodyRelinker):
+// gradlew :lwjgl3:editorBuildCheck [-Pseeds=6] [-Pactions=70]. Геномы и снимки — в build/editor-build-check.
+tasks.register('editorBuildCheck', JavaExec) {
+  group = 'verification'
+  description = 'Геномы, собранные в редакторе, не ломаются пересчётом связей; обычное деление он не трогает'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.EditorBuildCheckKt'
+  workingDir = rootProject.projectDir
+  jvmArgs '-Dfile.encoding=UTF-8', '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8'
+  systemProperty 'check.out', file("$buildDir/editor-build-check").absolutePath
+  systemProperty 'check.seeds', project.findProperty('seeds') ?: '6'
+  systemProperty 'check.actions', project.findProperty('actions') ?: '70'
+}
+
 // Перевод старых JSON-геномов в .genome с запеканием из редактора: gradlew :lwjgl3:genomeJsonCheck
 // Каждый файл переводится тем же путём, что импорт в игре, и сверяется с «открыть в редакторе и
 // сохранить» побайтно; ненулевой код — перевод не совпал. -Pfrom=каталог с JSON, -Pto=куда класть.
