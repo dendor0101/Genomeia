@@ -49,6 +49,9 @@
     // Код игры не скачался и после повторов (loading.js): связь, а не игра — экран загрузки уже просит проверить
     // интернет, отчёт о падении не нужен.
     if (important && window.__genomeiaNetworkFailed && !forced) return;
+    // После исчерпания попыток оставляем на экране переведённое сообщение
+    // загрузчика, но сохраняем путь сбойного ресурса для разработчика.
+    if (important && window.__genomeiaAssetFailed && !forced) { scheduleReport(text); return; }
     // Браузер без WebAssembly GC: игру loading.js не запускает и уже отправил пометку no-wasm-gc, а ошибки дальше —
     // её следствие (09.12, itch-7, Chromebook на Chrome 77: «SyntaxError: Unexpected token '?'» в wasm-gc-runtime.min.js —
     // старый движок не разбирает ?. и ??, — и вслед за пометкой ушёл ещё и отчёт как о падении). Строка остаётся в пометке.
@@ -86,6 +89,12 @@
     if (window.genomeiaContextLost) window.genomeiaContextLost();
     if (panel && !forced) panel.style.display = 'none';
     if (lostReported) return;
+    // Safari 0e69f476: при создании WebGL сначала падает чтение строки версии,
+    // затем приходит событие сброса. Стек уже в lines и попадёт в context-lost.
+    if (reportTimer && /RuntimeError: access to a null reference/.test(firstError)) {
+      clearTimeout(reportTimer);
+      reportTimer = 0;
+    }
     lostReported = true;
     stage('context-lost');
     lines.push('WebGL: контекст потерян / context lost');
@@ -100,9 +109,8 @@
     reportTimer = setTimeout(sendReport, 1500); // собрать и строки, пришедшие следом
   }
   /**
-   * [kind] — 'crash' (ошибка загрузки), 'no-webgl2' (устройство без WebGL2: игра не запускалась) или
-   * 'context-lost' (браузер сбросил графику игры). Последние два — пометки, а не падения. Повтор того же —
-   * не чаще раза в сутки, пометки — раза в неделю.
+   * Таймаут до первого кадра — обычный report с кодом startup-stalled.
+   * Ошибки и таймауты повторяем раз в сутки, пометки о поддержке и сбросе WebGL — раз в неделю.
    */
   function sendReport(kind) {
     kind = typeof kind === 'string' ? kind : 'crash';
@@ -111,11 +119,12 @@
     var noWebgl2 = kind === 'no-webgl2';
     var lost = kind === 'context-lost';
     var noGc = kind === 'no-wasm-gc';
-    var note = noWebgl2 || lost || noGc;
+    var stalled = kind === 'report';
+    var note = noWebgl2 || lost || noGc || stalled;
     var signature = (build.commit || '') + '|' + (note ? kind : firstError.slice(0, 200));
     var storeKey = noWebgl2 ? 'genomeia.noWebgl2Report' : lost ? 'genomeia.contextLostReport'
-      : noGc ? 'genomeia.noWasmGcReport' : 'genomeia.loadReport';
-    var period = note ? 7 * 86400000 : 86400000;
+      : noGc ? 'genomeia.noWasmGcReport' : stalled ? 'genomeia.stallReport' : 'genomeia.loadReport';
+    var period = note && !stalled ? 7 * 86400000 : 86400000;
     try {
       var sent = JSON.parse(localStorage.getItem(storeKey) || '{}');
       if (sent.sig === signature && Date.now() - sent.at < period) {
@@ -132,8 +141,10 @@
       description: noWebgl2 ? 'Нет WebGL2 — игра не запускалась (устройство или браузер не поддерживает)'
         : lost ? 'Браузер сбросил графику игры (webglcontextlost) — видеокарта не справилась'
         : noGc ? 'Нет WebAssembly GC — браузер слишком старый, игра не запускалась'
+        : stalled ? 'startup-stalled · ' + stallInfo.stage + ' · ' + stallInfo.waitingFor + ' · ' + stallInfo.bytes + ' bytes'
         : 'Ошибка загрузки веб-версии: ' + firstError.slice(0, 300)
     };
+    if (stalled) meta.startup = stallInfo;
     var manifest = ['format=1', 'game=' + meta.game, 'kind=' + kind, 'source=web-loading', 'created=' + iso,
       'build.commit=' + meta.build.commit, 'build.branch=' + meta.build.branch, 'build.dirty=' + meta.build.dirty,
       'platform=WebGL', 'browser=' + navigator.userAgent, 'page=' + location.href.split('?')[0]].join('\n') + '\n';
@@ -141,6 +152,7 @@
     (window.__genomeiaLoadNotes || []).forEach(function (note) { if (lines.indexOf(note) < 0) lines.push(note); });
     var text = (noWebgl2 ? 'Нет WebGL2 — игра не запускалась' : lost ? 'Браузер сбросил графику игры (webglcontextlost)'
       : noGc ? 'Нет WebAssembly GC — игра не запускалась'
+      : stalled ? meta.description
       : 'Ошибка загрузки веб-версии (до запуска игры)') +
       '\n\n' + lines.join('\n') + '\n';
     var enc = new TextEncoder();
@@ -201,7 +213,28 @@
     return out;
   }
 
+  var currentStage = 'page', stallInfo = null, ready = false;
+  window.genomeiaStartupReady = function () {
+    ready = true;
+    stage('menu');
+    if (stallInfo && panel && !forced && !firstError) panel.style.display = 'none';
+  };
+  window.genomeiaStartupStalled = function (bytes, preparing) {
+    // BugSession уже мог начаться, пока игра ещё не показала первый кадр.
+    // Один отчёт на запуск, без дублей уже диагностированных сбоев.
+    if (ready || stallInfo || lostReported || firstError || document.hidden ||
+        location.protocol === 'file:' || !gc || window.__genomeiaNoWasmGc || window.__genomeiaNoWebgl2 ||
+        window.__genomeiaNetworkFailed || window.__genomeiaAssetFailed) return;
+    if (graphicsLost()) { onContextLost(); return; }
+    stallInfo = { code: 'startup-stalled', stage: currentStage, bytes: bytes,
+      waitingFor: preparing ? 'first-frame' : 'download' };
+    lines.push('Startup stalled · stage=' + currentStage + ' · bytes=' + bytes +
+      (preparing ? ' · waiting for first frame' : ' · waiting for downloads'));
+    show();
+    sendReport('report');
+  };
   function stage(name) {
+    currentStage = name;
     try { localStorage.setItem(KEY, name + ' @ ' + new Date().toISOString()); } catch (e) { /* приватный режим */ }
   }
 
@@ -258,11 +291,28 @@
     add('WebGL2: ошибка / error ' + e, true);
   }
 
+  // Ошибка целиком из расширения браузера: в стеке есть адреса, и все они — moz-/chrome-/safari-web-extension://.
+  // Firefox приписывает ошибку такого скрипта самой странице (09.12, itch-8, Firefox 162: «SyntaxError: `` literal not
+  // terminated … @ index.html:243» — весь стек из sandbox/injected-web.js менеджера пользовательских скриптов, игра тут ни
+  // при чём, а ушёл отчёт как о падении загрузки). Хоть один кадр с адреса игры — ошибка наша, отчёт как раньше.
+  function fromExtension(error) {
+    var stack = error && error.stack ? String(error.stack) : '';
+    // В тексте исключения могут быть ссылки на документацию (wxt/storage).
+    // Проверяем адреса в кадрах, в том числе смешанный eval в одной строке.
+    var frames = stack.split('\n').filter(function (s) {
+      return /^\s*at\s/.test(s) || /@[a-z-]+:\/\//i.test(s) || /^\s*[a-z-]+:\/\//i.test(s);
+    });
+    var urls = frames.join('\n').match(/[a-z][a-z0-9+.-]*:\/\//ig) || [];
+    return urls.length > 0 && urls.every(function (url) {
+      return /^(moz|chrome|safari-web)-extension:\/\//i.test(url);
+    });
+  }
+
   window.addEventListener('error', function (e) {
     // «Script error.» без файла и без объекта ошибки — так браузер прячет ошибку скрипта с ЧУЖОГО адреса (расширение,
     // обёртка itch.io): наши скрипты лежат на адресе страницы, и их ошибки приходят с текстом и файлом. Это сведение
     // для отчёта, а не падение игры (09.12, itch-7, Safari 26 на Mac: два «Script error.» — красная панель и отчёт).
-    var foreign = !e.filename && !e.error && /^Script error\.?$/.test(String(e.message));
+    var foreign = !e.filename && !e.error && /^Script error\.?$/.test(String(e.message)) || fromExtension(e.error);
     add('error: ' + (e.message || e) + (e.filename ? ' @ ' + e.filename + ':' + e.lineno : '') +
       (e.error && e.error.stack ? '\n' + e.error.stack : ''), !foreign);
   });
@@ -271,7 +321,7 @@
     // Firefox 161 на Windows ARM прислал один стек, без причины).
     var r = e.reason, s = String(r);
     if (r && r.stack) s = String(r.stack).indexOf(s) === 0 ? String(r.stack) : s + '\n' + r.stack;
-    add('unhandled: ' + s, true);
+    add('unhandled: ' + s, !fromExtension(r));
   });
 
   // Исключения игры TeaVM печатает в консоль (Fatal error, стек). Этапы запуска — по её же строкам.
@@ -293,7 +343,10 @@
           add(kind + ': ' + s, false);
           return original.apply(console, arguments);
         }
-        if (kind === 'error' || /Exception|Fatal|RuntimeError|Error:/.test(s)) add(kind + ': ' + s, true);
+        // Сообщение сторонней оболочки вкладки, а не исключение игры.
+        if (kind === 'log' && /^\[LOAD\] Error in initializing tab: TypeError: parent\.updateOmni is not a function$/.test(s)) {
+          add(kind + ': ' + s, false);
+        } else if (kind === 'error' || /Exception|Fatal|RuntimeError|Error:/.test(s)) add(kind + ': ' + s, true);
       } catch (e) { /* диагностика не должна ломать игру */ }
       return original.apply(console, arguments);
     };

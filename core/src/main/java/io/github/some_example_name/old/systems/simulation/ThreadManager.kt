@@ -174,11 +174,15 @@ class ThreadManager(
         fun workerCount(): Int {
             val hardware = when {
                 PlatformTuning.performanceCoreCount > 0 -> PlatformTuning.performanceCoreCount
-                WORKER_COUNT_OVERRIDE > 0 && !PlatformTuning.isMobile -> WORKER_COUNT_OVERRIDE
+                WORKER_COUNT_OVERRIDE > 0 && !PlatformTuning.isMobile ->
+                    desktopWorkers(Runtime.getRuntime().availableProcessors(), WORKER_COUNT_OVERRIDE)
                 else -> Runtime.getRuntime().availableProcessors()
             }
             return minOf(threadCount, hardware)
         }
+
+        // Поток рендера тоже должен получать время, пока воркеры ждут друг друга на барьере.
+        internal fun desktopWorkers(logical: Int, limit: Int) = minOf(limit, (logical - 1).coerceAtLeast(1))
 
         /** Предупреждение «потоки не подключены» — один раз за процесс, а не на каждый вход в мир. */
         private var warnedSerial = false

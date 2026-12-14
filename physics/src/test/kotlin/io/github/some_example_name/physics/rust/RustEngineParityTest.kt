@@ -227,6 +227,59 @@ class RustEngineParityTest {
     fun gameLikeSceneMatchesOneThread() = gameScene(null, 70)
 
     @Test
+    fun mapSectionConsumesOnlyWorldAndRestoresSameNextTick() = checkMapSection(false)
+
+    @Test
+    fun streamedSectionPreservesTailAcrossNativeChunks() = checkMapSection(true)
+
+    private fun checkMapSection(streaming: Boolean) {
+        val (k, r) = pair()
+        try {
+            k.addBody(grower(1f, 1f))
+            k.step()
+            val bytes = java.io.ByteArrayOutputStream()
+            java.io.DataOutputStream(bytes).use {
+                it.writeBoolean(true)
+                k.write(it)
+                it.writeInt(0x12345678)
+                if (streaming) it.write(ByteArray(70_000) { index -> index.toByte() })
+            }
+            // Счётчик уплотнений не сериализуется. Сравниваем два загруженных мира.
+            val saved = bytes.toByteArray()
+            val restored = PhysicsWorld(PhysicsConfig(), scale = RustScenes.SCALE, kotlinOnly = true)
+            val reference = SnapshotInput(saved)
+            assertTrue(reference.readBoolean())
+            restored.read(reference)
+            assertEquals(0x12345678, reference.readInt())
+            val input = if (streaming) StreamingSnapshotInput(saved.inputStream(), saved.size) else SnapshotInput(saved)
+            assertTrue(input.readBoolean())
+            r.read(input)
+            assertEquals(0x12345678, input.readInt())
+            if (streaming) {
+                val extra = ByteArray(70_000)
+                input.readFully(extra)
+                assertArrayEquals(ByteArray(extra.size) { it.toByte() }, extra)
+            }
+            assertEquals(-1, input.read())
+            same(restored, r, "сразу после чтения из карты")
+            both(restored, r, "первый тик после чтения из карты") { it.step() }
+        } finally {
+            r.close()
+        }
+    }
+
+    @Test
+    fun boneDragUpdatesOtherParticlesBeforeStep() {
+        val (k, r) = pair()
+        both(k, r, "тело с костью") { it.addBody(grower(1f, 1f)) }
+        val cell = 8 * 3 + 3
+        both(k, r, "включить кость") { it.setBone(cell) }
+        check(k.isBone(cell))
+        both(k, r, "сразу после тяги за кость") { it.pullToward(cell, 0.9f, 1.1f) }
+        check(k.vx[cell + 1] != 0f || k.vy[cell + 1] != 0f)
+    }
+
+    @Test
     fun gameLikeSceneMatchesWorkers() = gameScene(PhysicsWorkers.shared(3), 70)
 
     /**

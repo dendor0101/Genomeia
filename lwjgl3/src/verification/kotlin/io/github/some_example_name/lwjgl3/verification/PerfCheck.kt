@@ -12,11 +12,14 @@ import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.DISimulationContainer
 import io.github.some_example_name.old.core.PlatformTuning
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
 import io.github.some_example_name.old.features.simulation.SimulationIntent
 import io.github.some_example_name.old.features.worldeditor.WorldEdit
 import io.github.some_example_name.old.features.worldeditor.WorldSpec
 import io.github.some_example_name.old.game.MyGame
 import io.github.some_example_name.old.systems.genomics.library.GenomeCatalog
+import io.github.some_example_name.old.systems.genomics.genome.GenomeStage
+import io.github.some_example_name.old.systems.genomics.genome.getEmptyGenome
 import io.github.some_example_name.old.systems.maps.MapSave
 import io.github.some_example_name.old.systems.simulation.Phase
 import io.github.some_example_name.old.systems.simulation.SimulationSystem
@@ -48,6 +51,10 @@ fun main() {
     System.getProperty("perf.workers")?.toIntOrNull()?.let { PlatformTuning.performanceCoreCount = it }
     val config = Lwjgl3ApplicationConfiguration().apply {
         setTitle("Genomeia — замер производительности")
+        if (System.getProperty("perf.hidden") == "1") setInitialVisible(false)
+        if (System.getProperty("perf.isolated") == "1") {
+            setPreferencesConfig(java.io.File(".preferences").absolutePath, com.badlogic.gdx.Files.FileType.Absolute)
+        }
         setWindowedMode(900, 700)
         useVsync(false)
         // -Pfps=N — кадров не чаще N, как у игры (Lwjgl3Launcher: частота экрана). Без него поток
@@ -67,6 +74,7 @@ private val COUNT = System.getProperty("perf.count")?.toIntOrNull() ?: 4
 private val TERRAIN = System.getProperty("perf.terrain") == "1"
 private val GROW = System.getProperty("perf.grow")?.toIntOrNull() ?: 1500
 private val MEASURE = System.getProperty("perf.measure")?.toIntOrNull() ?: 600
+private val MIN_MEASURE_NS = (System.getProperty("perf.minSeconds")?.toLongOrNull() ?: 0L).coerceIn(0, 120) * 1_000_000_000L
 private val CLEAR = System.getProperty("perf.clear")?.toFloatOrNull() ?: 25f
 /** Таймеры стадий физики (dbgTimeNs) за замер: -Pstages=1. Сами таймеры чуть замедляют шаг. */
 private val STAGES = System.getProperty("perf.stages") == "1"
@@ -110,6 +118,7 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
             val data = DISimulationContainer.simulationData
             if (step == 3) collect()
             if (frames < waitUntilFrame) return
+            if (step == 3 && System.nanoTime() - wall0 < MIN_MEASURE_NS) return
             if (waitUntilTick >= 0 && data.tickCounter < waitUntilTick) {
                 check(System.nanoTime() - startedAt < 1_200_000_000_000L) { "замер завис на шаге $step" }
                 return
@@ -178,9 +187,14 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 val c = DISimulationContainer
                 check(c.cellEntity.aliveList.size > 0) { "в снимке $SNAPSHOT нет клеток" }
                 if (!SLEEP) c.simulationSystem.betweenTicks { c.worldPhysics.bridge.world.sleepOn = false }
-                // Тик хэша считается на паузе: он не должен зависеть от того, когда поток рендера посмотрит на счётчик.
+                // Загрузка мира может снять паузу до следующего кадра. Для сравнения
+                // отдельных запусков задаём общий абсолютный тик в будущем.
                 val period = SimulationSystem.STATE_HASH_PERIOD
-                hashTick = ((data.tickCounter + WARM + MEASURE) / period + 1) * period
+                hashTick = System.getProperty("perf.hashTick")?.toInt()
+                    ?: ((data.tickCounter + WARM + MEASURE) / period + 1) * period
+                require(hashTick > data.tickCounter && hashTick % period == 0) {
+                    "perf.hashTick=$hashTick должен быть позже ${data.tickCounter} и кратен $period"
+                }
                 c.simulationSystem.hashWatchTick = hashTick
                 c.renderBufferManager.instanceHashTick = hashTick
                 DISimulationContainer.renderBufferManager.mode = RENDER
@@ -227,6 +241,10 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 val cores = Runtime.getRuntime().availableProcessors()
                 val cpu = (processCpu() - cpu0) / 1e9 / wall / cores
                 val c = DISimulationContainer
+                println("PERFSYSTEM java=${System.getProperty("java.version")} os=${System.getProperty("os.name")} " +
+                    "cpu=$cores workers=${c.threadManager.executor.workerCount} render=$RENDER " +
+                    "gpu=${Gdx.gl.glGetString(com.badlogic.gdx.graphics.GL20.GL_RENDERER)} " +
+                    "ticks=$ticks windows=$windows seconds=$wall")
                 val names = arrayOf("LINKS", "NEURAL", "COLLIDE", "CELLS", "PHEROMONE", "ARRANGE(физика)", "WORLD_CMD",
                     "ORGANS", "USER_CMD", "LAST_CMD", "REBUILD", "RENDER", "TICK")
                 val phases = (0 until Phase.COUNT).joinToString(" ") { "${names[it]} %.2f".format(sums[it] / maxOf(1, windows) / 1000) }
@@ -250,6 +268,14 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
     }
 
     private fun genomeIndex(): Int {
+        if (GENOME == "@single") {
+            // Отдельный геном стенда без деления. Снимок сохраняет его вместе с миром.
+            val single = getEmptyGenome().copy(name = "Diagnostic", stageInstruction = listOf(GenomeStage()))
+            val baked = DIGenomeEditorContainer.genomeBaker.bake(single, single.name)
+            return DISimulationContainer.simulationSystem.betweenTicks {
+                DISimulationContainer.genomeManager.addSavedGenome(baked)
+            }
+        }
         val all = GenomeCatalog.all()
         val i = all.indexOfFirst { it == GENOME || it.endsWith("/$GENOME") }
         check(i >= 0) { "нет генома $GENOME среди ${all.take(40)}" }

@@ -73,9 +73,35 @@ public class TeaVMBuilder {
             .build(new File("build/dist"));
         File app = new File("build/dist/webapp/app.wasm");
         if (wasm) lowerBrOnCast(app);
+        fixFreeTypeBitmapSize(new File("build/dist/webapp/scripts/freetype.js"));
         moveMusicOutOfPreload(new File("build/dist/webapp/assets/preload.txt"));
         // После правки app.wasm: его итоговый размер страница берёт для процентов загрузки.
         patchIndexHtml(new File("build/dist/webapp/index.html"), app.isFile() ? app.length() : 0);
+    }
+
+    /**
+     * gdx-freetype-teavm 1.5.6 умножает pitch * rows ещё раз на ширину.
+     * При 240 px знак № запрашивает 9 596 328 байт вместо 40 152. За концом
+     * HEAP8 subarray короче, и ByteBuffer.wrap падает (e563568e и ещё три).
+     * Меняем только JS-экспорт, которым пользуется FreeType.Bitmap.getBuffer.
+     * Проверка после обновления библиотеки — src/test/web/freetype.cjs.
+     */
+    private static void fixFreeTypeBitmapSize(File script) {
+        String fix = "\n;Module._c_Bitmap_getBufferSize = function(bitmap) {\n"
+                + "  return Math.abs(Module._c_Bitmap_getPitch(bitmap)) * Module._c_Bitmap_getRows(bitmap);\n"
+                + "};\n";
+        try {
+            String source = java.nio.file.Files.readString(script.toPath());
+            if (source.endsWith(fix)) return;
+            for (String name : new String[]{"getBufferSize", "getPitch", "getRows"}) {
+                if (!source.contains("Module[\"_c_Bitmap_" + name + "\"]")) {
+                    throw new IllegalStateException("Изменился экспорт FreeType.Bitmap." + name);
+                }
+            }
+            java.nio.file.Files.writeString(script.toPath(), fix, java.nio.file.StandardOpenOption.APPEND);
+        } catch (java.io.IOException e) {
+            throw new RuntimeException("Не удалось поправить размер буфера FreeType в " + script, e);
+        }
     }
 
     /**
@@ -206,6 +232,13 @@ public class TeaVMBuilder {
         try {
             String html = new String(java.nio.file.Files.readAllBytes(index.toPath()), java.nio.charset.StandardCharsets.UTF_8);
             if (html.contains("name=\"viewport\"")) return;
+            html = html.replace("TeaVM.wasmGC.load(\"app.wasm\")", "window.genomeiaLoadWasm(\"app.wasm\")");
+            // Статическое сообщение видно даже при блокировке скриптов всей страницы.
+            html = html.replace("<canvas id=\"canvas\"", "<div id=\"genomeia-boot\" style=\"position:fixed;inset:0;"
+                + "background:#10141a;color:#f0dfbe;padding:10vh 8vw;font:18px system-ui\">"
+                + "Genomeia · Starting…<br>If this message stays here, the game scripts did not start. "
+                + "Please try opening the game directly in a new tab or another browser.</div>\n"
+                + "            <canvas id=\"canvas\"");
             String diag = new String(java.nio.file.Files.readAllBytes(new File("src/main/web/startup-diag.js").toPath()),
                 java.nio.charset.StandardCharsets.UTF_8);
             String loading = new String(java.nio.file.Files.readAllBytes(new File("src/main/web/loading.js").toPath()),

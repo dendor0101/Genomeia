@@ -22,9 +22,10 @@ import java.nio.ByteOrder
  * Выигрыш — вершины на GPU (два прохода по клеткам с раздутым корпусом) и байты заливки при
  * приближении; на отдалении, когда видно всё, отдаётся сам буфер снимка — ни копии, ни цены.
  */
-class VisibleCells {
+class VisibleCells(private val maxCopyBytes: Int = Int.MAX_VALUE) {
 
-    private var buffer: ByteBuffer = allocate(1024)
+    private val maxInstances = maxCopyBytes / CellInstanceBuffer.STRUCT_SIZE
+    private var buffer: ByteBuffer = allocate(minOf(1024, maxInstances))
     private var hidden = BooleanArray(64)
 
     /** Из чего собран [buffer] и какие тела в нём скрыты: подпись набора скрытых и их число. */
@@ -57,16 +58,18 @@ class VisibleCells {
         if (hidden.size < n) hidden = BooleanArray(maxOf(n, hidden.size * 2))
         var h = FNV_OFFSET
         var count = 0
+        var visible = cells.remaining() / CellInstanceBuffer.STRUCT_SIZE
         for (r in 0 until n) {
             val skip = !ranges.intersects(r, left, bottom, right, top)
             hidden[r] = skip
             if (skip) {
                 count++
+                visible -= ranges.end(r) - ranges.first(r)
                 h = (h xor (r + 1).toLong()) * FNV_PRIME
             }
         }
-        if (count == 0) {
-            // Видно всё — отдаём снимок как есть; следующий отсечённый кадр соберётся заново.
+        if (count == 0 || visible > maxInstances) {
+            // Когда копия слишком велика, клиппинг выполнит GPU. Весь снимок уже в памяти.
             source = null
             hiddenCount = -1
             changed = false
@@ -76,7 +79,7 @@ class VisibleCells {
             changed = false
             return buffer
         }
-        build(cells, ranges)
+        build(cells, ranges, visible)
         source = cells
         signature = h
         hiddenCount = count
@@ -85,12 +88,13 @@ class VisibleCells {
     }
 
     /** Видимые тела и всё непокрытое диапазонами — подряд, в порядке снимка. */
-    private fun build(cells: ByteBuffer, ranges: OpticalCullRanges) {
+    private fun build(cells: ByteBuffer, ranges: OpticalCullRanges, visible: Int) {
         val base = cells.position()
         val total = cells.remaining() / CellInstanceBuffer.STRUCT_SIZE
         var out = buffer
-        if (out.capacity() < total * CellInstanceBuffer.STRUCT_SIZE) {
-            out = allocate(maxOf(total, out.capacity() / CellInstanceBuffer.STRUCT_SIZE * 3 / 2))
+        if (out.capacity() < visible * CellInstanceBuffer.STRUCT_SIZE) {
+            val grown = out.capacity() / CellInstanceBuffer.STRUCT_SIZE * 3 / 2
+            out = allocate(minOf(maxInstances, maxOf(visible, grown)))
             buffer = out
         }
         (out as Buffer).clear()

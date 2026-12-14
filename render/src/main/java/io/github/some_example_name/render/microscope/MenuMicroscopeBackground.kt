@@ -52,8 +52,16 @@ class MenuMicroscopeBackground(
             optics = null
             world.renderOffscreen(frame, buffer)
         } else {
-            val renderer = optics ?: TissueMicroscopeRenderer(world.opticalMaterials).also { optics = it }
-            renderer.render(frame,buffer,w,h)
+            // Не собрался микроскоп — фон отладочным видом, а не падение до меню (см. MicroscopeUnavailable).
+            // try — раз на кадр фона, не во внутреннем цикле.
+            try {
+                val renderer = optics ?: TissueMicroscopeRenderer(world.opticalMaterials).also { optics = it }
+                renderer.render(frame,buffer,w,h)
+            } catch (e: Exception) {
+                if (!MicroscopeUnavailable.matches(e)) throw e
+                // Этот кадр фона пропускается; со следующего хозяин берёт budget.mode — отладочный вид.
+                giveUp(e)
+            }
         }
         FrameBuffer.unbind()
         gl.glViewport(0,0,width,height)
@@ -74,6 +82,14 @@ class MenuMicroscopeBackground(
                 if (budget.useDebug) { optics?.dispose(); optics = null }
             }
         }
+    }
+
+    private fun giveUp(e: Exception) {
+        budget.giveUp()
+        runCatching { optics?.dispose() }
+        optics = null
+        FrameBuffer.unbind()
+        Gdx.app?.error("MenuBackground", "микроскоп не собрался (${e.message}) — фон отладочным видом")
     }
 
     override fun dispose() {

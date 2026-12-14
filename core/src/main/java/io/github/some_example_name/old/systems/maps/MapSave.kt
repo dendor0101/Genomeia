@@ -2,7 +2,6 @@
 
 package io.github.some_example_name.old.systems.maps
 
-import com.badlogic.gdx.Application
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.files.FileHandle
 import com.badlogic.gdx.graphics.Pixmap
@@ -25,12 +24,13 @@ import io.github.some_example_name.old.systems.genomics.genome.GenomeProto
 import io.github.some_example_name.old.systems.simulation.SimulationData
 import io.github.some_example_name.old.systems.simulation.SimulationSystem
 import io.github.some_example_name.old.systems.rules.WorldRules
+import io.github.some_example_name.physics.SnapshotInput
+import io.github.some_example_name.physics.StreamingSnapshotInput
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.util.zip.Deflater
-import java.util.zip.ZipEntry
 
 /** Сохранённый мир в списке: [slot] — имя файла без расширения, оно же имя мира (см. MapNames). */
 class SavedMap(val slot: String, val lastModified: Long)
@@ -78,8 +78,8 @@ class MapSave(
     /**
      * Сохранить мир в [slot] (null — в новый) и вернуть слот, куда он записан.
      *
-     * Состояние снимается между тиками, а сжатие и запись файла идут уже без лока —
-     * симуляция стоит ровно столько, сколько занимает копирование массивов.
+     * Состояние снимается между тиками. У больших миров сжатие идёт во время снимка,
+     * у остальных — после него. Файловый ввод-вывод всегда за пределами блокировки.
      */
     fun save(slot: String?, world: WorldSpec?, preview: Pixmap?): String {
         val target = slot ?: nextSlot()
@@ -98,25 +98,27 @@ class MapSave(
      * bugReplayCheck, шаг с занятым временным файлом после 3000 тиков роста, — «разошлись PhysicsWorld» на тике после
      * сохранения; та же запись со снимком сходится целиком). Какая часть пересборки меняет биты, не разобрано.
      */
-    fun snapshot(target: String, world: WorldSpec?, preview: Pixmap?): Map<String, ByteArray> {
-        val entries = LinkedHashMap<String, ByteArray>()
-        preview?.let { entries[PREVIEW] = encodePng(it) }
-        simulationSystem.betweenTicks {
-            // Точный тик сохранения — в журнал: при повторе мир будет ждать на нём.
+    internal fun snapshot(
+        target: String, world: WorldSpec?, preview: Pixmap?, level: Int = Deflater.BEST_SPEED
+    ): SnapshotEntry {
+        val png = preview?.let { encodePng(it) }
+        return simulationSystem.betweenTicks {
             simulationSystem.onWorldSaved(target)
-            entries[META] = encodeMeta(world)
-            entries[GENOMES] = encodeGenomes()
-            entries[CELL_ACTIONS] = encodeInts(cellEntity.cellActionStages(genomeManager.genomes))
-            entries[TYPES] = encodeTypes()
-            for ((name, entity) in entities) {
-                entries[entityEntry(name)] = entity.encodeState()
+            // При 100 тысячах слотов одни данные частиц занимают около 8 МБ.
+            captureMap(entities.any { it.second.lastId >= 100_000 }, level) { entry ->
+                if (png != null) entry(PREVIEW) { it.write(png) }
+                entry(META) { it.write(encodeMeta(world)) }
+                entry(GENOMES) { it.write(encodeGenomes()) }
+                entry(CELL_ACTIONS) { it.write(encodeInts(cellEntity.cellActionStages(genomeManager.genomes))) }
+                entry(TYPES) { it.write(encodeTypes()) }
+                for ((name, entity) in entities) {
+                    entry(entityEntry(name)) { entity.encodeState(it) }
+                }
+                // Запись уплотняет мир физики, а сущности игры номеров его частиц не хранят.
+                entry(PHYSICS) { worldPhysics.encodeState(it) }
+                worldRules?.let { rules -> entry(RULES) { rules.encode(it) } }
             }
-            // Последним: запись уплотняет мир физики (номера его частиц), а сущности игры
-            // номеров мира физики не хранят — им всё равно, до или после.
-            entries[PHYSICS] = writeBytes { worldPhysics.encodeState(it) }
-            worldRules?.let { rules -> entries[RULES] = writeBytes { rules.encode(it) } }
         }
-        return entries
     }
 
     /**
@@ -133,7 +135,7 @@ class MapSave(
      * меню (ассет, MenuScene): она не в журнале и в .bug не нужна.
      */
     fun loadFile(file: FileHandle): WorldSpec? {
-        val entries = readArchive(file)
+        val (entries, physics) = readArchive(file)
         val meta = decodeMeta(entries[META] ?: throw IllegalStateException("в мире ${file.name()} нет $META"))
 
         // Размер мира задаёт редактор карты, поэтому сетка подстраивается под сохранение,
@@ -145,7 +147,7 @@ class MapSave(
         return simulationSystem.betweenTicks {
             simulationSystem.dispose()
             try {
-                restore(entries, meta)
+                restore(entries, meta, physics)
             } catch (e: Exception) {
                 simulationSystem.dispose()
                 throw e
@@ -154,10 +156,11 @@ class MapSave(
         }
     }
 
-    private fun restore(entries: Map<String, ByteArray>, meta: Meta) {
+    private fun restore(entries: MutableMap<String, ByteArray>, meta: Meta, physics: ((DataInputStream) -> Unit) -> Unit) {
         for ((name, entity) in entities) {
             // Сущности, которой нет в сохранении, не было и в мире: она остаётся пустой.
-            entries[entityEntry(name)]?.let { entity.decodeState(it) }
+            // Освобождаем распакованные массивы до построения физики и её нативного зеркала.
+            entries.remove(entityEntry(name))?.let { entity.decodeState(it) }
         }
 
         // До restoreAfterLoad: тот уже читает типы клеток.
@@ -171,7 +174,7 @@ class MapSave(
         organEntity.restoreArenaLayouts(genomeManager.genomes)
         cellEntity.repairEdgeFlagsAfterLoad()
         // Последним: номера частиц мира физики раздаются по аренам организмов и субстанциям.
-        worldPhysics.decodeState(DataInputStream((entries[PHYSICS] ?: throw IllegalStateException("в мире нет $PHYSICS")).inputStream()))
+        physics(worldPhysics::decodeState)
         // Настройки мира — по ключам типов, после сущностей: «максимальная энергия» типа правит клетки.
         val rules = entries[RULES]
         if (worldRules != null) {
@@ -389,7 +392,7 @@ class MapSave(
     }
 
     private inline fun writeBytes(write: (DataOutputStream) -> Unit): ByteArray {
-        val bytes = ByteArrayOutputStream()
+        val bytes = SnapshotBuffer()
         DataOutputStream(bytes).use(write)
         return bytes.toByteArray()
     }
@@ -409,12 +412,12 @@ class MapSave(
      * Сначала во временный файл, потом на место: оборванная запись (кончилось место,
      * закрыли игру) не должна портить уже существующее сохранение.
      */
-    private fun writeArchive(slot: String, entries: Map<String, ByteArray>) {
+    private fun writeArchive(slot: String, archive: SnapshotEntry) {
         val target = mapFile(slot)
         val temporary = GameFilePaths.child(mapsDir(), "$slot$EXTENSION.tmp")
         // Массивы сущностей — это в основном нули и повторы, они жмутся и на самом
         // быстром уровне, а лишние секунды на максимальном заметны при каждом сохранении.
-        writeEntries(temporary, entries, Deflater.BEST_SPEED)
+        temporary.write(false, IO_BUFFER).use { archive.writeTo(it) }
         GameFilePaths.replaceFile(temporary.file(), target.file())
     }
 
@@ -423,18 +426,8 @@ class MapSave(
      * инструмент разработчика (MenuSceneBake): ей важен размер ассета, а не секунды записи.
      */
     fun saveFile(file: FileHandle, level: Int = Deflater.BEST_COMPRESSION) {
-        writeEntries(file, snapshot(file.nameWithoutExtension(), world = null, preview = null), level)
-    }
-
-    private fun writeEntries(file: FileHandle, entries: Map<String, ByteArray>, level: Int) {
-        MapFile.write(file.write(false, IO_BUFFER)).use { zip ->
-            zip.setLevel(level)
-            for ((name, bytes) in entries) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
-            }
-        }
+        val archive = snapshot(file.nameWithoutExtension(), world = null, preview = null, level = level)
+        file.write(false, IO_BUFFER).use { archive.writeTo(it) }
     }
 
     /**
@@ -573,18 +566,59 @@ class MapSave(
             require(names.any { it.startsWith("entities/") }) { "в карте нет сущностей" }
         }
 
-        private fun readArchive(file: FileHandle): Map<String, ByteArray> {
+        private data class Archive(
+            val entries: MutableMap<String, ByteArray>,
+            val physics: ((DataInputStream) -> Unit) -> Unit
+        )
+
+        private fun readArchive(file: FileHandle): Archive {
             check(file.exists()) { "файл мира не найден: ${file.path()}" }
+            // При восстановлении 4d20a720 массивы частиц растут одновременно с
+            // распакованными particles.bin (35 МБ) и physics.bin (74 МБ).
+            // Для больших архивов в первый проход только измеряем физику и проверяем CRC.
+            val deferPhysics = file.length() >= 4L * 1024 * 1024
             val entries = HashMap<String, ByteArray>()
+            var physics: (((DataInputStream) -> Unit) -> Unit)? = null
             MapFile.read(file.read(IO_BUFFER)).use { zip ->
-                generateSequence { zip.nextEntry }
-                    .filterNot { it.isDirectory }
-                    .forEach {
-                        require(!entries.containsKey(it.name)) { "повторная запись в карте: ${it.name}" }
-                        entries[it.name] = zip.readBytes()
+                while (true) {
+                    val entry = zip.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    require(name !in entries && (name != PHYSICS || physics == null)) {
+                        "повторная запись в карте: $name"
                     }
+                    if (deferPhysics && name == PHYSICS) {
+                        val buffer = ByteArray(IO_BUFFER)
+                        var size = 0
+                        while (true) {
+                            val n = zip.read(buffer)
+                            if (n < 0) break
+                            require(n <= Int.MAX_VALUE - size) { "слишком большая запись: $name" }
+                            size += n
+                        }
+                        val crc = entry.crc
+                        physics = { decode -> readPhysics(file, size, crc, decode) }
+                    } else {
+                        val blocks = SnapshotBuffer()
+                        zip.copyTo(blocks)
+                        entries[name] = blocks.toByteArray()
+                    }
+                }
             }
-            return entries
+            return Archive(entries, physics ?: { decode ->
+                decode(SnapshotInput(checkNotNull(entries.remove(PHYSICS)) { "в мире нет $PHYSICS" }))
+            })
+        }
+
+        // После восстановления сущностей их распакованные данные уже освобождены.
+        // В 4d20a720 даже один массив на 74 МБ не помещался в кучу 192 МиБ.
+        private fun readPhysics(file: FileHandle, size: Int, crc: Long, decode: (DataInputStream) -> Unit) {
+            MapFile.read(file.read(IO_BUFFER)).use { zip ->
+                val entry = generateSequence { zip.nextEntry }.firstOrNull { it.name == PHYSICS }
+                    ?: error("в мире нет $PHYSICS")
+                decode(StreamingSnapshotInput(java.io.BufferedInputStream(zip, IO_BUFFER), size))
+                require(zip.read() == -1 && entry.crc == crc) { "запись изменилась: $PHYSICS" }
+            }
         }
     }
 }

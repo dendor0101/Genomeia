@@ -223,7 +223,9 @@ class WorldRenderer(
                     tissuePreview ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissuePreview = it }
                 }
                 renderer.render(frame, output, pixelWidth, output?.height ?: currentHeight)
-            } catch (e: IllegalStateException) {
+            } catch (e: Exception) {
+                // И нет файла оптики, и он испорчен — не только неполный буфер (MicroscopeUnavailable).
+                if (!io.github.some_example_name.render.microscope.MicroscopeUnavailable.matches(e)) throw e
                 microscopeFailed = true
                 runCatching { tissue?.dispose() }; tissue = null
                 runCatching { tissuePreview?.dispose() }; tissuePreview = null
@@ -318,7 +320,11 @@ class WorldRenderer(
         return drawn.remaining() / CellInstanceBuffer.STRUCT_SIZE
     }
 
-    private val visibleStatic = io.github.some_example_name.render.pack.VisibleCells()
+    // Android учитывает allocateDirect в лимите кучи. В fb95782f вторая копия
+    // рельефа требовала ещё 18 МБ даже при частично видимом мире.
+    private val visibleStatic = io.github.some_example_name.render.pack.VisibleCells(
+        maxCopyBytes = if (Gdx.app?.type == Application.ApplicationType.Android) 4 * 1024 * 1024 else Int.MAX_VALUE
+    )
     /** Буфер неподвижного слоя, из которого собран кадр, и что сейчас лежит в его VBO. */
     private var staticSource: ByteBuffer? = null
     private var uploadedStatic: ByteBuffer? = null

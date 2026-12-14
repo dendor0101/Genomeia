@@ -38,7 +38,10 @@ internal object TissueIslandShaders {
             }
             vCenterLift=boundary==7?uMaterialRadius*.5:0.;
             vWorldPoint=p+uCam;vBary=vec3(0.);vBary[k]=1.;
-            gl_Position=vec4(p/uSpan*2.,0.,1.);
+            // При складке внешняя кайма не должна затирать середину клетки.
+            // Чем дальше от края, тем ближе фрагмент. Интерполяция аппаратная,
+            // без записи gl_FragDepth и дополнительных текстур.
+            gl_Position=vec4(p/uSpan*2.,-clamp(vRelief.y,0.,1.),1.);
         }
     """
     private const val surface="""

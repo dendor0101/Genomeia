@@ -13,6 +13,22 @@ import io.github.some_example_name.physics.rust.RustWorld
  * мир молча идёт на Kotlin с теми же битами ([RustPhysics.loadError] скажет почему).
  */
 object RustEngine {
+    // В TeaVM нет UnsatisfiedLinkError. Весь вызов со старым JNI изолирован здесь,
+    // чтобы RustEngineEmu мог убрать и обработчик из графа типов Wasm.
+    @JvmName("tryReadSnapshot")
+    internal fun tryReadSnapshot(world: RustWorld, input: java.io.DataInput, material: String): Boolean {
+        try {
+            when (input) {
+                is StreamingSnapshotInput -> input.resumeWith(world.readStream(input, input.maxSize, material))
+                is SnapshotInput -> input.consumeSection { data, offset -> world.readSection(data, offset, material) }
+                else -> return false
+            }
+        } catch (_: UnsatisfiedLinkError) {
+            return false
+        }
+        return true
+    }
+
     @Volatile var preferRust: Boolean = System.getProperty("genomeia.physics.engine") == "rust"
 
     /**
@@ -127,6 +143,19 @@ internal class RustMirror(private val st: BodyState, private val rust: RustWorld
         st.cellDead[i] = cellI[0] != 0; st.cellUnborn[i] = cellI[1] != 0; st.cellNoContact[i] = cellI[2] != 0
         st.boneOf[i] = cellI[3]
         st.cellScalesOn = cellI[4] != 0; st.cellScalesMoving = cellI[5] != 0
+    }
+
+    /** Только при ручной тяге за кость. В зеркале есть номера костей, но нет rigidBones.
+     * Один проход по номерам без выделений, через JNI читаем только участников кости. */
+    fun pullBonePeers(i: Int) {
+        val bone = st.boneOf[i]
+        for (k in 0 until st.n) {
+            if (k != i && st.boneOf[k] == bone) {
+                rust.readCell(k, cellF, cellI)
+                st.vx[k] = cellF[2]
+                st.vy[k] = cellF[3]
+            }
+        }
     }
 
     /** Перед шагом: то, что мост пишет прямо в зеркало, — в мир Rust. */

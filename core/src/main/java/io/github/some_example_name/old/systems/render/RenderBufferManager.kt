@@ -197,9 +197,9 @@ class RenderBufferManager(
     private var history = IntArray(0)
 
     /**
-     * Поза не-клеток (субстанций) — [NON_CELL_STRIDE] int: [номер снимка, ключ, x, y, прошлые x, y], по
-     * позиции в particleEntity.nonCellList, а не по индексу частицы. Угла у не-клетки нет,
-     * и 24 байта вместо 32. Список обходится по порядку
+     * Поза подвижных не-клеток — [NON_CELL_STRIDE] int: [номер снимка, ключ, x, y], по
+     * позиции в particleEntity.nonCellList за неподвижным префиксом. Рельеф всегда остаётся
+     * на месте, даже при смене режима отрисовки. Список обходится по порядку
      * позиций, и история читается потоком; по индексу частицы это был бы случайный адрес
      * на каждую субстанцию.
      *
@@ -688,9 +688,8 @@ class RenderBufferManager(
         // Неподвижные (террейн, стенка) — первые места списка; в отладочном и ностальгическом
         // они едут своим буфером раз на мир ([staticCells]), снимок пишет только подвижные.
         // Микроскоп строит ткань террейна из снимка — ему по-прежнему все.
-        val first = if (polygonFrame) 0 else particleEntity.staticNonCellCount
+        val first = nonCellFirst
         val count = nonCells.size - first
-        nonCellFirst = first
         // Рамки кусков не-клеток — для отсечения по камере в отладочном (VisibleCells), не для
         // микроскопа: у него диапазоны — целые тела.
         nonCellCull = debugFrame && !polygonFrame && opticalCullRanges != null
@@ -828,6 +827,7 @@ class RenderBufferManager(
         val physics = particleEntity.physics
 
         val hist = nonCellHistory
+        val staticCount = particleEntity.staticNonCellCount
         val optics = polygonFrame
         val terrainCell = particleEntity.terrainCell
         lengthsBeforeLoop(
@@ -848,26 +848,26 @@ class RenderBufferManager(
             val y = if (pi >= 0) physicsY[pi] * GAME_PER_PHYSICS + originY else localY[particleIndex]
             // Направления у не-клетки нет: ни поворота, ни угла в истории. Прошлая поза — как у
             // клетки (writeCellCore), ключ жильца — индекс частицы, см. [nonCellHistory].
-            val h = i * NON_CELL_STRIDE
             val xBits = x.toRawBits()
             val yBits = y.toRawBits()
             var prevXBits = xBits
             var prevYBits = yBits
-            if (hist[h] == now - 1 && hist[h + 1] == particleIndex) {
-                val hx = Float.fromBits(hist[h + 2])
-                val hy = Float.fromBits(hist[h + 3])
-                if (PROFILE_INTERPOLATION) countStep(x - hx, y - hy)
-                if (CellInstanceBuffer.isMotion(x - hx, y - hy)) {
-                    prevXBits = hist[h + 2]
-                    prevYBits = hist[h + 3]
+            if (i >= staticCount) {
+                val h = (i - staticCount) * NON_CELL_STRIDE
+                if (hist[h] == now - 1 && hist[h + 1] == particleIndex) {
+                    val hx = Float.fromBits(hist[h + 2])
+                    val hy = Float.fromBits(hist[h + 3])
+                    if (PROFILE_INTERPOLATION) countStep(x - hx, y - hy)
+                    if (CellInstanceBuffer.isMotion(x - hx, y - hy)) {
+                        prevXBits = hist[h + 2]
+                        prevYBits = hist[h + 3]
+                    }
                 }
+                hist[h] = now
+                hist[h + 1] = particleIndex
+                hist[h + 2] = xBits
+                hist[h + 3] = yBits
             }
-            hist[h] = now
-            hist[h + 1] = particleIndex
-            hist[h + 2] = xBits
-            hist[h + 3] = yBits
-            hist[h + 4] = prevXBits
-            hist[h + 5] = prevYBits
             if (bounded) {
                 val px = Float.fromBits(prevXBits); val py = Float.fromBits(prevYBits)
                 minX = minOf(minX, minOf(x, px)); minY = minOf(minY, minOf(y, py))
@@ -1155,7 +1155,7 @@ class RenderBufferManager(
         if (history.size < particles * HISTORY_STRIDE) {
             history = history.copyOf(particles * HISTORY_STRIDE)
         }
-        val nonCells = particleEntity.nonCellList.size
+        val nonCells = particleEntity.nonCellList.size - particleEntity.staticNonCellCount
         if (nonCellHistory.size < nonCells * NON_CELL_STRIDE) {
             nonCellHistory = nonCellHistory.copyOf(maxOf(nonCells, nonCellHistory.size / NON_CELL_STRIDE * 2) * NON_CELL_STRIDE)
         }
@@ -1173,7 +1173,11 @@ class RenderBufferManager(
         // DEBUG_CHECKS), снимок не должен выйти за массив.
         val snapshotMode=mode
         polygonFrame=snapshotMode==RenderMode.TISSUE_MAP
-        instances = snapshot.reserveInstances(cellEntity.aliveList.size + particleEntity.nonCellList.size)
+        // В 10113d43 363 685 частиц террейна уже в staticCells. Вне микроскопа лишние
+        // 14 МБ на каждый из трёх снимков приводили к OOM на втором тике (SM-A217F).
+        nonCellFirst = if (polygonFrame) 0 else particleEntity.staticNonCellCount
+        val instanceLimit = cellEntity.aliveList.size + (particleEntity.nonCellList.size - nonCellFirst)
+        instances = snapshot.reserveInstances(instanceLimit)
         snapshot.hasOptics=polygonFrame
         if(polygonFrame){
             snapshot.reserveOptics()
@@ -1185,7 +1189,7 @@ class RenderBufferManager(
             opticalColors = snapshot.opticalColors
             opticalBirthTicks = snapshot.opticalBirthTicks
             opticalCullRanges = snapshot.opticalCullRanges.also{it.clear()}
-            opticalGroups.fill(0,0,cellEntity.aliveList.size+particleEntity.nonCellList.size)
+            opticalGroups.fill(0, 0, instanceLimit)
         }
 
         debugFrame = snapshotMode.drawsDebugOverlay
@@ -1223,7 +1227,7 @@ class RenderBufferManager(
         // частицы либо не попали в буфер, либо попали дважды — а обе беды выглядят как
         // «часть картинки ведёт себя странно», а не как явная ошибка.
         // Неподвижные (террейн, стенка) вне микроскопа едут своим буфером, не снимком.
-        val expected = particleEntity.aliveList.size - (if (polygonFrame) 0 else particleEntity.staticNonCellCount)
+        val expected = particleEntity.aliveList.size - nonCellFirst
         if (DEBUG_CHECKS && written != expected) {
             throw IllegalStateException(
                 "рендер: в буфер записано $written частиц, а ждали $expected: живых " +
@@ -1429,8 +1433,8 @@ class RenderBufferManager(
         /** Поля [history] на частицу: номер снимка, ключ, x, y, dir, prevX, prevY, — — 32 байта. */
         const val HISTORY_STRIDE = 8
 
-        /** Поля [nonCellHistory] на частицу: номер снимка, ключ, x, y, prevX, prevY — 24 байта (прошлая поза строкой истории: кускам на воркерах нужно без общих полей). */
-        const val NON_CELL_STRIDE = 6
+        /** Прошлая поза передаётся в CellInstanceBuffer сразу, в истории остаётся текущая. */
+        const val NON_CELL_STRIDE = 4
 
         /** Кусок записи не-клеток по воркерам: 2048 инстансов — десятки микросекунд работы. */
         const val NON_CELL_CHUNK = 2048

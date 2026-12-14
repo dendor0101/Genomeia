@@ -83,6 +83,17 @@ pub struct In<'a> {
 }
 
 impl<'a> In<'a> {
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// Проверяем длину до выделения массива, в том числе для обрезанного снимка.
+    pub fn count(&mut self, width: usize) -> usize {
+        let count = self.int() as usize;
+        assert!(count <= (self.data.len() - self.pos) / width, "массив снимка оборван");
+        count
+    }
+
     pub fn new(data: &'a [u8]) -> In<'a> {
         In { data, pos: 0 }
     }
@@ -119,7 +130,7 @@ impl<'a> In<'a> {
     }
     /// `readInts(minSize)`: длина, значения, хвост нулями до minSize.
     pub fn ints(&mut self, min_size: usize) -> Vec<i32> {
-        let c = self.int() as usize;
+        let c = self.count(4);
         let mut a = vec![0; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.int();
@@ -127,7 +138,7 @@ impl<'a> In<'a> {
         a
     }
     pub fn doubles(&mut self, min_size: usize) -> Vec<f64> {
-        let c = self.int() as usize;
+        let c = self.count(8);
         let mut a = vec![0.0; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.double();
@@ -135,7 +146,7 @@ impl<'a> In<'a> {
         a
     }
     pub fn floats(&mut self, min_size: usize) -> Vec<f32> {
-        let c = self.int() as usize;
+        let c = self.count(4);
         let mut a = vec![0.0; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.float();
@@ -144,7 +155,7 @@ impl<'a> In<'a> {
     }
     /// `readDoubles` Kotlin в FloatArray: double сужается до float.
     pub fn doubles_as_floats(&mut self, min_size: usize) -> Vec<f32> {
-        let c = self.int() as usize;
+        let c = self.count(8);
         let mut a = vec![0.0f32; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.double() as f32;
@@ -152,7 +163,7 @@ impl<'a> In<'a> {
         a
     }
     pub fn booleans(&mut self, min_size: usize) -> Vec<bool> {
-        let c = self.int() as usize;
+        let c = self.count(1);
         let mut a = vec![false; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.boolean();
@@ -160,7 +171,7 @@ impl<'a> In<'a> {
         a
     }
     pub fn bytes(&mut self, min_size: usize) -> Vec<i8> {
-        let c = self.int() as usize;
+        let c = self.count(1);
         let mut a = vec![0i8; c.max(min_size)];
         for v in a.iter_mut().take(c) {
             *v = self.take::<1>()[0] as i8;

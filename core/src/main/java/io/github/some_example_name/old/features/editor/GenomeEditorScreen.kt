@@ -242,12 +242,15 @@ class GenomeEditorScreen(
 
         // Пока игрок печатает (имя генома, описание бага), клавиши — тексту, а не редактору:
         // иначе пробел в имени генома перематывал бы таймлайн, а Ctrl+Z отменял правку генома.
-        val typing = KeyboardFocus.isTyping(stage)
+        // Пробел за окном изменения деления переводил редактор на последнюю стадию,
+        // и кнопка «Изменить» применяла выбранное деление уже к другой стадии (d65de46a).
+        val shortcutsBlocked = KeyboardFocus.isTyping(stage) || uiScreenCommands != null ||
+            stage.root.children.any { it is com.badlogic.gdx.scenes.scene2d.ui.Window && it.isVisible && it.isModal }
 
-        if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Z) && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)) {
+        if (!shortcutsBlocked && Gdx.input.isKeyJustPressed(Input.Keys.Z) && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)) {
             editorLogicSystem.putUiCommand(CtrlZ)
         }
-        if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Y) && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)) {
+        if (!shortcutsBlocked && Gdx.input.isKeyJustPressed(Input.Keys.Y) && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)) {
             editorLogicSystem.putUiCommand(CtrlY)
         }
 
@@ -255,11 +258,11 @@ class GenomeEditorScreen(
         // состояния: опрос каждый кадр, а журналу нужно нажатие, а не кадр.
         // По вводу, а не по типу приложения: в вебе на ПК Ctrl тоже проводит нейросвязи.
         if (!PlatformTuning.isTouchUi) {
-            val ctrl = !typing && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+            val ctrl = !shortcutsBlocked && Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
             if (ctrl != isNeuralLinking) editorLogicSystem.putUiCommand(SetNeuralLinking(ctrl))
         }
 
-        if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.SPACE)) {
+        if (!shortcutsBlocked && Gdx.input.isKeyJustPressed(Input.Keys.SPACE)) {
             editorLogicSystem.putUiCommand(GoToEndOfTimeLine)
         }
 

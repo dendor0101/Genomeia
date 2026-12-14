@@ -688,10 +688,29 @@ class PhysicsWorld(
      */
     fun read(input: java.io.DataInput) {
         engine?.let { e ->
+            // На телефоне второй мир Kotlin для определения длины снимка dd05f23b
+            // не помещается в кучу. Границу уже знает читающий снимок Rust.
+            if ((input is StreamingSnapshotInput || input is SnapshotInput) &&
+                RustEngine.tryReadSnapshot(e, input, materialKey())) {
+                mirror!!.pullAll()
+                return
+            }
+            if (input is SnapshotInput) {
+                // Установленная до обновления библиотека знает только worldSnapshotRead.
+                val snapshot = input.readSection { source ->
+                    PhysicsWorld(config, workers = null, scale = state.worldScale, kotlinOnly = true).readKotlin(source)
+                }
+                e.read(snapshot, materialKey())
+                mirror!!.pullAll()
+                return
+            }
             // Где снимок кончается, знает только разбор: его делает временный мир Kotlin (загрузка карты — редкое
             // событие), байты — миру Rust. Тот же приём, что у тени (RustShadow.RecordingInput).
+            fun parse(source: java.io.DataInput) {
+                PhysicsWorld(config, workers = null, scale = state.worldScale, kotlinOnly = true).readKotlin(source)
+            }
             val rec = RustShadow.RecordingInput(input)
-            PhysicsWorld(config, workers = null, scale = state.worldScale, kotlinOnly = true).readKotlin(rec)
+            parse(rec)
             e.read(rec.bytes.toByteArray(), materialKey())
             mirror!!.pullAll()
             return
@@ -1248,10 +1267,15 @@ class PhysicsWorld(
     fun setVelocity(i: Int, vx: Float, vy: Float) = mirrored({ it.setVelocity(i, vx, vy) }, i) { state.vx[i] = vx; state.vy[i] = vy }
 
     /** Разовая тяга за точку тела. Кость получает общий импульс и момент в точке приложения. */
-    fun pullToward(i: Int, x: Float, y: Float) = mirrored({ it.pullToward(i, x, y) }, i) {
-        changed(i)
-        wake(i)
-        state.pullToward(i, x, y, DT)
+    fun pullToward(i: Int, x: Float, y: Float) {
+        mirrored({ it.pullToward(i, x, y) }, i) {
+            changed(i)
+            wake(i)
+            state.pullToward(i, x, y, DT)
+        }
+        // Импульс и момент меняют скорости всей кости уже ДО шага. Хэш и следующая
+        // команда этого же тика должны видеть их и на стороне Kotlin (df44a2d7).
+        if (mirror != null && state.boneOf[i] >= 0) mirror.pullBonePeers(i)
     }
 
     /** Переставить частицу в точку без скорости от переноса (prev там же). */

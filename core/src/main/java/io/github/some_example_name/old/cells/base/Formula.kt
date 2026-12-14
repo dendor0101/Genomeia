@@ -269,8 +269,11 @@ private object Decay : Formula("decay", "y = decay(x - a), (b, c)") {
     override val dependsOnTime get() = true
     override fun compute(cells: CellEntity, cellIndex: Int, x: Float): Float = with(cells) {
         val decay = getA(cellIndex)
-        val min = getB(cellIndex)
-        val max = getC(cellIndex)
+        // В гайде и редакторе ползунки независимы. При пересечении меняются роли границ.
+        val b = getB(cellIndex)
+        val c = getC(cellIndex)
+        val min = minOf(b, c)
+        val max = maxOf(b, c)
 
         if (x > min && x > getRemember(cellIndex)) {
             setRemember(cellIndex, x.coerceIn(min, max))

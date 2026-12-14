@@ -140,6 +140,8 @@
 
   var root, bar, msg;
   function build() {
+    var fallback = document.getElementById('genomeia-boot');
+    if (fallback && fallback.parentNode) fallback.parentNode.removeChild(fallback);
     // Убрать экран велели раньше, чем появился <body> (ошибка в скрипте из <head>): не создавать его вовсе —
     // иначе «Загрузка…» висела бы поверх игры навсегда (hide без root ничего не убирает; 09.12).
     if (finished) return;
@@ -168,6 +170,7 @@
     msg.textContent = text || '';
   }
   window.genomeiaLoadingStop = stop;
+  window.genomeiaLoadFailed = function () { window.__genomeiaAssetFailed = true; stop(T.stalled); };
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
 
   var finished = false, hideTimer = 0;
@@ -178,7 +181,10 @@
     root.classList.add('done');
     hideTimer = setTimeout(function () { if (root && root.parentNode) root.parentNode.removeChild(root); }, 400);
   }
-  window.genomeiaLoaded = hide;
+  window.genomeiaLoaded = function () {
+    hide();
+    if (window.genomeiaStartupReady) window.genomeiaStartupReady();
+  };
   window.genomeiaLoadingHide = hide;
 
   // ГРАФИКУ СБРОСИЛ БРАУЗЕР (08.12, отчёт игрока: Linux, Chromium — фон меню отрисовал микроскоп, затем
@@ -243,8 +249,13 @@
     for (var k in assetLoaded) now += assetLoaded[k];
     var preparing = sizes && assetsTotal && wasmLoaded >= wasmTotal &&
       Object.keys(sizes).every(function (k) { return assetLoaded[k] >= sizes[k]; });
-    if (now !== lastBytes || preparing) { lastBytes = now; lastChange = Date.now(); return; }
-    if (Date.now() - lastChange > 30000) stop(T.stalled);
+    if (now !== lastBytes) { lastBytes = now; lastChange = Date.now(); return; }
+    // После последнего байта ждём ещё первую отрисовку. Раньше preparing
+    // каждую проверку обнулял таймер, даже когда запуск уже не продвигался.
+    if (Date.now() - lastChange > (preparing ? 90000 : 30000)) {
+      if (!preparing) stop(T.stalled);
+      if (window.genomeiaStartupStalled) window.genomeiaStartupStalled(now, !!preparing);
+    }
   }, 2000);
 
   function render() {
@@ -266,8 +277,9 @@
     });
   }
   function assetPath(url) {
-    var m = /\/assets\/(.+)$/.exec(String(url).split(/[?#]/)[0]);
-    return m ? decodeURIComponent(m[1]).replace(/^\/+/, '') : null;
+    var m = /(?:^|\/)assets\/(.+)$/.exec(String(url).split(/[?#]/)[0]);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]).replace(/^\/+/, ''); } catch (_) { return null; }
   }
 
   // Код игры: fetch(app.wasm) читается потоком — так видно, сколько уже пришло.
@@ -282,25 +294,21 @@
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       if (!/app\.wasm(\?|$)/.test(url) || finished) return fetch0.apply(this, arguments);
-      var self = this, args = arguments, tries = 0;
+      var self = this, tries = 0;
       function attempt() {
         wasmLoaded = 0;
-        return fetch0.apply(self, args).then(function (r) {
-          // Сервер ответил ошибкой (09.12, Chromebook на itch-7 в первые минуты после выкладки: «Failed to execute
-          // 'compile' on 'WebAssembly': HTTP status code is not ok», а через час файл отдавался нормально) — тоже
-          // повторить, как обрыв. Не прошло и после повторов — ответ как есть: краш с кодом ответа уйдёт в отчёт, по нему
-          // видно, что не так с раздачей файлов.
-          // Код ответа — в отчёт (startup-diag.js, __genomeiaLoadNotes): «HTTP status code is not ok» его не называет, а
-          // по нему видно, кто отказал — фильтр сети (403), Cloudflare (503) или файла нет (404).
+        // Повторно запрашиваем файл у сервера, даже если браузер закэшировал 404 во время выкладки.
+        var options = tries ? Object.assign({}, init, {cache: 'reload'}) : init;
+        return fetch0.call(self, input, options).then(function (r) {
           if (!r.ok) {
-            (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || [])
-              .push('app.wasm: HTTP ' + r.status + (r.statusText ? ' ' + r.statusText : '') + ', попытка ' + (tries + 1));
+            // Safari компилировал страницу ошибки как wasm и сообщал о неверном MIME (485385d1).
+            var message = 'app.wasm: HTTP ' + r.status + (r.statusText ? ' ' + r.statusText : '');
+            (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push(message + ', попытка ' + (tries + 1));
+            var failure = new Error(message);
+            failure.wasmHttpError = true;
+            throw failure;
           }
-          if (!r.ok && tries < 2) {
-            tries++;
-            return new Promise(function (ok) { setTimeout(ok, 1000 * tries); }).then(attempt);
-          }
-          if (!r.ok || !r.body) return r;
+          if (!r.body) return r;
           var reader = r.body.getReader(), chunks = [];
           function pump() {
             return reader.read().then(function (step) {
@@ -313,7 +321,10 @@
           }
           return pump();
         }).catch(function (e) {
+          if (init && init.signal && init.signal.aborted) throw e;
           if (++tries <= 2) return new Promise(function (ok) { setTimeout(ok, 1000 * tries); }).then(attempt);
+          // Сохраняем отчёт об ошибке сервера. Только обрыв без ответа считаем потерей сети.
+          if (e && e.wasmHttpError) throw e;
           window.__genomeiaNetworkFailed = true;
           stop(T.stalled);
           throw e;
@@ -323,10 +334,29 @@
     };
   }
 
+  // ChromeOS, 94be86b4 и 9a3c2b21. В 32-битной вкладке может не найтись
+  // адресного пространства для линейной памяти с обычным потолком TeaVM 2 ГиБ.
+  // Одна попытка с меньшим потолком только при отказе конструктора, до main.
+  window.genomeiaLoadWasm = function (path) {
+    return TeaVM.wasmGC.load(path).catch(function (error) {
+      if (!(error instanceof RangeError) || !/WebAssembly\.Memory\(\): could not allocate memory/.test(error.message)) {
+        throw error;
+      }
+      (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push('Wasm memory: retry, max 512 MiB');
+      return TeaVM.wasmGC.load(path, { memory: { maxSize: 512 * 1024 * 1024 } });
+    });
+  };
+
   // Ресурсы: XMLHttpRequest gdx-teavm.
   var open0 = XMLHttpRequest.prototype.open, send0 = XMLHttpRequest.prototype.send;
+  var missing = Object.create(null);
+  window.genomeiaAssetSize = function (path) { return sizes && sizes[path] || 0; };
   XMLHttpRequest.prototype.open = function (method, url) {
-    this.__genomeiaAsset = finished ? null : assetPath(url);
+    var path = this.__genomeiaAsset = finished || method !== 'GET' ? null : assetPath(url);
+    // GamePreloader даёт файлу ещё одну попытку. Не читаем прежнюю 404 из кэша.
+    if (path && missing[path] && typeof url === 'string' && !/[?#]/.test(url)) {
+      arguments[1] = url + '?genomeia-retry=1';
+    }
     return open0.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {
@@ -334,7 +364,18 @@
     if (path && path !== 'preload.txt') {
       xhr.addEventListener('progress', function (e) { assetLoaded[path] = Math.max(assetLoaded[path] || 0, e.loaded); render(); });
       xhr.addEventListener('loadend', function () {
-        if (xhr.status === 200) assetLoaded[path] = sizes && sizes[path] ? sizes[path] : (assetLoaded[path] || 0);
+        if (xhr.status === 200) {
+          var expected = window.genomeiaAssetSize(path);
+          if (xhr.responseType === 'arraybuffer' && (!xhr.response || xhr.response.byteLength < (expected || 1))) {
+            missing[path] = true;
+            assetLoaded[path] = 0;
+          } else assetLoaded[path] = expected || (assetLoaded[path] || 0);
+        }
+        else if (!finished && (xhr.status === 404 || xhr.status === 0 || xhr.status >= 500)) {
+          if (xhr.status === 404) missing[path] = true;
+          var notes = window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || [];
+          if (notes.length < 12 && /^[a-zA-Z0-9_./-]{1,120}$/.test(path)) notes.push(path + ': HTTP ' + xhr.status);
+        }
         render();
       });
     }

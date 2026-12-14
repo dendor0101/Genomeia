@@ -156,10 +156,17 @@ class NeuralLinkManager(
             if (getIsSum(to)) {
                 neuronImpulseInput[to] += signal
             } else {
-                neuronImpulseInput[to] *= signal
+                neuronImpulseInput[to] = multiplySignals(neuronImpulseInput[to], signal)
             }
         } else {
             neuronImpulseInput[to] += signal
         }
     }
+}
+
+// Переполнение произведения и следующий нулевой вход давали Infinity * 0 = NaN.
+// Ноль гасит сигнал. Обычные произведения (включая знак нуля) не меняем.
+internal fun multiplySignals(a: Float, b: Float): Float {
+    val product = a * b
+    return if (product.isNaN() && (a == 0f && b.isInfinite() || b == 0f && a.isInfinite())) 0f else product
 }

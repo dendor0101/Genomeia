@@ -7,6 +7,13 @@ import org.teavm.jso.typedarrays.Int8Array;
 
 /** Адрес страницы и загрузка файлов с того же сайта. Только веб. */
 final class WebPage {
+    @JSBody(params = {"path"}, script = "if (window.genomeiaLoadFailed) window.genomeiaLoadFailed();"
+            + "console.error('Genomeia: failed to load ' + path + ' after retry');")
+    static native void loadFailed(String path);
+
+    @JSBody(params = {"path"}, script = "return window.genomeiaAssetSize ? window.genomeiaAssetSize(path) : 0;")
+    static native int expectedSize(String path);
+
     private WebPage() {
     }
 
@@ -18,10 +25,12 @@ final class WebPage {
     static native void logMemory();
 
     /**
-     * Есть ли у устройства точный указатель (мышь, тачпад). Нет — телефон или планшет: игре нужен
-     * интерфейс телефона (FormFactor.webTouch). Ноутбук с сенсорным экраном — с мышью.
+     * Основной указатель важнее дополнительного. На планшете со стилусом any-pointer: fine
+     * скрывал кнопки повтора и нейросвязей, хотя основным вводом оставался палец.
+     * На ноутбуке с мышью и сенсорным экраном сохраняем управление мышью.
      */
-    @JSBody(script = "return !!(window.matchMedia && window.matchMedia('(any-pointer: fine)').matches);")
+    @JSBody(script = "return !!(window.matchMedia && !window.matchMedia('(pointer: coarse)').matches " +
+        "&& window.matchMedia('(any-pointer: fine)').matches);")
     static native boolean hasFinePointer();
 
     /** Значение параметра адреса (?name=...), или null. */

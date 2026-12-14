@@ -1,5 +1,6 @@
 package io.github.some_example_name.old.editor.undo_redo_commands
 
+import io.github.some_example_name.old.bug.BugReplay
 import io.github.some_example_name.old.editor.entities.EditorCell
 import io.github.some_example_name.old.systems.genomics.genome.Action
 import io.github.some_example_name.old.systems.genomics.genome.CellAction
@@ -51,17 +52,19 @@ class DivideCellCommand(
 
         val angle = atan2(deltaYAngle, deltaXAngle) - clickedCell.angleToParent
 
-        val physicalLink = HashMap(neighboursCells.associate {
+        // associate сохраняет порядок соседей. Копирование в HashMap меняло его в зависимости
+        // от платформы, а с ним менялись порядок команд ADD_LINK и хэш мира.
+        val physicalLink = neighboursCells.associate {
             val deltaX = justAddedCellX - it.x
             val deltaY = justAddedCellY - it.y
             val length = sqrt((deltaX * deltaX + deltaY * deltaY).toDouble()).toFloat()
             it.id to LinkData(length = length)
-        })
+        }
 
         val divideAction = divide.copy(
             id = newId,
             angle = angle,
-            physicalLink = physicalLink
+            physicalLink = BugReplay.divisionLinks(physicalLink)
         )
 
         val oldValue = stage.cellActions[clickedCell.id]

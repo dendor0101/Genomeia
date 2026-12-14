@@ -16,6 +16,12 @@ class MenuBackgroundBudget(forceDebug: Boolean = false) {
     private var frames = 0
     private var pixels = 0L
 
+    /** Микроскоп на этом устройстве не собрался ([MicroscopeUnavailable]) — фон до перезапуска отладочным видом. */
+    fun giveUp() {
+        useDebug = true
+        decided = true
+    }
+
     /** Новый размер требует новой проверки; принятое снижение качества сохраняем до перезапуска. */
     fun beginVisit() { frames = 0 }
 

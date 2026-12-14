@@ -151,6 +151,8 @@ internal class OpticalPipeline:Disposable {
             workMask!!.update(scene.texture(document.get("resources").getInt("data")),scene.count,live)
         }
         gl.glDepthFunc(GL_LESS);gl.glDepthMask(true);gl.glColorMask(true,true,true,true);gl.glEnable(GL_DITHER)
+        gl.glDisable(GL_SCISSOR_TEST)
+        fusion!!.clearDye()
         gl.glBindVertexArray(vao[0])
         val dirt=document.get("resources")?.get("full")?.getInt(4)?:-2
         val tiered=if(!live.settings.packedPsf||live.settings.textureResolution){
@@ -218,7 +220,9 @@ internal class OpticalPipeline:Disposable {
             if(cmd.depth)gl.glEnable(GL_DEPTH_TEST) else gl.glDisable(GL_DEPTH_TEST)
             val b=cmd.blend;if(b==null)gl.glDisable(GL_BLEND) else {gl.glEnable(GL_BLEND);gl.glBlendEquation(GL_FUNC_ADD);gl.glBlendFunc(b[0],b[1])}
             if(contourDraw){gl.glEnable(GL_BLEND);gl.glBlendEquation(GL_FUNC_ADD);gl.glBlendFunc(GL_ONE,GL_ONE)}
-            if(cmd.stage=="geometry"){gl.glDisable(GL_BLEND);gl.glDisable(GL_DEPTH_TEST)}
+            // Поле и геометрия выбирают одну поверхность на складке. Слои окраски
+            // по-прежнему складываются без теста глубины.
+            if(cmd.stage=="geometry")gl.glDisable(GL_BLEND)
             val variant=(if(contourDraw)tissueIslands!!.contour else null)?:(if(cmd.stage=="layer-maps"&&cmd.blend==null)tissueIslands!!.shell else null)?:(bareEnvironment!!.program(cmd))?:fusion?.program(cmd)
             val base=if(sharedRaw)tissueIslands!!.material else if(cmd.stage=="geometry")tissueIslands!!.body else variant?:programs.getOrPut(cmd.program){OpticalProgram(shaderSource(cmd.program,true),LiveOpticalDepth.source(shaderSource(cmd.program,false)),true)}
             val maskProgram=if(bounded&&!instanced&&cmd.scissor!=null)workMask!!.program(base) else null

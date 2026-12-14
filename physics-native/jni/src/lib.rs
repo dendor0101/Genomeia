@@ -244,6 +244,61 @@ pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysi
     })
 }
 
+/// Прочитать снимок из записи карты и вернуть число байт перед полями игры.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysics_worldSnapshotReadSection<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    data: JByteArray<'l>,
+    offset: jint,
+    material: JString<'l>,
+) -> jint {
+    guard(&mut env, 0, |env| {
+        let key: String = env.get_string(&material).expect("материал").into();
+        let bytes = env.convert_byte_array(&data).expect("byte[]");
+        let section = bytes.get(offset as usize..).expect("смещение снимка");
+        // SAFETY: handle — живой мир (договор RustWorld).
+        let w = unsafe { world(handle) };
+        w.read_section(section, &key) as jint
+    })
+}
+
+/// Для большой записи physics.bin не держим её копию в куче Android. Из ZIP читаем
+/// кусками, а игре возвращаем только хвост записи после снимка физики.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_some_1example_1name_physics_rust_RustPhysics_worldSnapshotReadStream<'l>(
+    mut env: JNIEnv<'l>,
+    _class: JClass<'l>,
+    handle: jlong,
+    source: jni::objects::JObject<'l>,
+    max_size: jint,
+    material: JString<'l>,
+) -> jbyteArray {
+    guard(&mut env, std::ptr::null_mut(), |env| {
+        let key: String = env.get_string(&material).expect("материал").into();
+        let limit = usize::try_from(max_size).expect("размер записи");
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(limit).expect("память для снимка");
+        let mut block = vec![0i8; 65536];
+        let buf = env.new_byte_array(block.len() as jint).expect("буфер чтения");
+        loop {
+            let n = env.call_method(&source, "read", "([B)I", &[(&buf).into()]).expect("чтение снимка").i().expect("int");
+            if n == -1 {
+                break;
+            }
+            assert!(n > 0 && n as usize <= block.len() && n as usize <= limit - bytes.len(), "размер снимка изменился");
+            let chunk = &mut block[..n as usize];
+            env.get_byte_array_region(&buf, 0, chunk).expect("блок снимка");
+            bytes.extend(chunk.iter().map(|&b| b as u8));
+        }
+        // SAFETY: handle — живой мир. Получаем его только после всех вызовов потока Java.
+        let w = unsafe { world(handle) };
+        let used = w.read_section(&bytes, &key);
+        env.byte_array_from_slice(&bytes[used..]).expect("поля игры").into_raw()
+    })
+}
+
 /// Свободная частица (`addFree`; `addFixed` — масса +∞, скорость 0, сопротивление 1). Возвращает номер частицы.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]

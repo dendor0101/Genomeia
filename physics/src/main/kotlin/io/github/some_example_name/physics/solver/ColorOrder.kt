@@ -30,7 +30,7 @@ internal inline fun colorOrder(src: IntArray, from: Int, m: Int, dst: IntArray, 
                                particles: (id: Int, out: IntArray) -> Int): Int {
     val parts = IntArray(4)
     val colorOf = IntArray(m)
-    val start = IntArray(MAX_COLORS + 1)
+    val start = IntArray(MAX_COLORS + 2)
     var colors = 0; var live = 0
     for (k in 0 until m) {
         val id = src[from + k]
@@ -39,7 +39,9 @@ internal inline fun colorOrder(src: IntArray, from: Int, m: Int, dst: IntArray, 
         var busy = 0L
         for (q in 0 until p) busy = busy or mask[parts[q]]
         val free = busy.inv()
-        if (free == 0L) colorOverflow(id)
+        // Если маска заполнена, trailingZeros(0) == 64, bit == 0.
+        // Такие ограничения решаем последовательно в хвосте, в порядке списка.
+        // Это отдельные шаги, их нельзя объединять в параллельный цвет.
         val bit = free and -free
         for (q in 0 until p) mask[parts[q]] = mask[parts[q]] or bit
         val color = java.lang.Long.numberOfTrailingZeros(bit)
@@ -58,10 +60,8 @@ internal inline fun colorOrder(src: IntArray, from: Int, m: Int, dst: IntArray, 
     return live
 }
 
-/** Цветов не больше, чем бит в Long: у частицы тела игрока ограничений одного рода около шести, жадной раскраске хватает 2·6 − 1. */
+/** Число цветов в битовой маске. У плотных створок бывает и больше. */
 internal const val MAX_COLORS = 64
-
-internal fun colorOverflow(id: Int): Nothing = error("порядок по цветам: у частиц ограничения $id больше $MAX_COLORS цветов")
 
 /** Связи набора [block] по цветам: номера — layout.links.colorItems с links.start[block], их число — links.colorCount[block]. */
 internal fun BodyState.coloredLinks(layout: ConstraintBlocks, block: Int): IntArray {
