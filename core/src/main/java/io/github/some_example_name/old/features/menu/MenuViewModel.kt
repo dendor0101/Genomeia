@@ -350,6 +350,7 @@ class MenuViewModel(
     }
 
     fun updateFrame(background: io.github.some_example_name.render.microscope.MenuMicroscopeBackground) {
+        background.budget.prepareFrame()
         // Сменить режим до сборки снимка: Debug не требует подготовки оптических связей.
         renderSystem.mode = background.budget.mode
         if (isSceneTickDue(System.nanoTime())) simulationSystem.updateTick()

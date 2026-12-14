@@ -40,7 +40,8 @@ class MenuScreen : VisDslScreen(
 ), ReplayTarget, FileDropTarget {
 
     private var backgroundOptics: io.github.some_example_name.render.microscope.MenuMicroscopeBackground? = null
-    private val backgroundBudget = io.github.some_example_name.render.microscope.MenuBackgroundBudget(forceDebug = PlatformTuning.isMobile)
+    private val backgroundBudget = io.github.some_example_name.render.microscope.MenuBackgroundBudget(
+        forceDebug = PlatformTuning.isMobile, microscopeReady = PlatformTuning.menuMicroscopeReady)
     private val camera = OrthographicCamera()
     var onResize: (() -> Unit)? = null
     private val spriteBatch = SpriteBatch()

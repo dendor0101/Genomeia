@@ -1,6 +1,7 @@
 package io.github.some_example_name.old.features.simulation
 
 import io.github.some_example_name.old.core.FormFactor
+import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.ui.uiDensity
 import io.github.some_example_name.old.features.settings.UserPreferences
 import com.badlogic.gdx.Application
@@ -33,6 +34,7 @@ import com.kotcrab.vis.ui.widget.VisDialog
 import com.kotcrab.vis.ui.widget.VisLabel
 import com.kotcrab.vis.ui.widget.VisTextButton
 import io.github.some_example_name.old.bug.BugReplay
+import io.github.some_example_name.old.commands.insidePlacementBounds
 import io.github.some_example_name.old.bug.ReplayTarget
 import io.github.some_example_name.old.commands.GameCommand
 import io.github.some_example_name.old.commands.GoBack
@@ -112,7 +114,9 @@ class SimulationScreen(
         zoom = 0.08f,
         // Центр мира ставится в show(), когда размер сетки уже взят из мира.
         onTouchDown = { x, y, isLeft ->
-            viewModel.pushWorldCommand(PlayerCommand.TouchDown(x, y, isLeft, renderSystem.displayedCellAt(x, y)))
+            if (!levelMessageOpen(hint = false)) {
+                viewModel.pushWorldCommand(PlayerCommand.TouchDown(x, y, isLeft, renderSystem.displayedCellAt(x, y)))
+            }
         },
         onTap = ::onWorldTap,
         onMiddleClick = ::markCellAt,
@@ -376,7 +380,22 @@ class SimulationScreen(
         )
     }
 
+    /**
+     * ОКНО УРОВНЯ ОТКРЫТО — МИР СТОИТ (LogicEnv.popup ждёт закрытия), и касание мира ничего бы не сделало: оно встало бы
+     * в очередь до тика, а тика нет. 09.12, отчёт ff1dfb3ab01d (itch-7, веб, уровень Fat во второй раз): игрок не закрыл
+     * вводные окна и 15 раз касался мира — «my cells are not spawning even after doing everything correctly». Теперь
+     * касание не принимается, а [hint] — надпись «Сначала закройте сообщение» (решение автора 09.12). Только вид: до
+     * команды, в журнал ничего не идёт.
+     */
+    private var closeMessageToast: Actor? = null
+    private fun levelMessageOpen(hint: Boolean): Boolean {
+        if (!DISimulationContainer.simulationData.isLevel || !DIGameGlobalContainer.luaEnv.env.isPopupOpen) return false
+        if (hint && closeMessageToast?.stage == null) closeMessageToast = showToast("level.closeMessage")
+        return true
+    }
+
     private fun onWorldTap(x: Float, y: Float, isLeft: Boolean) {
+        if (levelMessageOpen(hint = true)) return
         val target = renderSystem.displayedCellAt(x, y)
         // Решается здесь, при создании команды: в запись сессии уходит уже итоговое действие.
         when (val tool = viewModel.tool) {
@@ -386,6 +405,10 @@ class SimulationScreen(
                 val putOrganism = tool == SimulationTool.SPAWN_CELL
                 val tap = PlayerCommand.Tap(x, y, isLeftButton = if (isLeft) putOrganism else !putOrganism, target = target)
                 viewModel.handle(SimulationIntent.TapWorld(tap))
+                val grid = DISimulationContainer.gridManager
+                if (tap.isLeftButton && !insidePlacementBounds(x, y, grid.gridWidth, grid.gridHeight)) {
+                    placementHint("genome.outsideMap")
+                }
             }
         }
     }
@@ -465,24 +488,39 @@ class SimulationScreen(
         dialog.show(stage)
     }
 
-    /** Короткая надпись сверху по центру, сама гаснет — отклик на сохранение мира. */
-    private fun showToast(key: String) {
+    private var lastPlacementHint: Actor? = null
+    private val toastTextures = mutableListOf<Texture>()
+    private val toastBackground by lazy {
+        makeStyledNP(TOAST_FILL, Color(STYLE_BEIGE).also { it.a = 0.65f }, toastTextures)
+    }
+
+    private fun placementHint(key: String, name: String? = null) {
+        lastPlacementHint?.remove()
+        lastPlacementHint = showToast(key, name)
+    }
+
+    private fun showToast(key: String, name: String? = null): Actor {
         val game = DIGameGlobalContainer.game
-        val label = VisLabel(DIGameGlobalContainer.bundle.get(key))
+        val text = DIGameGlobalContainer.bundle.get(key)
+        val label = VisLabel(if (name == null) text else "$name\n$text")
         game.applyCustomFontMedium(label)
         label.setAlignment(Align.center)
         val density = uiDensity
         // Сцена экрана, а не таблицы: у ещё не добавленной таблицы своей сцены нет.
         val screenStage = stage
         val toast = Table().apply {
-            background = makeStyledNP(TOAST_FILL, Color(STYLE_BEIGE).also { it.a = 0.65f }, extraTextures)
+            background = toastBackground
             touchable = Touchable.disabled
-            add(label).pad(8f * density, 16f * density, 8f * density, 16f * density)
+            val maxWidth = (screenStage.width - 48f * density).coerceAtLeast(1f)
+            val labelWidth = label.prefWidth.coerceAtMost(maxWidth)
+            label.setWrap(true)
+            add(label).width(labelWidth).pad(8f * density, 16f * density, 8f * density, 16f * density)
             pack()
             setPosition((screenStage.width - width) / 2f, screenStage.height - height - (HUD_BUTTON_DP + 24f) * density)
-            addAction(Actions.sequence(Actions.delay(1.5f), Actions.fadeOut(0.4f), Actions.removeActor()))
+            addAction(Actions.sequence(Actions.delay(if (name == null) 1.5f else 3f), Actions.fadeOut(0.4f), Actions.removeActor()))
         }
         screenStage.addActor(toast)
+        return toast
     }
 
     override fun render(delta: Float) {
@@ -544,8 +582,13 @@ class SimulationScreen(
         if (disposed) return
         stage.draw()
 
-        if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Z)) {
-            viewModel.handle(SimulationIntent.SetUiVisible(false))
+        // Z — ПЕРЕКЛЮЧАТЕЛЬ, а с Ctrl/Cmd — не трогать (09.12, отчёт 67b4e444f6c8: игрок нажал Ctrl+Z, как «отменить», —
+        // интерфейс пропал, следующие нажатия снова только прятали его, а о клавише Y он не знал; игру пришлось
+        // перезапустить). Что сделать — решается здесь, до команды: в журнал идёт SetUiVisible уже со значением.
+        val withModifier = Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT) ||
+            Gdx.input.isKeyPressed(Input.Keys.SYM)
+        if (!typing && !withModifier && Gdx.input.isKeyJustPressed(Input.Keys.Z)) {
+            viewModel.handle(SimulationIntent.SetUiVisible(!viewModel.isUiVisible))
         }
         if (!typing && Gdx.input.isKeyJustPressed(Input.Keys.Y)) {
             viewModel.handle(SimulationIntent.SetUiVisible(true))
@@ -598,6 +641,8 @@ class SimulationScreen(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        // «Карта велика для микроскопа» — про этот мир: настройки из меню о нём не знают.
+        PlatformTuning.microscopeWorldTooBig = false
         // Обучение живёт дальше (TutorialSession); слушатель снимаем, только если его не сменил следующий экран.
         TutorialSession.tutorial?.let { if (it.onChanged === onTutorialChanged) it.onChanged = null }
         tutorialHighlight?.dispose()
@@ -614,6 +659,7 @@ class SimulationScreen(
         DISimulationContainer.threadManager.dispose()
         closeWorldSettings()
         stage.dispose()
+        toastTextures.forEach { it.dispose() }
         spriteBatch.dispose()
         font.dispose()
         extraTextures.forEach { it.dispose() }
@@ -1110,7 +1156,16 @@ class SimulationScreen(
             canEdit = { !GenomeCatalog.isBundled(it) },
             onCreate = { openOnTop(GoGenomeEditor(null), resume = false) },
             onEdit = { openOnTop(GoGenomeEditor(it), resume = false) },
-            onSelect = { viewModel.handle(SimulationIntent.SelectGenome(it)) },
+            onSelect = { name ->
+                viewModel.handle(SimulationIntent.SelectGenome(name))
+                if (viewModel.genomeNames.getOrNull(simulationSystem.simulationData.currentGenomeIndex) == name) {
+                    // Только живое действие. В старых записях инструмент после выбора не менялся.
+                    if (viewModel.tool != SimulationTool.SPAWN_CELL) {
+                        viewModel.handle(SimulationIntent.SetTool(SimulationTool.SPAWN_CELL))
+                    }
+                    placementHint("genome.placeHint", GenomeCatalog.displayName(name))
+                }
+            },
             game = DIGameGlobalContainer.game,
             displayName = GenomeCatalog::displayName,
             sectionStart = genomes.indexOfFirst(GenomeCatalog::isBundled),

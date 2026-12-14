@@ -11,6 +11,25 @@
 
 def releaseDir = layout.buildDirectory.dir("release/$projectVersion")
 
+// Одни и те же сведения о сборке в отчётах игры и архиве R8.
+def gitRoot = rootDir
+ext.buildGit = { List<String> args ->
+  try {
+    def builder = new ProcessBuilder(['git'] + args).directory(gitRoot).redirectErrorStream(true)
+    // На Windows Gradle теряет пустые значения при передаче окружения демону.
+    // Если остался ключ без значения, Git отвергает даже локальный rev-parse.
+    def env = builder.environment()
+    if (File.separator == '\\' && env.containsKey('GIT_CONFIG_COUNT')) {
+      env.keySet().findAll { it ==~ /GIT_CONFIG_KEY_[0-9]+/ }.each { key ->
+        env.putIfAbsent(key.replace('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'), '')
+      }
+    }
+    def process = builder.start()
+    def text = process.inputStream.getText('UTF-8').trim()
+    process.waitFor() == 0 ? text : null
+  } catch (Exception ignored) { null }
+}
+
 tasks.register('releaseDesktop', Copy) {
   group = 'distribution'
   description = 'jar, exe с иконкой и zip с Java для Windows — в build/release/<версия>'
@@ -90,13 +109,7 @@ tasks.register('archiveAndroidMapping') {
     }
     if (!inApk) throw new GradleException("mapping.txt (pg_map_id ${mapId}) не от ${apk.name}: в его classes.dex такого id нет")
 
-    def git = { List<String> args ->
-      try {
-        def p = new ProcessBuilder(['git'] + args).directory(rootDir).redirectErrorStream(true).start()
-        def text = p.inputStream.getText('UTF-8').trim()
-        p.waitFor() == 0 ? text : null
-      } catch (Exception ignored) { null }
-    }
+    def git = rootProject.ext.buildGit
     def commit = git(['rev-parse', 'HEAD']) ?: 'unknown'
     def branch = git(['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown'
     def status = git(['status', '--porcelain', '--untracked-files=no'])

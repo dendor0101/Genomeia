@@ -250,6 +250,7 @@ object BugReports {
         values["build.commit"] = BuildInfo.COMMIT
         values["build.branch"] = BuildInfo.BRANCH
         values["build.dirty"] = BuildInfo.DIRTY.toString()
+        values[DIVISION_ORDER_KEY] = "insertion"
         // Номер именно этой релизной сборки Android (pg-map-id R8): коммит у нескольких dirty-сборок один, а карта
         // mapping.txt для расшифровки стека у каждой своя (BuildMapId). На ПК и в вебе обфускации нет — поля нет.
         PlatformTuning.buildMapId?.let { values["build.mapId"] = it }

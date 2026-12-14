@@ -49,7 +49,7 @@ pub fn color_order(
 ) -> i32 {
     let mut parts = [0i32; 4];
     let mut color_of = vec![0i32; m];
-    let mut start = [0i32; MAX_COLORS + 1];
+    let mut start = [0i32; MAX_COLORS + 2];
     let mut colors = 0usize;
     let mut live = 0i32;
     for k in 0..m {
@@ -64,9 +64,8 @@ pub fn color_order(
             busy |= mask[q as usize];
         }
         let free = !busy;
-        if free == 0 {
-            color_overflow(id);
-        }
+        // Как в Kotlin: trailing_zeros(0) == 64. Переполнение маски
+        // уходит в последовательный хвост в исходном порядке списка.
         let bit = free & free.wrapping_neg();
         for &q in &parts[..p] {
             mask[q as usize] |= bit;
@@ -99,10 +98,20 @@ pub fn color_order(
     live
 }
 
-#[cold]
-#[inline(never)]
-fn color_overflow(id: i32) -> ! {
-    panic!("порядок по цветам: у частиц ограничения {id} больше {MAX_COLORS} цветов")
+#[test]
+fn dense_color_order() {
+    let mut src: Vec<i32> = (0..68).collect();
+    src[64] = -1;
+    let mut dst = [-1; 68];
+    let mut mask = [0; 2];
+    let n = color_order(&src, 0, 68, &mut dst, 0, &mut mask, |id, out| {
+        out[0] = if id == 66 { 1 } else { 0 };
+        1
+    });
+    assert_eq!(n, 67);
+    assert_eq!(&dst[..3], &[0, 66, 1]);
+    assert_eq!(&dst[64..], &[63, 65, 67, -1]);
+    assert_eq!(mask, [0, 0]);
 }
 
 impl BodyState {

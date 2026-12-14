@@ -38,6 +38,20 @@ class VisibleCellsTest {
     }
 
     @Test
+    fun staticCopyLimitIncludesUncoveredInstancesAndResetsCache() {
+        val v = VisibleCells(maxCopyBytes = 5 * CellInstanceBuffer.STRUCT_SIZE)
+        val snapshot = cells(11)
+        val ranges = ranges()
+        fun select(right: Float) = v.select(snapshot, ranges, 90f, -10f, right, 10f, fresh = false)
+        val narrow = select(110f)
+        assertEquals(listOf(3, 4, 5, 9, 10), ids(narrow))
+        assertEquals(5 * CellInstanceBuffer.STRUCT_SIZE, narrow.capacity())
+        assertSame(snapshot, select(210f))
+        assertSame(narrow, select(110f))
+        assertTrue(v.changed)
+    }
+
+    @Test
     fun everythingVisibleReturnsSnapshotItself() {
         val v = VisibleCells()
         val snapshot = cells(11)

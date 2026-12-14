@@ -37,6 +37,8 @@ public class RustPhysicsEmu {
     @Emulate public static byte[] worldSnapshotWrite(long w, String s) { throw new UnsupportedOperationException("в вебе нет физики на Rust"); }
 
     @Emulate public static void worldSnapshotRead(long w, byte[] b, String s) { throw new UnsupportedOperationException("в вебе нет физики на Rust"); }
+    @Emulate public static int worldSnapshotReadSection(long w, byte[] b, int offset, String s) { throw new UnsupportedOperationException("в вебе нет физики на Rust"); }
+    @Emulate public static byte[] worldSnapshotReadStream(long w, java.io.DataInputStream in, int size, String s) { throw new UnsupportedOperationException("в вебе нет физики на Rust"); }
 
     @Emulate
     public static int worldAddFree(long w, float a, float b, float c, float d, float e, float f, float g) { throw new UnsupportedOperationException("в вебе нет физики на Rust"); }

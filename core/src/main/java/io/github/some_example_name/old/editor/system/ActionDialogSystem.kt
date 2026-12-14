@@ -46,7 +46,8 @@ class ActionDialogSystem(
         ActionDialogType.CHANGE_REMOVE -> clickedCell.angleToParent
     }
 
-    val angleDirected get() = action.angleDirected ?: clickedCell.angleDirected ?: throw Exception("angleDirected is null")
+    // У клетки до первого направленного действия ещё нет угла, как в DirectedSection.applyDefaults.
+    val angleDirected get() = action.angleDirected ?: clickedCell.angleDirected ?: 0f
 
     /** Ключ типа клетки: выбранный в диалоге или текущий. */
     val cellType: String get() = action.cellType ?: clickedCell.actual?.cellType ?: throw Exception("cellType is null")

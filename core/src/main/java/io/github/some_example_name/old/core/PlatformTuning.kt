@@ -46,6 +46,45 @@ object PlatformTuning {
     @Volatile
     var buildMapId: String? = null
 
+    /**
+     * Можно ли рисовать «микроскоп» (render/microscope): он рисует в текстуры RGBA32F, а для этого браузеру нужен
+     * EXT_color_buffer_float. Веб-лаунчер ставит false, если браузер его не дал (08.12.2026, Firefox на Windows: меню
+     * на RGBA16F жило, а мир падал «Frame buffer couldn't be constructed: incomplete attachment»). Тогда режим микроскопа
+     * рисуется отладочным видом (RenderSystem). Только вид: на мир не влияет.
+     */
+    @Volatile
+    var microscopeSupported: Boolean = true
+
+    /** Только фон меню. Веб отдаёт тяжёлые программы драйверу между кадрами. */
+    var menuMicroscopeReady: (() -> Boolean)? = null
+
+    /**
+     * Свободная память кучи, байт: для оценок вида (микроскоп на большой карте). Ставит :threads (Threads.install) —
+     * ПК, Android, iOS; в браузере Runtime.maxMemory нет (TeaVM), там без ограничения.
+     */
+    var freeHeapBytes: () -> Long = { Long.MAX_VALUE }
+
+    /**
+     * Карта слишком велика для микроскопа на этом устройстве (09.12, отчёт a17dbd926173, itch-7, OPPO CPH2737 с кучей
+     * 256 МБ: мир 512×528, рельеф 120 840 частиц — включил «Реалистичный», и сетка ткани рельефа не влезла в память,
+     * OutOfMemoryError в TissueRim). Решается при постройке рельефа ([microscopeFits], StaticTerrain.build); тогда
+     * микроскоп рисуется отладочным видом (RenderSystem), а пункт в списке подписан «недоступен на этой карте». Только
+     * вид: на мир не влияет. Сбрасывается уходом из мира (SimulationScreen.dispose).
+     */
+    @Volatile
+    var microscopeWorldTooBig: Boolean = false
+
+    /**
+     * Памяти на микроскоп на частицу рельефа, байт — с запасом. Замер 09.12 на ПК, тот же мир 512×528 (120 840 частиц):
+     * отладочный вид 146 МБ занятой кучи, микроскоп 189 МБ — +43 МБ, ~370 байт на частицу без всплесков построения
+     * сетки (массивы растут удвоением). Берём 1 КБ и половину свободной памяти: на куче 256 МБ проходят карты до
+     * 256×256 (~30 тыс. частиц), а 512×528 — нет; на ПК с гигабайтами кучи — всё.
+     */
+    const val MICROSCOPE_BYTES_PER_TERRAIN_PARTICLE = 1024L
+
+    fun microscopeFits(terrainParticles: Int): Boolean =
+        terrainParticles.toLong() * MICROSCOPE_BYTES_PER_TERRAIN_PARTICLE <= freeHeapBytes() / 2
+
     /** Основной ввод — палец (см. [touchUiOverride]). */
     val isTouchUi: Boolean
         get() = touchUiOverride ?: isMobile

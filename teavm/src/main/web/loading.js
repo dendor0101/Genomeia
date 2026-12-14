@@ -25,6 +25,52 @@
 // (браузер не даёт читать соседние файлы; 08.12 автор открыл index.html из zip — «бесконечная
 // загрузка») или 30 с не пришло ни байта.
 (function () {
+  // ХРАНИЛИЩЕ ЗАКРЫТО БРАУЗЕРОМ (09.12, itch-6, Firefox на Windows ARM: «The operation is insecure» при старте). Когда
+  // закрыты куки сторонних сайтов, а itch.io показывает игру во фрейме с другого адреса, само обращение к localStorage
+  // бросает SecurityError — а настройки игры gdx-teavm хранит там (WebPreferences), и игра упала бы на первом же чтении
+  // настроек. Тогда — хранилище в памяти: игра идёт, настройки живут до закрытия страницы. Файлы игрока (IndexedDB)
+  // в этом случае тоже не сохраняются — это WebStorage.loadAll.
+  //
+  // IndexedDB при запрете бросает прямо из indexedDB.open, а файловая система gdx-teavm (LocalDBStorage) открывает свою
+  // базу при старте игры и ждёт ошибку только событием onerror — исключение роняло запуск. Поэтому open обёрнут: вместо
+  // исключения — запрос, который сразу завершается ошибкой; так обе базы (наша и gdx-teavm) идут по пути «нет базы».
+  (function () {
+    function failed(err) {
+      var req = { result: null, error: err, readyState: 'done', source: null, transaction: null,
+        onerror: null, onsuccess: null, onupgradeneeded: null, onblocked: null };
+      setTimeout(function () { if (req.onerror) req.onerror({ type: 'error', target: req }); }, 0);
+      return req;
+    }
+    var idb;
+    try { idb = window.indexedDB; } catch (e) {
+      try { Object.defineProperty(window, 'indexedDB', { configurable: true, value: { open: function () { return failed(e); } } }); } catch (e2) {}
+      window.__genomeiaNoIndexedDb = true;
+      return;
+    }
+    if (!idb || typeof idb.open !== 'function') return;
+    var open0 = idb.open;
+    try {
+      idb.open = function () {
+        try { return open0.apply(idb, arguments); } catch (e) { window.__genomeiaNoIndexedDb = true; return failed(e); }
+      };
+    } catch (e) { /* не вышло — WebStorage.loadAll поймает своё, а gdx-teavm упадёт с понятной причиной в отчёте */ }
+  })();
+  (function () {
+    try { if (window.localStorage) return; } catch (e) { /* закрыто — подменить */ }
+    var data = {}, keys = [];
+    var mem = {
+      getItem: function (k) { k = String(k); return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; },
+      setItem: function (k, v) { k = String(k); if (!Object.prototype.hasOwnProperty.call(data, k)) keys.push(k); data[k] = String(v); },
+      removeItem: function (k) { k = String(k); if (!Object.prototype.hasOwnProperty.call(data, k)) return; delete data[k]; keys.splice(keys.indexOf(k), 1); },
+      key: function (i) { return i >= 0 && i < keys.length ? keys[i] : null; },
+      clear: function () { data = {}; keys = []; }
+    };
+    Object.defineProperty(mem, 'length', { get: function () { return keys.length; } });
+    try {
+      Object.defineProperty(window, 'localStorage', { configurable: true, value: mem });
+      window.__genomeiaMemoryStorage = true;
+    } catch (e) { /* не вышло — игра упадёт на настройках, отчёт скажет почему */ }
+  })();
   var all = window.__GENOMEIA_LOADING_TEXT || {};
   function pick() {
     var tags = [];
@@ -94,6 +140,11 @@
 
   var root, bar, msg;
   function build() {
+    var fallback = document.getElementById('genomeia-boot');
+    if (fallback && fallback.parentNode) fallback.parentNode.removeChild(fallback);
+    // Убрать экран велели раньше, чем появился <body> (ошибка в скрипте из <head>): не создавать его вовсе —
+    // иначе «Загрузка…» висела бы поверх игры навсегда (hide без root ничего не убирает; 09.12).
+    if (finished) return;
     root = document.createElement('div');
     root.id = 'genomeia-loading';
     root.innerHTML = '<div class="t">GENOMEIA</div><div class="s"></div><div class="b"><i></i></div><div class="m"></div>';
@@ -119,6 +170,7 @@
     msg.textContent = text || '';
   }
   window.genomeiaLoadingStop = stop;
+  window.genomeiaLoadFailed = function () { window.__genomeiaAssetFailed = true; stop(T.stalled); };
   if (document.body) build(); else document.addEventListener('DOMContentLoaded', build);
 
   var finished = false, hideTimer = 0;
@@ -129,7 +181,10 @@
     root.classList.add('done');
     hideTimer = setTimeout(function () { if (root && root.parentNode) root.parentNode.removeChild(root); }, 400);
   }
-  window.genomeiaLoaded = hide;
+  window.genomeiaLoaded = function () {
+    hide();
+    if (window.genomeiaStartupReady) window.genomeiaStartupReady();
+  };
   window.genomeiaLoadingHide = hide;
 
   // ГРАФИКУ СБРОСИЛ БРАУЗЕР (08.12, отчёт игрока: Linux, Chromium — фон меню отрисовал микроскоп, затем
@@ -160,6 +215,16 @@
     stop(T.contextLost || 'The browser reset the graphics. Reload the page.');
   }
   window.genomeiaContextLost = contextLost;
+
+  // СТРАНИЦА УШЛА — СОБЫТИЕ ВИДИМОСТИ ДО gdx-teavm НЕ ДОХОДИТ (08.12, отчёт с itch.io на сборке c11e97e8: «RuntimeError:
+  // dereferencing a null pointer» дважды в WebApplication.handleEvent). На pagehide gdx-teavm выгружает игру и обнуляет
+  // её слушатель, а его же обработчик visibilitychange потом зовёт у слушателя pause()/resume() без проверки — уход со
+  // страницы и возврат (кнопка «Назад», кэш страниц браузера) роняли её. Наш перехват стоит на window в фазе захвата —
+  // раньше обработчика на document. Вернулась из кэша страниц — игра уже выгружена: перезагрузить, а не показать мёртвую.
+  var pageGone = false;
+  window.addEventListener('pagehide', function () { pageGone = true; }, true);
+  window.addEventListener('visibilitychange', function (e) { if (pageGone) e.stopImmediatePropagation(); }, true);
+  window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });
   document.addEventListener('webglcontextlost', function (e) {
     if (e.target && e.target.isConnected) contextLost();
   }, true);
@@ -172,14 +237,25 @@
   var pending = 0;
   var lastBytes = -1, lastChange = Date.now();
   // Ни байта за 30 с, а качать ещё есть что — загрузка встала (сеть пропала, сервер не отвечает).
+  //
+  // ВКЛАДКА В ФОНЕ НЕ СЧИТАЕТСЯ (08.12, нашёл BUILD на itch.io: игру открыли и переключились на другую вкладку —
+  // вернулись к «Загрузка остановилась», хотя сеть была). Скрытую вкладку браузер тормозит: и скачивание, и таймеры.
+  // Пока document.hidden, отсчёт стоит; после возвращения он начинается заново.
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) lastChange = Date.now(); });
   setInterval(function () {
     if (finished || stopped || localFile || !startable) return;
+    if (document.hidden) { lastChange = Date.now(); return; }
     var now = wasmLoaded;
     for (var k in assetLoaded) now += assetLoaded[k];
     var preparing = sizes && assetsTotal && wasmLoaded >= wasmTotal &&
       Object.keys(sizes).every(function (k) { return assetLoaded[k] >= sizes[k]; });
-    if (now !== lastBytes || preparing) { lastBytes = now; lastChange = Date.now(); return; }
-    if (Date.now() - lastChange > 30000) stop(T.stalled);
+    if (now !== lastBytes) { lastBytes = now; lastChange = Date.now(); return; }
+    // После последнего байта ждём ещё первую отрисовку. Раньше preparing
+    // каждую проверку обнулял таймер, даже когда запуск уже не продвигался.
+    if (Date.now() - lastChange > (preparing ? 90000 : 30000)) {
+      if (!preparing) stop(T.stalled);
+      if (window.genomeiaStartupStalled) window.genomeiaStartupStalled(now, !!preparing);
+    }
   }, 2000);
 
   function render() {
@@ -201,37 +277,99 @@
     });
   }
   function assetPath(url) {
-    var m = /\/assets\/(.+)$/.exec(String(url).split(/[?#]/)[0]);
-    return m ? decodeURIComponent(m[1]).replace(/^\/+/, '') : null;
+    var m = /(?:^|\/)assets\/(.+)$/.exec(String(url).split(/[?#]/)[0]);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]).replace(/^\/+/, ''); } catch (_) { return null; }
   }
 
   // Код игры: fetch(app.wasm) читается потоком — так видно, сколько уже пришло.
+  //
+  // ОБРЫВ СВЯЗИ ПОСРЕДИ СКАЧИВАНИЯ (09.12, отчёт с itch.io: Edge 158 — «unhandled: TypeError: network error», красная
+  // панель и отчёт как о падении игры). Так Chrome отклоняет чтение тела ответа, когда соединение рвётся на середине
+  // (в Firefox — «NetworkError…», в Safari — «Load failed»). Это не ошибка игры: код скачивается заново, до двух раз
+  // (через 1 и 2 с), а если связи так и нет — экран загрузки говорит «проверьте интернет» (T.stalled), и
+  // startup-diag.js не шлёт отчёт (__genomeiaNetworkFailed).
   var fetch0 = window.fetch;
   if (fetch0 && window.ReadableStream) {
     window.fetch = function (input, init) {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       if (!/app\.wasm(\?|$)/.test(url) || finished) return fetch0.apply(this, arguments);
-      return fetch0.apply(this, arguments).then(function (r) {
-        if (!r.ok || !r.body) return r;
-        var reader = r.body.getReader(), chunks = [];
-        function pump() {
-          return reader.read().then(function (step) {
-            if (step.done) return new Response(new Blob(chunks), { status: 200, headers: { 'Content-Type': 'application/wasm' } });
-            chunks.push(step.value);
-            wasmLoaded += step.value.length;
-            render();
-            return pump();
-          });
-        }
-        return pump();
-      });
+      var self = this, tries = 0;
+      function attempt() {
+        wasmLoaded = 0;
+        // Повторно запрашиваем файл у сервера, даже если браузер закэшировал 404 во время выкладки.
+        var options = tries ? Object.assign({}, init, {cache: 'reload'}) : init;
+        return fetch0.call(self, input, options).then(function (r) {
+          if (!r.ok) {
+            // Safari компилировал страницу ошибки как wasm и сообщал о неверном MIME (485385d1).
+            var message = 'app.wasm: HTTP ' + r.status + (r.statusText ? ' ' + r.statusText : '');
+            (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push(message + ', попытка ' + (tries + 1));
+            var failure = new Error(message);
+            failure.wasmHttpError = true;
+            throw failure;
+          }
+          if (!r.body) return r;
+          var reader = r.body.getReader(), chunks = [];
+          function pump() {
+            return reader.read().then(function (step) {
+              if (step.done) return new Response(new Blob(chunks), { status: 200, headers: { 'Content-Type': 'application/wasm' } });
+              chunks.push(step.value);
+              wasmLoaded += step.value.length;
+              render();
+              return pump();
+            });
+          }
+          return pump();
+        }).catch(function (e) {
+          if (init && init.signal && init.signal.aborted) throw e;
+          if (++tries <= 2) return new Promise(function (ok) { setTimeout(ok, 1000 * tries); }).then(attempt);
+          // Сохраняем отчёт об ошибке сервера. Только обрыв без ответа считаем потерей сети.
+          if (e && e.wasmHttpError) throw e;
+          window.__genomeiaNetworkFailed = true;
+          stop(T.stalled);
+          throw e;
+        });
+      }
+      return attempt();
     };
   }
 
+  // ChromeOS, 94be86b4 и 9a3c2b21. В 32-битной вкладке может не найтись
+  // адресного пространства для линейной памяти с обычным потолком TeaVM 2 ГиБ.
+  // У 8fa31899 отказала и попытка с 512 МиБ. Подбираем память до повторной
+  // загрузки модуля, чтобы не скачивать и не компилировать его для каждого лимита.
+  window.genomeiaLoadWasm = function (path) {
+    function allocationFailed(e) {
+      return e instanceof RangeError && /WebAssembly\.Memory\(\): could not allocate memory/.test(e.message);
+    }
+    return TeaVM.wasmGC.load(path).catch(function (error) {
+      if (!allocationFailed(error)) throw error;
+      for (var mib = 512; mib >= 128; mib /= 2) {
+        (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push('Wasm memory: retry, max ' + mib + ' MiB');
+        var memory;
+        try {
+          // Страница Wasm равна 64 КиБ. Начальные 4 МиБ покрывают минимум app.wasm,
+          // совместимость импорта проверяет wasm.cjs на настоящей сборке.
+          memory = new WebAssembly.Memory({ initial: 64, maximum: mib * 16 });
+        } catch (e) {
+          if (!allocationFailed(e) || mib === 128) throw e;
+          continue;
+        }
+        return TeaVM.wasmGC.load(path, { memory: { external: memory, maxSize: mib * 1024 * 1024 } });
+      }
+    });
+  };
+
   // Ресурсы: XMLHttpRequest gdx-teavm.
   var open0 = XMLHttpRequest.prototype.open, send0 = XMLHttpRequest.prototype.send;
+  var missing = Object.create(null);
+  window.genomeiaAssetSize = function (path) { return sizes && sizes[path] || 0; };
   XMLHttpRequest.prototype.open = function (method, url) {
-    this.__genomeiaAsset = finished ? null : assetPath(url);
+    var path = this.__genomeiaAsset = finished || method !== 'GET' ? null : assetPath(url);
+    // GamePreloader даёт файлу ещё одну попытку. Не читаем прежнюю 404 из кэша.
+    if (path && missing[path] && typeof url === 'string' && !/[?#]/.test(url)) {
+      arguments[1] = url + '?genomeia-retry=1';
+    }
     return open0.apply(this, arguments);
   };
   XMLHttpRequest.prototype.send = function () {
@@ -239,7 +377,18 @@
     if (path && path !== 'preload.txt') {
       xhr.addEventListener('progress', function (e) { assetLoaded[path] = Math.max(assetLoaded[path] || 0, e.loaded); render(); });
       xhr.addEventListener('loadend', function () {
-        if (xhr.status === 200) assetLoaded[path] = sizes && sizes[path] ? sizes[path] : (assetLoaded[path] || 0);
+        if (xhr.status === 200) {
+          var expected = window.genomeiaAssetSize(path);
+          if (xhr.responseType === 'arraybuffer' && (!xhr.response || xhr.response.byteLength < (expected || 1))) {
+            missing[path] = true;
+            assetLoaded[path] = 0;
+          } else assetLoaded[path] = expected || (assetLoaded[path] || 0);
+        }
+        else if (!finished && (xhr.status === 404 || xhr.status === 0 || xhr.status >= 500)) {
+          if (xhr.status === 404) missing[path] = true;
+          var notes = window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || [];
+          if (notes.length < 12 && /^[a-zA-Z0-9_./-]{1,120}$/.test(path)) notes.push(path + ': HTTP ' + xhr.status);
+        }
         render();
       });
     }

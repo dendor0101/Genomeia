@@ -12,11 +12,14 @@ import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.DISimulationContainer
 import io.github.some_example_name.old.core.PlatformTuning
+import io.github.some_example_name.old.editor.di.DIGenomeEditorContainer
 import io.github.some_example_name.old.features.simulation.SimulationIntent
 import io.github.some_example_name.old.features.worldeditor.WorldEdit
 import io.github.some_example_name.old.features.worldeditor.WorldSpec
 import io.github.some_example_name.old.game.MyGame
 import io.github.some_example_name.old.systems.genomics.library.GenomeCatalog
+import io.github.some_example_name.old.systems.genomics.genome.GenomeStage
+import io.github.some_example_name.old.systems.genomics.genome.getEmptyGenome
 import io.github.some_example_name.old.systems.maps.MapSave
 import io.github.some_example_name.old.systems.simulation.Phase
 import io.github.some_example_name.old.systems.simulation.SimulationSystem
@@ -48,6 +51,10 @@ fun main() {
     System.getProperty("perf.workers")?.toIntOrNull()?.let { PlatformTuning.performanceCoreCount = it }
     val config = Lwjgl3ApplicationConfiguration().apply {
         setTitle("Genomeia — замер производительности")
+        if (System.getProperty("perf.hidden") == "1") setInitialVisible(false)
+        if (System.getProperty("perf.isolated") == "1") {
+            setPreferencesConfig(java.io.File(".preferences").absolutePath, com.badlogic.gdx.Files.FileType.Absolute)
+        }
         setWindowedMode(900, 700)
         useVsync(false)
         // -Pfps=N — кадров не чаще N, как у игры (Lwjgl3Launcher: частота экрана). Без него поток
@@ -67,6 +74,7 @@ private val COUNT = System.getProperty("perf.count")?.toIntOrNull() ?: 4
 private val TERRAIN = System.getProperty("perf.terrain") == "1"
 private val GROW = System.getProperty("perf.grow")?.toIntOrNull() ?: 1500
 private val MEASURE = System.getProperty("perf.measure")?.toIntOrNull() ?: 600
+private val MIN_MEASURE_NS = (System.getProperty("perf.minSeconds")?.toLongOrNull() ?: 0L).coerceIn(0, 120) * 1_000_000_000L
 private val CLEAR = System.getProperty("perf.clear")?.toFloatOrNull() ?: 25f
 /** Таймеры стадий физики (dbgTimeNs) за замер: -Pstages=1. Сами таймеры чуть замедляют шаг. */
 private val STAGES = System.getProperty("perf.stages") == "1"
@@ -110,6 +118,7 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
             val data = DISimulationContainer.simulationData
             if (step == 3) collect()
             if (frames < waitUntilFrame) return
+            if (step == 3 && System.nanoTime() - wall0 < MIN_MEASURE_NS) return
             if (waitUntilTick >= 0 && data.tickCounter < waitUntilTick) {
                 check(System.nanoTime() - startedAt < 1_200_000_000_000L) { "замер завис на шаге $step" }
                 return
@@ -178,9 +187,14 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 val c = DISimulationContainer
                 check(c.cellEntity.aliveList.size > 0) { "в снимке $SNAPSHOT нет клеток" }
                 if (!SLEEP) c.simulationSystem.betweenTicks { c.worldPhysics.bridge.world.sleepOn = false }
-                // Тик хэша считается на паузе: он не должен зависеть от того, когда поток рендера посмотрит на счётчик.
+                // Загрузка мира может снять паузу до следующего кадра. Для сравнения
+                // отдельных запусков задаём общий абсолютный тик в будущем.
                 val period = SimulationSystem.STATE_HASH_PERIOD
-                hashTick = ((data.tickCounter + WARM + MEASURE) / period + 1) * period
+                hashTick = System.getProperty("perf.hashTick")?.toInt()
+                    ?: ((data.tickCounter + WARM + MEASURE) / period + 1) * period
+                require(hashTick > data.tickCounter && hashTick % period == 0) {
+                    "perf.hashTick=$hashTick должен быть позже ${data.tickCounter} и кратен $period"
+                }
                 c.simulationSystem.hashWatchTick = hashTick
                 c.renderBufferManager.instanceHashTick = hashTick
                 DISimulationContainer.renderBufferManager.mode = RENDER
@@ -191,7 +205,8 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 step = 2
             }
             STEP_SAVE -> {
-                println("PERFBLOCKS " + with(DISimulationContainer.worldPhysics.bridge.world.state) { describeBlocks() })
+                val world = DISimulationContainer.worldPhysics.bridge.world
+                if (!world.isRustEngine) println("PERFBLOCKS " + world.state.describeBlocks())
                 DISimulationContainer.renderSystem.requestPreview(MapSave.PREVIEW_SIZE) { preview ->
                     savedSlot = DISimulationContainer.mapSave.save(SNAPSHOT, spec, preview)
                 }
@@ -215,7 +230,11 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 tick0 = data.tickCounter; wall0 = System.nanoTime(); cpu0 = processCpu(); frames0 = frames
                 DISimulationContainer.simulationSystem.betweenTicks { val w = DISimulationContainer.worldPhysics; syncIn0 = w.syncInNanos; step0 = w.stepNanos; syncOut0 = w.syncOutNanos }
                 threadCpu0 = threadCpu()
-                if (STAGES) { val st = DISimulationContainer.worldPhysics.bridge.world.state; st.dbgTimeOn = true; java.util.Arrays.fill(st.dbgTimeNs, 0L) }
+                val world = DISimulationContainer.worldPhysics.bridge.world
+                if (STAGES && !world.isRustEngine) {
+                    world.state.dbgTimeOn = true
+                    java.util.Arrays.fill(world.state.dbgTimeNs, 0L)
+                }
                 lastWindow = DISimulationContainer.simulationSystem.profiler.windowsClosed
                 if (JFR != null) recording = jdk.jfr.Recording(jdk.jfr.Configuration.getConfiguration("profile")).apply { start() }
                 waitUntilTick = maxOf(data.tickCounter + MEASURE, hashTick + 1)
@@ -227,6 +246,10 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 val cores = Runtime.getRuntime().availableProcessors()
                 val cpu = (processCpu() - cpu0) / 1e9 / wall / cores
                 val c = DISimulationContainer
+                println("PERFSYSTEM java=${System.getProperty("java.version")} os=${System.getProperty("os.name")} " +
+                    "cpu=$cores workers=${c.threadManager.executor.workerCount} render=$RENDER " +
+                    "gpu=${Gdx.gl.glGetString(com.badlogic.gdx.graphics.GL20.GL_RENDERER)} " +
+                    "ticks=$ticks windows=$windows seconds=$wall")
                 val names = arrayOf("LINKS", "NEURAL", "COLLIDE", "CELLS", "PHEROMONE", "ARRANGE(физика)", "WORLD_CMD",
                     "ORGANS", "USER_CMD", "LAST_CMD", "REBUILD", "RENDER", "TICK")
                 val phases = (0 until Phase.COUNT).joinToString(" ") { "${names[it]} %.2f".format(sums[it] / maxOf(1, windows) / 1000) }
@@ -237,12 +260,27 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 // Время процессора по потокам за замер — доля стенного времени (1.00 = поток занят весь замер).
                 val now = threadCpu()
                 val busy = now.entries.map { (name, t) -> name to (t - (threadCpu0[name] ?: 0L)) / 1e9 / wall }.filter { it.second > 0.01 }.sortedByDescending { it.second }
-                run { val w = DISimulationContainer.worldPhysics.bridge.world; val st = w.state; var awake = 0; var awakeT = 0; for (i in 0 until st.n) { if (st.cellDead[i] || st.invMass[i] == 0.0f) continue; awake++; if (st.cellGroup[i] != 0) awakeT++ }; println("PERFAWAKE не спят частиц мира физики $awake из ${st.n}, из них террейна $awakeT") }
                 println("PERFTHREADS " + busy.joinToString(" ") { "${it.first}=%.2f".format(it.second) })
-                println("PERFBLOCKS " + with(DISimulationContainer.worldPhysics.bridge.world.state) { describeBlocks() })
+                val world = c.worldPhysics.bridge.world
+                // У Rust на JVM только зеркало. В нём нет invMass, блоков и таймеров стадий.
+                if (!world.isRustEngine) {
+                    val st = world.state
+                    var awake = 0
+                    var awakeTerrain = 0
+                    for (i in 0 until st.n) {
+                        if (st.cellDead[i] || st.invMass[i] == 0.0f) continue
+                        awake++
+                        if (st.cellGroup[i] != 0) awakeTerrain++
+                    }
+                    println("PERFAWAKE не спят частиц мира физики $awake из ${st.n}, из них террейна $awakeTerrain")
+                    println("PERFBLOCKS " + st.describeBlocks())
+                }
                 if (hashTick >= 0) println("PERFHASH тик $hashTick хэш ${c.simulationSystem.hashWatchReport} буфер %016x".format(c.renderBufferManager.instanceHashValue))
                 run { val rt = Runtime.getRuntime(); System.gc(); println("PERFMEMORY куча занята %d МБ после сборки мусора, мир физики частиц ${DISimulationContainer.worldPhysics.bridge.world.particleCount}".format((rt.totalMemory() - rt.freeMemory()) / 1024 / 1024)) }
-                if (STAGES) { val ns = DISimulationContainer.worldPhysics.bridge.world.state.dbgTimeNs; println("PERFSTAGES " + ns.indices.filter { ns[it] > 0 }.joinToString(" ") { "$it:%.2f".format(ns[it] / 1e6 / ticks) }) }
+                if (STAGES && !world.isRustEngine) {
+                    val ns = world.state.dbgTimeNs
+                    println("PERFSTAGES " + ns.indices.filter { ns[it] > 0 }.joinToString(" ") { "$it:%.2f".format(ns[it] / 1e6 / ticks) })
+                }
                 exitCode = 0
                 Gdx.app.exit()
             }
@@ -250,6 +288,14 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
     }
 
     private fun genomeIndex(): Int {
+        if (GENOME == "@single") {
+            // Отдельный геном стенда без деления. Снимок сохраняет его вместе с миром.
+            val single = getEmptyGenome().copy(name = "Diagnostic", stageInstruction = listOf(GenomeStage()))
+            val baked = DIGenomeEditorContainer.genomeBaker.bake(single, single.name)
+            return DISimulationContainer.simulationSystem.betweenTicks {
+                DISimulationContainer.genomeManager.addSavedGenome(baked)
+            }
+        }
         val all = GenomeCatalog.all()
         val i = all.indexOfFirst { it == GENOME || it.endsWith("/$GENOME") }
         check(i >= 0) { "нет генома $GENOME среди ${all.take(40)}" }

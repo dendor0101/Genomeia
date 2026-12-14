@@ -189,6 +189,8 @@ class SimulationSystem(
 
         applyPeriodicStress()
 
+        threadManager.prepareCellStages(cellEntity.aliveList.size, particleEntity.aliveList.size)
+
         // --- Измерения ---
         profiler.measure(Phase.LINKS) { linkPhysicsSystem.iterateLinksInParallel() }
         profiler.measure(Phase.NEURAL) { neuralLinkManager.iterateInParallel() }

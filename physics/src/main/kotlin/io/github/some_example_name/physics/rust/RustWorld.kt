@@ -117,6 +117,10 @@ class RustWorld(template: BodyState, scale: WorldScale? = template.worldScale) :
 
     /** Прочитать снимок [data] в этот (пустой) мир. */
     fun read(data: ByteArray, material: String) { RustPhysics.worldSnapshotRead(handle, data, material) }
+    fun readSection(data: ByteArray, offset: Int, material: String): Int =
+        RustPhysics.worldSnapshotReadSection(handle, data, offset, material)
+    fun readStream(source: java.io.DataInputStream, maxSize: Int, material: String): ByteArray =
+        RustPhysics.worldSnapshotReadStream(handle, source, maxSize, material)
 
     // --- тела и свободные частицы ---
     fun removeBody(body: Int) { call(33, body) }

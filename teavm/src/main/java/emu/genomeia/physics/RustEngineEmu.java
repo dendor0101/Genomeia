@@ -10,6 +10,11 @@ import io.github.some_example_name.physics.rust.RustWorld;
 @Emulate(valueStr = "io.github.some_example_name.physics.RustEngine", updateCode = true)
 public class RustEngineEmu {
     @Emulate
+    public boolean tryReadSnapshot(RustWorld world, java.io.DataInput input, String material) {
+        throw new UnsupportedOperationException("в вебе нет физики на Rust");
+    }
+
+    @Emulate
     public void registerClose(Object owner, RustWorld world) {
     }
 

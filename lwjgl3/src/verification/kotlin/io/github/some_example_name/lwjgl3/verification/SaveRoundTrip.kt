@@ -11,6 +11,8 @@ import io.github.some_example_name.old.commands.GoSimulation
 import io.github.some_example_name.old.commands.PlayerCommand
 import io.github.some_example_name.old.core.DIGameGlobalContainer
 import io.github.some_example_name.old.core.DISimulationContainer
+import io.github.some_example_name.old.core.threads.SimulationLoop
+import io.github.some_example_name.old.core.threads.Threading
 import io.github.some_example_name.old.features.worldeditor.WorldEditorViewModel
 import io.github.some_example_name.old.game.MyGame
 import io.github.some_example_name.old.systems.genomics.library.GenomeCatalog
@@ -40,6 +42,18 @@ import kotlin.system.exitProcess
 fun main() {
     // Потоки и возможности JVM — как у лаунчера: без них мир считался бы в одном потоке.
     io.github.some_example_name.lwjgl3.DesktopPlatform.install()
+    // startWorld снимает паузу при открытии экрана. В этой проверке фиксируем мир
+    // после его создания или загрузки, до первого тика настоящего потока симуляции.
+    val desktopLoop = Threading.loopFactory
+    Threading.loopFactory = { data ->
+        val loop = desktopLoop(data)
+        object : SimulationLoop by loop {
+            override fun start(onStart: () -> Unit, tick: () -> Boolean) {
+                data.isPlay = false
+                loop.start(onStart, tick)
+            }
+        }
+    }
     val config = Lwjgl3ApplicationConfiguration().apply {
         setPreferencesConfig(java.nio.file.Files.createTempDirectory("genomeia-verification-").toString(), com.badlogic.gdx.Files.FileType.Absolute)
         setTitle("Genomeia — проверка сохранения мира")
@@ -99,21 +113,18 @@ private class SaveRoundTrip(private val game: MyGame) : ApplicationListener by g
             // Тем же маршрутом, что игрок: из меню в мир, из мира в меню, из меню в сохранённый мир.
             Step.START -> if (frames > 5 && foreignSlot != null) {
                 slot = foreignSlot
-                // На паузе, как в обычном сценарии: снимок после загрузки — ровно то, что в
-                // файле, а не на тик позже.
-                data.isPlay = false
                 DIGameGlobalContainer.navigationCommandsManager.performCommand(
                     GoSimulation(world = null, genomeName = null, savedWorld = foreignSlot)
                 )
                 next(Step.LOAD)
             } else if (frames > 5) {
                 DIGameGlobalContainer.navigationCommandsManager.performCommand(GoSimulation(world, null))
-                data.isPlay = true
                 data.maxSpeed = true
                 next(Step.SPAWN)
             }
 
             Step.SPAWN -> if (frames > 3) {
+                data.isPlay = true
                 val genomes = DISimulationContainer.genomeManager.genomes
                 // Только запечённые: у незапечённого генома арена нулевой ёмкости, и первая
                 // же клетка падает в addCell — это не про сохранение.

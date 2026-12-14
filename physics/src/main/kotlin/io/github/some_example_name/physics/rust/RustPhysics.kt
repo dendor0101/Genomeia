@@ -57,6 +57,8 @@ object RustPhysics {
 
     /** Прочитать снимок в новый мир (PhysicsWorld.read). */
     @JvmStatic external fun worldSnapshotRead(handle: Long, data: ByteArray, material: String)
+    @JvmStatic external fun worldSnapshotReadSection(handle: Long, data: ByteArray, offset: Int, material: String): Int
+    @JvmStatic external fun worldSnapshotReadStream(handle: Long, source: java.io.DataInputStream, maxSize: Int, material: String): ByteArray
 
     /** Свободная частица (PhysicsWorld.addFree); номер частицы. */
     @JvmStatic external fun worldAddFree(handle: Long, x: Float, y: Float, radius: Float, vx: Float, vy: Float,

@@ -110,12 +110,14 @@ internal class TissueIslandMeshes(private val materials:IntArray):Disposable {
     fun end(){val it=bodies.entries();while(it.hasNext()){val e=it.next();if(e.value.stamp!=stamp){e.value.dispose();it.remove()}}}
     fun field(target:OpticalTarget,input:GpuOpticalInput,state:OpticalState,footprint:EyepieceFootprint){
         smoothContour=state.settings.smoothContour
-        val gl=Gdx.gl30;gl.glDisable(GL_SCISSOR_TEST);gl.glDisable(GL_BLEND);gl.glDisable(GL_DEPTH_TEST)
+        val gl=Gdx.gl30;gl.glDisable(GL_SCISSOR_TEST);gl.glDisable(GL_BLEND)
+        gl.glEnable(GL_DEPTH_TEST);gl.glDepthFunc(GL_LESS)
         target.bind();fieldProgram.use();fieldProgram.texture("uLiveData",input.table.texture,6)
         fieldProgram.v2("uCam",state.camX.toFloat(),state.camY.toFloat());fieldProgram.v2("uSpan",(state.width*state.scale).toFloat(),(state.height*state.scale).toFloat())
         val crop=footprint.enabled && footprint.cropLayers
         if(crop)footprint.scissor(target.width,target.height)
         draw(fieldProgram)
+        gl.glDisable(GL_DEPTH_TEST)
         if(crop)gl.glDisable(GL_SCISSOR_TEST)
     }
     fun draw(program:OpticalProgram,vertices:Int=3){

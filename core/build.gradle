@@ -58,22 +58,13 @@ jar {
 //
 // Без git (архив исходников, CI без истории) — "unknown", сборка не падает.
 def buildInfoDir = layout.buildDirectory.dir('generated/buildInfo/kotlin')
-def buildInfoRoot = rootDir
+def git = rootProject.ext.buildGit
 tasks.register('generateBuildInfo') {
   outputs.dir(buildInfoDir)
   // Коммит меняется без изменения файлов проекта, поэтому задача идёт каждый раз;
   // это два вызова git, ~50 мс.
   outputs.upToDateWhen { false }
   doLast {
-    def git = { List<String> args ->
-      try {
-        def process = new ProcessBuilder(['git'] + args).directory(buildInfoRoot).redirectErrorStream(true).start()
-        def text = process.inputStream.getText('UTF-8').trim()
-        process.waitFor() == 0 ? text : null
-      } catch (Exception ignored) {
-        null
-      }
-    }
     def commit = git(['rev-parse', 'HEAD']) ?: 'unknown'
     def branch = git(['rev-parse', '--abbrev-ref', 'HEAD']) ?: 'unknown'
     // Только отслеживаемые файлы: новые неотслеживаемые (логи, записи стендов) сборку не меняют.

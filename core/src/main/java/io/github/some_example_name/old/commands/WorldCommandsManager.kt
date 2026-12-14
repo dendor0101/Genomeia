@@ -216,10 +216,24 @@ class WorldCommandsManager(
                             // она остаётся в теле пустышкой и ничего не растит
                             // (CellEntity.isDormantZygote). Новое тело на старом не помещается
                             // в арену организма — её размер фиксирован при рождении.
+                            //
+                            // ТОЧКА РОЖДЕНИЯ — ВНУТРИ МИРА (09.12, отчёт 8ad1b30419e9, Android, сборка ef550143: «Out of grid
+                            // bounds» в OrganismSpawner через ~1 ч после посадки, повтор на сборке игрока — все 3915 сверок
+                            // мира совпали). Точка деления считается от продюсера наружу, и у продюсера, прижатого к краю,
+                            // она лежит за краем — а сетка клетку за краем не принимает. Обычное деление этого не знает: дочь
+                            // ставится между родителем и точкой. Трогается только точка ЗА сеткой — её зигота встаёт
+                            // туда, куда её всё равно поставила бы рамка физики (clampToBounds: r от края). Точку внутри
+                            // сетки, даже ближе r к краю, не трогать: такие рождения шли и раньше (рамку ставит физика в
+                            // конце шага), и зажим их до r менял биты мира уже в эпохе 1 этой записи.
+                            // Условие — то же, что у сетки (GridManager.cellIndexOf по toInt()).
+                            val gw = gridManager.gridWidth; val gh = gridManager.gridHeight
+                            val ix = x.toInt(); val iy = y.toInt()
+                            val sx = if (ix < 0) radius else if (ix >= gw) gw - radius else x
+                            val sy = if (iy < 0) radius else if (iy >= gh) gh - radius else y
                             worldCommandLastBuffer.push(
                                 type = WorldCommandType.SPAWN_ORGANISM,
                                 ints = intArrayOf(organEntity.genomeIndex[ints[3]], ints[0], 0),
-                                floats = floatArrayOf(x, y, radius, floats[3], floats[4], floats[5], floats[6])
+                                floats = floatArrayOf(sx, sy, radius, floats[3], floats[4], floats[5], floats[6])
                             )
                             lastAddedCellIndexBuffer[threadId] = -1
                         } else if (isDivide) {

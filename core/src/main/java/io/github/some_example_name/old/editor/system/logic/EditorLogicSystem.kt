@@ -68,6 +68,10 @@ class EditorLogicSystem(
 
     init {
         commandEditorStackManager.bind(this)
+        // Связи для клеток, которые сдвинула правка (EditorBodyRelinker).
+        commandEditorStackManager.relinker = io.github.some_example_name.old.editor.system.EditorBodyRelinker(
+            cellReplay, particleEntity
+        ) { editorSimulationSystem.genomeStageInstruction }
     }
 
     fun bindToScreen(
@@ -234,6 +238,7 @@ class EditorLogicSystem(
             is SetEditorShowBoundary -> DIGenomeEditorContainer.editorRenderSystem.showBoundary = command.show
             is SetEditorShowNeuralLinks -> DIGenomeEditorContainer.editorRenderSystem.showNeuralLinks = command.show
             is SetEditorGenomeColors -> DIGenomeEditorContainer.editorRenderSystem.genomeColors = command.enabled
+            is SetEditorShowFinalStage -> DIGenomeEditorContainer.editorRenderSystem.showFinalStage = command.show
 
             // Редактор рисует только отладочным режимом без фильтра. Команды остались ради
             // старых .bug: в повторе они ничего не меняют — как и в игре теперь.
@@ -360,5 +365,7 @@ class EditorLogicSystem(
         DIGenomeEditorContainer.bodyExport.exportToFile()
 
         saveGenome(genome, genomeName)
+        // Теперь это свой файл: следующее сохранение под тем же именем — без вопроса (SaveGenomeDialog).
+        editorSimulationSystem.savedFileName = genomeName
     }
 }

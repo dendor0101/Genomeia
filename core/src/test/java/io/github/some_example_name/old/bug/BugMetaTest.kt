@@ -1,11 +1,44 @@
 package io.github.some_example_name.old.bug
 
+import com.badlogic.gdx.files.FileHandle
 import com.badlogic.gdx.utils.JsonReader
+import io.github.some_example_name.old.core.GameFilePaths
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlin.io.path.createTempFile
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class BugMetaTest {
+
+    @Test
+    fun chineseDescriptionSurvivesReportRewriteAndUploadMetadata() {
+        val file = createTempFile("report-zh", ".bug").toFile()
+        val previous = GameFilePaths.replaceFile
+        try {
+            // Так же, как DesktopFileProvider. На Windows renameTo не заменяет существующий файл.
+            GameFilePaths.replaceFile = { source, target ->
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+            val handle = FileHandle(file)
+            val manifest = mapOf("kind" to "report", "locale" to "zh-CN", "description" to "")
+            BugFile.write(file, listOf(BugFile.MANIFEST to BugFile.Content.Bytes(BugFile.formatManifest(manifest))))
+            val text = "细胞移动后有残影。\n神经连接错位了。"
+            BugReports.rewrite(handle, text, emptyList())
+            val entries = BugFile.readAll(file)
+            assertEquals(text, entries.getValue(BugFile.DESCRIPTION).toString(Charsets.UTF_8))
+            val summary = text.replace("\n", " / ")
+            assertEquals(summary, BugFile.parseManifest(entries.getValue(BugFile.MANIFEST))["description"])
+            val meta = JsonReader().parse(BugReports.meta(handle))
+            assertEquals(summary, meta.get("report").getString("description"))
+            assertEquals("zh-CN", meta.get("device").getString("locale"))
+        } finally {
+            GameFilePaths.replaceFile = previous
+            file.resolveSibling(file.name + ".tmp").delete()
+            file.delete()
+        }
+    }
 
     private val crashManifest = mapOf(
         "kind" to "crash",

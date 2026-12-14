@@ -38,7 +38,10 @@ internal object TissueIslandShaders {
             }
             vCenterLift=boundary==7?uMaterialRadius*.5:0.;
             vWorldPoint=p+uCam;vBary=vec3(0.);vBary[k]=1.;
-            gl_Position=vec4(p/uSpan*2.,0.,1.);
+            // При складке внешняя кайма не должна затирать середину клетки.
+            // Чем дальше от края, тем ближе фрагмент. Интерполяция аппаратная,
+            // без записи gl_FragDepth и дополнительных текстур.
+            gl_Position=vec4(p/uSpan*2.,-clamp(vRelief.y,0.,1.),1.);
         }
     """
     private const val surface="""
@@ -69,10 +72,11 @@ internal object TissueIslandShaders {
         out vec2 vUv;
         void main(){vUv=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(vUv*2.-1.,0.,1.);}
     """
-    fun templateFragment(original:String):String {
+    fun templateFragment(original:String, singleOutput:Boolean = false):String {
         val prefix=original.substring(0,original.indexOf("uniform float uTime,uLayer,uScale,uDensity,uDetailContrast;"))
-        return prefix+"""
-            in vec2 vUv;uniform float uLayer,uKind,uTileSize;layout(location=1) out vec4 outDye;
+        val output = if (singleOutput) "uniform bool uDyeOnly;" else "layout(location=1) out vec4 outDye;"
+        val slice = prefix+"""
+            in vec2 vUv;uniform float uLayer,uKind,uTileSize;$output
             uniform int uBakeCount;uniform float uBakeFirst;
             void bakeSlice(vec2 vUv,float uLayer,out vec4 result,out vec4 pigment){
                 vec2 p=vUv*5.6;float rough=dot(microtex(vUv*4.+uLayer*.17),vec3(.3,.5,.2));
@@ -101,6 +105,16 @@ internal object TissueIslandShaders {
                 }
                 result=vec4(material,rough,1.);pigment=vec4(dye,1.);
             }
+        """
+        // В меню все пять срезов отдельные. Не разворачиваем ветку объединения слоёв.
+        if (singleOutput) return slice+"""
+            void main(){
+                vec4 color,dye;
+                bakeSlice(vUv,uBakeFirst,color,dye);
+                outColor=uDyeOnly?dye:color;
+            }
+        """
+        return slice+"""
             void main(){
                 if(uBakeCount==1){bakeSlice(vUv,uBakeFirst,outColor,outDye);return;}
                 outColor=vec4(0.);outDye=vec4(0.);

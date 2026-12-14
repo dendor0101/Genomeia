@@ -29,6 +29,9 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+internal fun insidePlacementBounds(x: Float, y: Float, width: Int, height: Int) =
+    x > 0 && x < width && y > 0 && y < height
+
 internal fun ScreenCell.aliveIn(cells: CellEntity): Boolean =
     epoch == SessionJournal.epoch && index in cells.isAlive.indices && cells.isAliveAndSameGen(index, generation)
 
@@ -256,6 +259,12 @@ class UserCommandManager(
                     if (cmd.isLeftButton) {
                         if (canSpawnAt(cmd.x, cmd.y, grabbedParticleIndexTap) && insideLevelSpawnZone(cmd.x, cmd.y)) {
                             val genomeIndex = resolveGenomeIndex(cmd)
+                            // Старые записи стенда содержат Tap с индексом временного генома,
+                            // которого в каталоге повтора нет. Не подменять его другим организмом.
+                            if (isJournaled && BugReplay.isActive && genomeIndex !in genomeManager.genomes.indices) {
+                                BugReplay.missingGenome(SessionJournal.epoch, simulationData.tickCounter, genomeIndex)
+                                return
+                            }
                             val randomAngle = if (isEditor) 0f else 0f//MathUtils.random(0f, MathUtils.PI2)
                             val cellIndex = organismSpawner.spawn(
                                 genomeIndex = genomeIndex,
@@ -296,7 +305,7 @@ class UserCommandManager(
      */
     private fun canSpawnAt(x: Float, y: Float, picked: Int): Boolean {
         val onTerrain = picked != -1 && particleEntity.terrainCell[picked] != -1
-        return !onTerrain && x > 0 && x < gridManager.gridWidth && y > 0 && y < gridManager.gridHeight
+        return !onTerrain && insidePlacementBounds(x, y, gridManager.gridWidth, gridManager.gridHeight)
     }
 
     /**

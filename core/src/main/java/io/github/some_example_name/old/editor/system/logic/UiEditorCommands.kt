@@ -240,6 +240,13 @@ class SetEditorGenomeColors(val enabled: Boolean) : UiEditorCommands {
     override val detail get() = enabled.toString()
 }
 
+/** Галочка «Конечная стадия» в окне «Опции» редактора: показывать ли взрослое тело полупрозрачным. */
+@Serializable
+class SetEditorShowFinalStage(val show: Boolean) : UiEditorCommands {
+    override val name get() = "SetEditorShowFinalStage"
+    override val detail get() = show.toString()
+}
+
 /** Устарела: фильтров в редакторе больше нет. Осталась ради старых .bug, см. EditorLogicSystem. */
 @Serializable
 class SetEditorDebugFilter(val filter: io.github.some_example_name.render.DebugFilter) : UiEditorCommands {

@@ -544,6 +544,7 @@ class SimulationViewModel(
             }
 
             is SimulationIntent.AppPaused -> {
+                renderSystem.worldRenderer.invalidateCellCache()
                 wasPlayingBeforeAppPause = simulationData.isPlay
                 if (!BugReplay.isActive) simulationData.isPlay = false
                 // Приложение свёрнуто: воркерам разрешаем спать долго. Без этого каждый из
@@ -553,6 +554,7 @@ class SimulationViewModel(
             }
 
             is SimulationIntent.AppResumed -> {
+                renderSystem.worldRenderer.invalidateCellCache()
                 if (!BugReplay.isActive) simulationData.isPlay = wasPlayingBeforeAppPause
                 DISimulationContainer.threadManager.executor.setBackground(false)
             }

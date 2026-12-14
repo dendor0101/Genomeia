@@ -51,9 +51,9 @@ pub fn read_definition(input: &mut In, version: i32) -> BodyDefinition {
     let tri_b = input.ints(0);
     let tri_c = input.ints(0);
     let tri_rest_area2 = input.floats(0);
-    let bc = input.int() as usize;
+    let bc = input.count(4);
     let bone_clusters: Vec<Vec<i32>> = (0..bc).map(|_| input.ints(0)).collect();
-    let mc = input.int() as usize;
+    let mc = input.count(4);
     let muscle_clusters: Vec<Vec<i32>> = (0..mc).map(|_| input.ints(0)).collect();
     let scale = input.float();
     let (link_retire_start, link_retire_cells) = if version >= 7 { (input.ints(0), input.ints(0)) } else { (Vec::new(), Vec::new()) };
@@ -478,6 +478,11 @@ impl PhysicsWorld {
 
     /// `read`: снимок в НОВЫЙ мир с тем же материалом.
     pub fn read(&mut self, data: &[u8], material: &str) {
+        self.read_section(data, material);
+    }
+
+    /// За снимком могут идти поля игрового моста. Вернуть точную длину снимка.
+    pub fn read_section(&mut self, data: &[u8], material: &str) -> usize {
         assert!(self.state.n == 0, "снимок читается в новый мир");
         let mut input = In::new(data);
         assert!(input.int() == SNAPSHOT_MAGIC, "это не снимок мира физики");
@@ -502,7 +507,7 @@ impl PhysicsWorld {
         self.free_block_n = input.int() as usize;
         self.free_block_body = input.ints(4);
         self.free_block_start = input.ints(4);
-        self.free_slots = input.int() as usize;
+        self.free_slots = input.count(1);
         self.free_count = input.int();
         let mut stack = input.ints(0);
         self.free_stack_n = stack.len();
@@ -510,5 +515,6 @@ impl PhysicsWorld {
         self.free_stack = stack;
         self.free_live = input.booleans(self.free_slots);
         self.state.read_core(&mut input, version);
+        input.position()
     }
 }

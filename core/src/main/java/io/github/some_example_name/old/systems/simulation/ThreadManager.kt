@@ -9,6 +9,7 @@ import io.github.some_example_name.old.core.DISimulationContainer.totalChunks
 import io.github.some_example_name.old.core.PlatformTuning
 import io.github.some_example_name.old.core.WORKER_COUNT_OVERRIDE
 import io.github.some_example_name.old.core.WorldResizable
+import io.github.some_example_name.old.core.threads.SerialExecutor
 import io.github.some_example_name.old.core.threads.StageExecutor
 import io.github.some_example_name.old.core.threads.Threading
 
@@ -25,6 +26,20 @@ class ThreadManager(
      */
     var executor: StageExecutor = newExecutor()
         private set
+
+    // Для нескольких клеток пробуждение всего пула на связях, нейронах, столкновениях
+    // и клетках дороже самой работы. Размер пула не меняем: физика и отрисовка
+    // используют его независимо, большой мир получает все потоки с начала тика.
+    private val serial = SerialExecutor()
+    private var smallScene = false
+
+    internal fun prepareCellStages(cells: Int, particles: Int) {
+        smallScene = useSerialCellStages(cells, particles) && executor.workerCount > 1 &&
+            PlatformTuning.performanceCoreCount == 0 && !PlatformTuning.isMobile
+    }
+
+    @PublishedApi
+    internal val cellExecutor: StageExecutor get() = if (smallScene) serial else executor
 
     /**
      * Ключи порядка отложенных команд мира (см. WorkOrder): стадия выставляет буферу ключ
@@ -77,7 +92,7 @@ class ThreadManager(
 
         val order = workOrder
         val stage = order?.beginStage() ?: 0L
-        executor.runChunks(slots, stageId) { slot, _ ->
+        cellExecutor.runChunks(slots, stageId) { slot, _ ->
             val chunk = first + slot * 2
             val start = chunk * chunkSize
             val end = if (chunk == totalChunks - 1) gridSize else (chunk + 1) * chunkSize
@@ -122,7 +137,7 @@ class ThreadManager(
     ) {
         val order = workOrder
         val stage = order?.beginStage() ?: 0L
-        executor.runChunks(workCount, stageId) { work, workerId ->
+        cellExecutor.runChunks(workCount, stageId) { work, workerId ->
             // Буфер команд — по воркеру, а ключ — по работе: кто бы её ни взял, её команды
             // применятся на её месте (WorkOrder).
             order?.enter(workerId, stage, work)
@@ -161,9 +176,11 @@ class ThreadManager(
          *
          * availableProcessors() возвращает ЛОГИЧЕСКИЕ ядра, поэтому на машине с SMT он
          * вдвое завышает полезное число спинящих воркеров: два воркера на одном физическом
-         * ядре делят L1/L2 и отнимают такты друг у друга в спин-петле. Определить число
-         * физических ядер из JVM переносимо нельзя, поэтому оно задаётся константой
-         * WORKER_COUNT_OVERRIDE (0 — прежнее поведение).
+         * ядре делят L1/L2 и отнимают такты друг у друга в спин-петле. Оставляем
+         * один логический процессор для отрисовки и ограничиваем пул сверху.
+         * На 17 820 активных клетках при шести доступных ядрах пять потоков дали
+         * 138 UPS, а три — 104. Поэтому для малых сцен меняется только способ
+         * выполнения коротких стадий, без сокращения пула на всю игру.
          *
          * На мобильных та же проблема выглядит иначе: там availableProcessors() возвращает
          * все ядра всех кластеров, включая little, которые вдвое-втрое медленнее. Значение
@@ -174,11 +191,17 @@ class ThreadManager(
         fun workerCount(): Int {
             val hardware = when {
                 PlatformTuning.performanceCoreCount > 0 -> PlatformTuning.performanceCoreCount
-                WORKER_COUNT_OVERRIDE > 0 && !PlatformTuning.isMobile -> WORKER_COUNT_OVERRIDE
+                WORKER_COUNT_OVERRIDE > 0 && !PlatformTuning.isMobile ->
+                    desktopWorkers(Runtime.getRuntime().availableProcessors(), WORKER_COUNT_OVERRIDE)
                 else -> Runtime.getRuntime().availableProcessors()
             }
             return minOf(threadCount, hardware)
         }
+
+        internal fun desktopWorkers(logical: Int, limit: Int) = minOf(limit, (logical - 1).coerceAtLeast(1))
+
+        // Отдельный предел частиц оставляет параллельные столкновения на картах с обилием еды.
+        internal fun useSerialCellStages(cells: Int, particles: Int) = cells <= 16 && particles <= 1024
 
         /** Предупреждение «потоки не подключены» — один раз за процесс, а не на каждый вход в мир. */
         private var warnedSerial = false

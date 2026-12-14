@@ -9,7 +9,9 @@ import io.github.some_example_name.old.editor.system.logic.DivisionPlaces
 import io.github.some_example_name.old.editor.system.logic.ToEditorDataMapper
 import io.github.some_example_name.old.entities.ParticleEntity
 import io.github.some_example_name.old.systems.physics.GridManager
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet
 import kotlin.math.ceil
+import kotlin.math.sqrt
 
 class CellSearchManager(
     val cellReplay: CellReplay,
@@ -93,6 +95,34 @@ class CellSearchManager(
         }
 
         return if (isSort) result.filterNot { it == grabbedCellIndex } else result
+    }
+
+    /**
+     * Клетки, которые родятся ПОЗЖЕ следующего тика и перекроют дочь в ([x], [y]) радиуса [radius]: номер в геноме →
+     * длина связи. [getAllCloseNeighboursEditor] видит только текущий и следующий тик, а у клетки, рождённой позже,
+     * список связей посчитан, когда этой дочери ещё не было. Без этого пару не связывал никто: игрок, вставивший
+     * клетку в ранний тик, получал перекрытые клетки без связи (09.12, отчёт 79d2fb086fce: «cells will often not
+     * connect properly after dividing» — в теле 10 таких пар). Связь допишет в их деление DivideCellCommand.
+     *
+     * Позиции — из мира редактора (он их не двигает, см. CellReplay), состав по тикам — из записи. Клетка, рождённая
+     * позже и удалённая до последнего тика, не найдётся: в последнем тике её нет. Только по клику игрока, не на тик.
+     */
+    fun getLaterBornOverlaps(x: Float, y: Float, radius: Float): Map<Int, Float> {
+        val lastTick = cellReplay.getTickCount() - 1
+        if (nextStageTick >= lastTick) return emptyMap()
+        val bornByNext = IntOpenHashSet()
+        cellReplay.forEachInTick(currentTick) { _, _, genomeId, _, _, _ -> bornByNext.add(genomeId) }
+        cellReplay.forEachInTick(nextStageTick) { _, _, genomeId, _, _, _ -> bornByNext.add(genomeId) }
+        val result = LinkedHashMap<Int, Float>()
+        cellReplay.forEachInTick(lastTick) { _, index, genomeId, _, _, _ ->
+            if (genomeId in bornByNext) return@forEachInTick
+            val dx = particleEntity.x(index) - x
+            val dy = particleEntity.y(index) - y
+            val rr = particleEntity.radius[index] + radius
+            // То же условие, что у соседей в getAllCloseNeighboursEditor.
+            if (dx * dx + dy * dy <= rr * rr) result[genomeId] = sqrt(dx * dx + dy * dy)
+        }
+        return result
     }
 
 

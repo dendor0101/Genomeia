@@ -61,10 +61,15 @@ class TryActionManager(
         divide: Action
     ) {
         val genomeStageInstruction = editorSimulationSystem.genomeStageInstruction
+        // В старых записях между открытием диалога и подтверждением встречается GoToEnd.
+        // Не создаём команду отмены и не меняем другую клетку по устаревшему индексу.
+        val stage = genomeStageInstruction.getOrNull(currentTick) ?: return
+        val clickedCell = toEditorDataMapper.mapToEditorData(clickedIndex)
+        if (stage.cellActions[clickedCell.parentId]?.divide?.id != clickedCell.id) return
         commandEditorStackManager.executeCommand(
             command = ChangeDivideCommand(
                 currentTick = currentTick,
-                clickedCell = toEditorDataMapper.mapToEditorData(clickedIndex),
+                clickedCell = clickedCell,
                 divide = divide,
                 stageInstruction = genomeStageInstruction
             )
@@ -121,6 +126,12 @@ class TryActionManager(
                 newPoint = newDividedCellPosition,
                 stageInstruction = genomeStageInstruction,
                 currentTick = currentTick,
+                // И с клетками, которые родятся позже: связь им допишет команда (см. DivideCellCommand).
+                laterNeighbours = cellSearchManager.getLaterBornOverlaps(
+                    x = newDividedCellPosition.first,
+                    y = newDividedCellPosition.second,
+                    radius = radius
+                ),
             )
         )
 

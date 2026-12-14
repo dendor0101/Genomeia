@@ -56,15 +56,8 @@ class CameraControl(
 
     fun getInputMultiplexer(stage: Stage): InputMultiplexer {
         val multiplexer = InputMultiplexer()
-        multiplexer.addProcessor(stage)
-        multiplexer.addProcessor(
-            GestureDetector(
-                10f,
-                0.4f,
-                1.1f,
-                Float.MAX_VALUE,
-                this
-            ))
+        val gestures = GestureDetector(10f, 0.4f, 1.1f, Float.MAX_VALUE, this)
+        multiplexer.addProcessor(WorldGestureInput(stage, gestures))
         multiplexer.addProcessor(object : InputAdapter() {
             override fun scrolled(amountX: Float, amountY: Float): Boolean {
                 val zoomFactor = if (amountY > 0) 1.05f else 0.95f

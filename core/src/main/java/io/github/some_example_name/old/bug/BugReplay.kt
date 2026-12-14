@@ -85,6 +85,12 @@ object BugReplay {
 
     private var source: File? = null
     private var manifest: Map<String, String> = emptyMap()
+    /** Для съёмки исходного интерфейса на стенде, без смены платформы симуляции. */
+    val recordedPlatform: String? get() = manifest["platform"]
+
+    internal fun <T> divisionLinks(links: Map<Int, T>): Map<Int, T> =
+        if (isActive) replayDivisionLinks(links, manifest) else links
+
     private var started = false
 
     private var uiEntries: List<JournalEntry> = emptyList()
@@ -160,6 +166,9 @@ object BugReplay {
 
     /** Гнать мир на максимальной скорости — по умолчанию да: повтор нужен, а не просмотр. */
     private val fast = System.getProperty("genomeia.replaySpeed") != "recorded"
+    // Два повтора могут расходиться с игроком на одном тике, но по-разному.
+    // Для сравнения между воркерами выводим и фактические хэши после первого расхождения.
+    private val traceHashes = System.getProperty("genomeia.replayTraceHashes") == "1"
 
     // ==================== Подготовка ====================
 
@@ -309,7 +318,7 @@ object BugReplay {
     // ==================== Поток рендера: UI-команды ====================
 
     /** Каждый кадр, до отрисовки экрана. */
-    fun update() {
+    fun update(separateLastCommands: Boolean = false) {
         if (!isActive || !started || finished) return
         if (fileError != null) return finish()
         if (fast) DISimulationContainer.simulationData.maxSpeed = true
@@ -321,6 +330,8 @@ object BugReplay {
             cursor++
             inject(entry)
             lastProgressNanos = System.nanoTime()
+            // Стенд с кадрами повтора: последние правки редактора видны по отдельности.
+            if (separateLastCommands && uiEntries.size - cursor <= 3) break
             // После перехода экрану нужен кадр: show/resize и первая отрисовка.
             if (fileError != null || entry.command is NavigationCommands || entry.command is SimulationIntent.SaveWorld || System.nanoTime() > deadline) break
         }
@@ -533,6 +544,14 @@ object BugReplay {
         (DIGameGlobalContainer.game.screen as? ReplayTarget)?.onReplayFinished()
     }
 
+    /** Читать буфер кадра дорого. Стенду нужны лишь последние команды и конец мира. */
+    fun nearEndForCapture(): Boolean {
+        if (finished) return true
+        if (uiEntries.size - cursor > 3) return false
+        val tick = SessionJournal.simTick?.invoke() ?: return true
+        return SessionJournal.epoch == finalEpoch && tick >= finalTick - 40
+    }
+
     private fun progressLine(): String {
         val world = SessionJournal.simTick?.let { " · эпоха ${SessionJournal.epoch} тик ${it()}" } ?: ""
         val mismatch = if (firstMismatch != null) " · СОСТОЯНИЕ РАЗОШЛОСЬ" else " · хэшей сошлось $hashesOk"
@@ -609,6 +628,14 @@ object BugReplay {
     @PublishedApi
     internal fun consumeEntry(entry: JournalEntry) = consume(entry)
 
+    // Поток симуляции. Даже в короткой записи до первой сверки пропущенная
+    // посадка означает расхождение, а не успешный повтор или краш игрока.
+    internal fun missingGenome(epoch: Int, tick: Int, index: Int) {
+        if (firstMismatch == null) {
+            firstMismatch = "эпоха $epoch, тик $tick: в повторе нет генома с индексом $index"
+        }
+    }
+
     /**
      * Сверить хэш состояния мира с записанным в этом тике. При расхождении — какие части
      * мира разошлись (StateHash.partNames).
@@ -630,12 +657,13 @@ object BugReplay {
             }
             return
         }
+        if (traceHashes) println("REPLAY_HASH $epoch $tick ${Fnv.hex(expected.hash)} ${Fnv.hex(actual.hash)}")
         if (expected.hash == actual.hash) {
             hashesOk++
         } else if (firstMismatch == null) {
             val parts = StateHash.diff(names, expected.parts.toLongArray(), actual.parts)
             firstMismatch = "эпоха $epoch, тик $tick: разошлись ${parts.joinToString().ifEmpty { "?" }}"
-            println("[$TAG] СОСТОЯНИЕ МИРА РАЗОШЛОСЬ: $firstMismatch")
+            println("[$TAG] СОСТОЯНИЕ МИРА РАЗОШЛОСЬ: $firstMismatch, запись ${Fnv.hex(expected.hash)}, повтор ${Fnv.hex(actual.hash)}")
         }
     }
 

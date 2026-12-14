@@ -85,6 +85,19 @@ abstract class UndoRedoCommand(
     }
 
     /**
+     * Дописать к уже выполненной правке её следствие — связи для клеток, которые правка сдвинула
+     * (CommandEditorStackManager, BodyRelinker). Отмена вернёт геном до правки целиком, повтор — с дописанным:
+     * для игрока это одна правка. Только сразу после первого выполнения, пока живой геном — её результат.
+     */
+    fun amend(transform: (List<GenomeStage>) -> List<GenomeStage>) {
+        val after = after ?: throw IllegalStateException("amend() до первого redo()")
+        check(genomeStageInstruction == after) { "amend(): живой геном уже не результат этой правки" }
+        val amended = transform(after).toList()
+        this.after = amended
+        replaceWith(amended)
+    }
+
+    /**
      * Новый геном по текущему. [stages] — снимок, его менять нельзя: он же станет
      * состоянием для отмены.
      */

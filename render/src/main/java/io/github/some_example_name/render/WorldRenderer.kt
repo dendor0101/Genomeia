@@ -53,6 +53,10 @@ class WorldRenderer(
     private var tissue: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer? = null
     private var tissuePreview: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer? = null
 
+    /** Микроскоп на этом устройстве не собрался (неполный буфер кадра): хозяин рисует вместо него отладочный вид. */
+    var microscopeFailed = false
+        private set
+
     private val components = mutableListOf<RenderComponent>()
 
     /** Номер GL-контекста, под который созданы ресурсы, — см. [checkContext]. */
@@ -132,6 +136,7 @@ class WorldRenderer(
         }
 
     fun resize(width: Int, height: Int) {
+        invalidateCellCache()
         val safeW = width.coerceAtLeast(1)
         val safeH = height.coerceAtLeast(1)
 
@@ -160,7 +165,7 @@ class WorldRenderer(
         Gdx.app.log("WorldRenderer", "GL context recreated: rebuilding render resources")
 
         cellGeometry.recreateAfterContextLoss()
-        uploadedCells = null
+        invalidateCellCache()
         uploadedStatic = null
         staticSource = null
         components.forEach { it.contextLost() }
@@ -178,10 +183,22 @@ class WorldRenderer(
         tissuePreview = null
     }
 
+    /** Снимок может обновиться без вывода кадра. Его ByteBuffer переиспользуется,
+     * поэтому по одной ссылке нельзя узнать, что данные на GPU и в копии видимых тел устарели. */
+    fun invalidateCellCache() {
+        uploadedCells = null
+        cullSource = null
+    }
+
     fun render(frame: RenderFrame) {
         // GLFW может запросить кадр во время сворачивания окна с размером 0×0.
         val width = Gdx.graphics.backBufferWidth
-        if (width <= 0 || Gdx.graphics.backBufferHeight <= 0) return
+        if (width <= 0 || Gdx.graphics.backBufferHeight <= 0) {
+            // RenderSystem уже принял снимок. После паузы uploadCells может быть false,
+            // в то время как нейросвязи будут загружены из этого снимка заново.
+            invalidateCellCache()
+            return
+        }
         checkContext()
         if (frame.mode == RenderMode.NOSTALGIC && fbo == null) {
             fbo = createSceneFbo(currentWidth, currentHeight)
@@ -205,13 +222,29 @@ class WorldRenderer(
 
     private fun draw(frame: RenderFrame, scene: FrameBuffer?, output: FrameBuffer?, pixelWidth: Int) {
         if (frame.mode == RenderMode.TISSUE_MAP) {
-            uploadedCells=null // После микроскопа VBO обычного режима надо заполнить заново.
-            val renderer = if (output == null) {
-                tissue ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissue = it }
-            } else {
-                tissuePreview ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissuePreview = it }
+            invalidateCellCache()
+            if (microscopeFailed) return
+            // НЕ СОБРАЛСЯ — НЕ ПАДАТЬ. Буферы микроскопа (RGBA32F) рисуемы не везде: Firefox на Windows падал в мире
+            // «Frame buffer couldn't be constructed: incomplete attachment» (08.12.2026). Заранее это ловит
+            // PlatformTuning.microscopeSupported (по расширениям браузера); здесь — на случай причины, которую заранее
+            // не видно: кадр пропускается, со следующего хозяин рисует отладочный вид (см. [microscopeFailed]).
+            // try — раз на кадр, не во внутреннем цикле; libGDX при неполном буфере сам освобождает его и бросает.
+            try {
+                val renderer = if (output == null) {
+                    tissue ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissue = it }
+                } else {
+                    tissuePreview ?: io.github.some_example_name.render.microscope.TissueMicroscopeRenderer(opticalMaterials).also { tissuePreview = it }
+                }
+                renderer.render(frame, output, pixelWidth, output?.height ?: currentHeight)
+            } catch (e: Exception) {
+                // И нет файла оптики, и он испорчен — не только неполный буфер (MicroscopeUnavailable).
+                if (!io.github.some_example_name.render.microscope.MicroscopeUnavailable.matches(e)) throw e
+                microscopeFailed = true
+                runCatching { tissue?.dispose() }; tissue = null
+                runCatching { tissuePreview?.dispose() }; tissuePreview = null
+                FrameBuffer.unbind()
+                Gdx.app?.error("WorldRenderer", "микроскоп не собрался на этом устройстве (${e.message}) — дальше отладочный вид")
             }
-            renderer.render(frame, output, pixelWidth, output?.height ?: currentHeight)
             return
         }
         // Освобождаем карты и программы при выходе из микроскопа.
@@ -234,6 +267,8 @@ class WorldRenderer(
                 upload = visibleCells.changed || visible !== uploadedCells
                 cells = visible
             }
+        } else if (frame.uploadCells) {
+            cullSource = null
         }
         if (cells != null && upload) {
             cellGeometry.upload(cells)
@@ -300,7 +335,11 @@ class WorldRenderer(
         return drawn.remaining() / CellInstanceBuffer.STRUCT_SIZE
     }
 
-    private val visibleStatic = io.github.some_example_name.render.pack.VisibleCells()
+    // Android учитывает allocateDirect в лимите кучи. В fb95782f вторая копия
+    // рельефа требовала ещё 18 МБ даже при частично видимом мире.
+    private val visibleStatic = io.github.some_example_name.render.pack.VisibleCells(
+        maxCopyBytes = if (Gdx.app?.type == Application.ApplicationType.Android) 4 * 1024 * 1024 else Int.MAX_VALUE
+    )
     /** Буфер неподвижного слоя, из которого собран кадр, и что сейчас лежит в его VBO. */
     private var staticSource: ByteBuffer? = null
     private var uploadedStatic: ByteBuffer? = null

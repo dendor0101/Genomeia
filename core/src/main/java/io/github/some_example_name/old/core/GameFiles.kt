@@ -67,6 +67,20 @@ object GameFiles {
     /** Можно ли сохранить геном под именем [name] — без исключения, для диалога сохранения (см. [genomeFile]). */
     fun isValidGenomeName(name: String): Boolean = name.isNotEmpty() && GameFilePaths.isValidFileName("$name.genome")
 
+    /** Есть ли уже свой геном с именем [name]. Недопустимое имя — нет (файла под ним быть не может). */
+    fun genomeExists(name: String): Boolean = isValidGenomeName(name) && genomeFile(name).exists()
+
+    /**
+     * Свободное имя генома на основе [base]: «User genome», «User genome (2)»… — как у миров (MapNames.unique).
+     * Недопустимое [base] возвращается как есть: окно сохранения само погасит кнопки.
+     */
+    fun uniqueGenomeName(base: String): String {
+        if (!isValidGenomeName(base) || !genomeExists(base)) return base
+        var n = 2
+        while (genomeExists("$base ($n)")) n++
+        return "$base ($n)"
+    }
+
     private fun localDataRoot(): FileHandle {
         if (Gdx.app.type == Application.ApplicationType.Desktop) {
             // При открытии .map рабочий каталог задаёт проводник, а не игра.

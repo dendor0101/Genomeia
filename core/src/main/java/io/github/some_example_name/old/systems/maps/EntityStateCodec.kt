@@ -3,7 +3,6 @@ package io.github.some_example_name.old.systems.maps
 import io.github.some_example_name.old.entities.Entity
 import io.github.some_example_name.old.entities.EntityState
 import it.unimi.dsi.fastutil.ints.IntArrayList
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
@@ -21,26 +20,22 @@ private const val TYPE_BOOLEAN = 3
 private const val TYPE_BYTE = 4
 
 fun Entity.encodeState(): ByteArray {
+    val bytes = SnapshotBuffer()
+    encodeState(DataOutputStream(bytes))
+    return bytes.toByteArray()
+}
+
+internal fun Entity.encodeState(out: DataOutputStream) {
     // Пишутся слоты 0..lastId: дальше только запас ёмкости со значениями по умолчанию.
-    val writer = EntityStateWriter(slots = lastId + 1)
-    saveState(writer)
-    return writer.toByteArray()
+    saveState(EntityStateWriter(lastId + 1, out))
 }
 
 fun Entity.decodeState(bytes: ByteArray) {
     loadState(EntityStateReader(bytes))
 }
 
-private class EntityStateWriter(private val slots: Int) : EntityState {
-    private val bytes = ByteArrayOutputStream()
-    private val out = DataOutputStream(bytes)
-
+private class EntityStateWriter(private val slots: Int, private val out: DataOutputStream) : EntityState {
     override val isReading = false
-
-    fun toByteArray(): ByteArray {
-        out.flush()
-        return bytes.toByteArray()
-    }
 
     override fun ints(field: KProperty0<IntArray>, perSlot: Int) = writeInts(field.name, field.get(), slots * perSlot)
 

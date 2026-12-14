@@ -10,7 +10,6 @@ import com.badlogic.gdx.utils.Disposable
  * с исходной аналитической расфокусировкой: второй цепочки PSF не нужно. */
 internal class OpticalPassFusion(commands:List<OpticalPass>,private val sources:(Int,Boolean)->String):Disposable {
     private val raw=commands.first{it.stage=="layer-maps"&&it.blend!=null&&it.op=="draw"}
-    private val accumulation=commands.first{it.stage=="opd-accumulation"&&it.op=="draw"}
     private val compose=commands.first{it.stage=="total-optics"&&it.op=="draw"}
     private val pigment=commands.first{it.stage=="muscle-pigment"&&it.op=="draw"}
     private var composeProgram:OpticalProgram?=null
@@ -26,9 +25,15 @@ internal class OpticalPassFusion(commands:List<OpticalPass>,private val sources:
     }
     fun skip(c:OpticalPass)=c.stage=="muscle-pigment"
     private fun pigmentLayer(c:OpticalPass)=c.program==raw.program&&c.slice in 1..3
+    fun clearDye(){
+        // 34d2c5d7: цвет за движущимся телом. Не полагаемся на очистку
+        // временно присоединённого второго выхода вместе с накопителем оптики.
+        // У окраски свой FBO, здесь она у него единственный цветовой выход.
+        dye!!.clear()
+    }
     fun attach(c:OpticalPass,target:Int){
-        if(target!=raw.target&&target!=accumulation.target)return
-        val multiple=(c.op=="draw"&&pigmentLayer(c))||(c.op=="clear"&&target==accumulation.target)
+        if(target!=raw.target)return
+        val multiple=c.op=="draw"&&pigmentLayer(c)
         val gl=Gdx.gl30
         gl.glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT1,GL_TEXTURE_2D,if(multiple)dye!!.texture else 0,0)
         gl.glDrawBuffers(if(multiple)2 else 1,if(multiple)two else one)

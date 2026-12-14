@@ -136,6 +136,12 @@ impl BodyState {
                 let k = if d == 1.0 { keep } else { medium_keep(medium_drag, h_tick, d) };
                 vx[i] *= k;
                 vy[i] *= k;
+                // Как в FusedPasses: добавочное сопротивление видит среднюю скорость за тик.
+                if k < keep {
+                    let extra = keep - k;
+                    vx[i] += extra * self.tick_jitter_x[i];
+                    vy[i] += extra * self.tick_jitter_y[i];
+                }
             }
             if let Some(t) = tm.as_mut() {
                 momentum_external_at(i, px, py, vx, vy, inv, in_contact[i], &t.before_x, &t.before_y, &mut t.target_x, &mut t.target_y, &mut t.target_l, &mut t.blocked);

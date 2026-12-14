@@ -4,6 +4,7 @@ import com.badlogic.gdx.ApplicationListener;
 import com.badlogic.gdx.Gdx;
 import com.github.xpenatan.gdx.teavm.backends.web.WebApplicationConfiguration;
 import com.github.xpenatan.gdx.teavm.backends.web.WebApplication;
+import com.github.xpenatan.gdx.teavm.backends.web.assetloader.AssetInstance;
 
 import io.github.some_example_name.old.core.FormFactor;
 import io.github.some_example_name.old.bug.CrashHandler;
@@ -49,6 +50,7 @@ public class TeaVMLauncher {
         boolean touchUi = touch != null ? touch.equals("1") : !WebPage.hasFinePointer();
         FormFactor.INSTANCE.setWebTouch(touchUi);
         PlatformTuning.INSTANCE.setTouchUiOverride(touchUi);
+        PlatformTuning.INSTANCE.setMenuMicroscopeReady(WebShaderWarmup::ready);
         // Отправка отчёта о баге: двоичное тело своим fetch (Gdx.net браузера портит двоичные данные).
         HostServices.INSTANCE.setPostBytes((url, contentType, body, timeoutMs, done) -> {
             WebPage.postBytes(url, contentType, Int8Array.copyFromJavaArray(body), timeoutMs,
@@ -97,7 +99,7 @@ public class TeaVMLauncher {
                 restored[0]++;
             },
             error -> {
-                if (error != null) System.err.println("файлы игрока не загружены, сохранения не будет: " + error);
+                if (error != null) System.err.println("IndexedDB: файлы игрока не загружены, сохранения не будет: " + error);
                 else System.out.println("файлов игрока восстановлено: " + restored[0]);
                 dropSentCrashes();
                 afterStorage();
@@ -183,10 +185,15 @@ public class TeaVMLauncher {
         // Размер холста в настоящих пикселях экрана, а не в CSS: иначе на экранах с масштабом
         // 125–200% картинка и шрифты мылятся.
         config.usePhysicalPixels = true;
-        // FreeType в браузере — отдельный скрипт (gdx-freetype-teavm, scripts/freetype.js). Грузим
-        // его в предзагрузке, до MyGame.create: там из Rubik генерируются все шрифты игры.
-        config.preloadListener = assetLoader -> assetLoader.loadScript("freetype.js");
-        new WebApplication(new WebGame(new MyGame(new WebFileProvider(), null)), config) {
+        new WebApplication(new WebGame(new MyGame(new WebFileProvider(), null)), new GamePreloader(), config) {
+            @Override
+            protected void initGdxLibrary() {
+                // Штатная реализация бросает исключение уже при первом сетевом сбое.
+                addInitQueue();
+                GamePreloader.loadScript(AssetInstance.getLoaderInstance(), "gdx.wasm.js",
+                        this::subtractInitQueue, WebPage::loadFailed);
+            }
+
             // Исключение в кадре gdx-teavm ловит сам и останавливает игру — мимо CrashHandler.
             // Отчёт о падении отсюда; итог — в консоль, а оттуда на экран (startup-diag.js).
             @Override
@@ -223,7 +230,11 @@ public class TeaVMLauncher {
         public void create() {
             Gdx.files = new WebGameFiles(Gdx.files);
             Gdx.app.setApplicationLogger(new WebConsole.Logger());
-            Gdx.app.log("Web", "расширения WebGL2: " + WebGlExtensions.enable("canvas"));
+            String extensions = WebGlExtensions.enable("canvas");
+            Gdx.app.log("Web", "расширения WebGL2: " + extensions);
+            // Без EXT_color_buffer_float буферы микроскопа (RGBA32F) не рисуемы — мир вместо него в отладочном виде
+            // (08.12, Firefox на Windows падал в мире «incomplete attachment»). См. PlatformTuning.microscopeSupported.
+            PlatformTuning.INSTANCE.setMicroscopeSupported(extensions.contains("EXT_color_buffer_float"));
             LateAssets.INSTANCE.setSource(new WebLateAssets());
             game.create();
             WebTextInput.install();
@@ -244,7 +255,6 @@ public class TeaVMLauncher {
             if (++frames == 2) WebPage.loaded();
             game.render();
             WebTextInput.sync();
-            WebShaderWarmup.onFrame();
             if (crashSelfTest && frames == 120) throw new IllegalStateException("selftest=crash: проверка отчёта о падении в вебе");
         }
 

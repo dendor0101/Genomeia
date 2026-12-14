@@ -1,8 +1,52 @@
 package io.github.some_example_name.render.microscope
 
 import kotlin.test.*
+import io.github.some_example_name.render.RenderMode
 
 class MenuBackgroundBudgetTest {
+    @Test fun debugDuringWarmupDoesNotDisableTheMicroscope() {
+        var ready = false
+        val budget = MenuBackgroundBudget(microscopeReady = { ready })
+        assertEquals(RenderMode.DEBUG, budget.mode)
+        budget.prepareFrame()
+        repeat(180) { assertFalse(budget.shouldMeasure(1280, 720, true)) }
+        assertFalse(budget.decided)
+        budget.beginVisit()
+        ready = true
+        assertEquals(RenderMode.DEBUG, budget.mode)
+        budget.prepareFrame()
+        assertEquals(RenderMode.TISSUE_MAP, budget.mode)
+        budget.giveUp()
+        assertEquals(RenderMode.DEBUG, budget.mode)
+    }
+
+    @Test fun forcedDebugNeverStartsCompilation() {
+        val budget = MenuBackgroundBudget(forceDebug = true, microscopeReady = { error("unexpected compilation") })
+        budget.prepareFrame()
+        assertEquals(RenderMode.DEBUG, budget.mode)
+    }
+
+    @Test fun failedMicroscopeStaysOffAfterResizeAndNextVisit() {
+        val budget = MenuBackgroundBudget()
+        budget.giveUp()
+        budget.record(0.1)
+        budget.beginVisit()
+        repeat(100) { assertFalse(budget.shouldMeasure(1280, 720, true)) }
+        assertTrue(budget.useDebug)
+        assertTrue(budget.decided)
+    }
+
+    @Test fun onlyOpticsFailuresSwitchToDebug() {
+        assertTrue(MicroscopeUnavailable.matches(com.badlogic.gdx.utils.GdxRuntimeException(
+            "File not found: microscope/runtime/noise.rgba (Internal)")))
+        assertTrue(MicroscopeUnavailable.matches(IllegalStateException(
+            "Frame buffer couldn't be constructed: incomplete attachment")))
+        assertTrue(MicroscopeUnavailable.matches(IllegalStateException("Microscope shader #version 300 es")))
+        assertTrue(MicroscopeUnavailable.matches(java.io.IOException("noise.rgba.gz")))
+        assertFalse(MicroscopeUnavailable.matches(IllegalStateException("unexpected state")))
+        assertFalse(MicroscopeUnavailable.matches(com.badlogic.gdx.utils.GdxRuntimeException("File not found: fonts/x")))
+    }
+
     @Test fun mobileStartsInDebugAndNeverSamples() {
         val budget = MenuBackgroundBudget(forceDebug = true)
         repeat(2) { visit ->
