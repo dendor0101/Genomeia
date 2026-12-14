@@ -282,6 +282,14 @@ dependencies {
 }
 
 
+tasks.register('overlaySnapshotCheck', JavaExec) {
+  group = 'verification'
+  description = 'Проверяет совпадение клеток и нейросвязей после пропущенного кадра окна'
+  classpath = sourceSets.verification.runtimeClasspath
+  mainClass = 'io.github.some_example_name.lwjgl3.verification.OverlaySnapshotCheckKt'
+  workingDir = rootProject.projectDir
+}
+
 // Регрессия рецепта мира: gradlew :lwjgl3:worldSpecCheck
 // Ненулевой код, если карта по WorldSpec разошлась с картой редактора.
 tasks.register('worldSpecCheck', JavaExec) {

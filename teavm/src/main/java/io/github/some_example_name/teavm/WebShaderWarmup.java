@@ -1,75 +1,58 @@
 package io.github.some_example_name.teavm;
 
-import io.github.some_example_name.render.components.DebugRenderer;
+import io.github.some_example_name.old.core.PlatformTuning;
+import io.github.some_example_name.render.microscope.MenuOpticalShaders;
 import java.util.List;
 import kotlin.Pair;
 import org.teavm.jso.JSBody;
 
-/**
- * ШЕЙДЕРЫ КЛЕТОК — СОБРАТЬ ЗАРАНЕЕ, В ФОНЕ.
- *
- * ЗАЧЕМ. Первое открытие вкладки встроенных геномов останавливало игру на ~1.4 с даже на быстром
- * ПК (08.12, жалоба автора «долго открывает раздел с геномами первый раз»): профиль — 2.4 с из
- * них браузер ждал сборки шейдеров DebugRenderer (getProgramParameter после linkProgram: общий
- * файл клеток 44 КБ) и ещё 0.8 с — checkFramebufferStatus. В WebGL сборка идёт в процессе GPU, а
- * JS ждёт её на первом же вопросе о результате.
- *
- * КАК. Через ~1.5 с после старта, пока игрок смотрит меню, те же тексты программ
- * (DebugRenderer.programSources — побайтно то, что потом соберёт игра) отдаются браузеру с
- * KHR_parallel_shader_compile: сборка идёт в его фоновых потоках, о результате никто не
- * спрашивает до её конца. Браузер кэширует собранные программы по тексту, и когда игра потом
- * собирает те же шейдеры, ответ уже готов. Без расширения ничего не делаем: тогда сборка заняла бы
- * процесс GPU и подвесила бы меню. Готовые пробные программы удаляются (poll раз в кадр).
- *
- * ЗАМЕР 08.12 (Chrome, Windows, RTX 5070, чистый профиль, пары подряд): первое открытие
- * «Встроенных» — пауза 2.2 / 2.5 / 2.7 / 5.0 с без заготовки → 0.84 / 0.83 / 0.84 с с ней (одна
- * пара 2.0 с). Остаток — checkFramebufferStatus ~0.9 с: на Windows ANGLE собирает варианты
- * шейдеров под DirectX при первом рисовании, простой сборкой их заранее не получить.
- */
+/** Меню сначала само рисует Debug. Работаем только в кадрах меню, без задержки запуска игры. */
 final class WebShaderWarmup {
-    private WebShaderWarmup() {
-    }
+    private WebShaderWarmup() {}
 
-    private static final int START_FRAME = 90;
-    private static int frame;
+    private static int frames;
+    private static List<Pair<String, String>> sources;
+    private static int next;
+    private static boolean failed;
+    private static boolean done;
 
-    /** Раз в кадр из WebGame.render. */
-    static void onFrame() {
-        frame++;
-        if (frame == START_FRAME) start();
-        else if (frame > START_FRAME) poll();
-    }
-
-    private static void start() {
-        List<Pair<String, String>> sources;
-        try {
-            sources = DebugRenderer.Companion.programSources();
-        } catch (RuntimeException e) {
-            System.err.println("WebShaderWarmup: нет текстов шейдеров: " + e);
-            return;
+    static boolean ready() {
+        if (done || failed) return done;
+        if (++frames < 10) return false;
+        if (sources == null) {
+            if (!PlatformTuning.INSTANCE.getMicroscopeSupported() || !available()) return stop();
+            try {
+                sources = MenuOpticalShaders.INSTANCE.sources();
+            } catch (RuntimeException e) {
+                System.err.println("Menu microscope: " + e);
+                return stop();
+            }
         }
-        int started = 0;
-        for (Pair<String, String> program : sources) {
-            if (warm(program.getFirst(), program.getSecond())) started++;
+        int status = poll();
+        if (status < 0) return stop();
+        if (status == 0) return false;
+        if (next == sources.size()) {
+            sources = null;
+            done = true;
+            return true;
         }
-        System.out.println("WebShaderWarmup: в фоне собирается программ: " + started + " из " + sources.size());
+        Pair<String, String> program = sources.get(next++);
+        if (!start(program.getFirst(), program.getSecond())) return stop();
+        return false;
     }
 
-    @JSBody(params = {"vs", "fs"}, script = ""
-        + "var c = document.getElementById('canvas'); var gl = c && c.getContext('webgl2'); if (!gl) return false;"
-        + "var ext = gl.getExtension('KHR_parallel_shader_compile'); if (!ext) return false;"
-        + "function sh(type, src) { var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; }"
-        + "var v = sh(gl.VERTEX_SHADER, vs), f = sh(gl.FRAGMENT_SHADER, fs), p = gl.createProgram();"
-        + "gl.attachShader(p, v); gl.attachShader(p, f); gl.linkProgram(p);"
-        + "(window.__genomeiaWarm = window.__genomeiaWarm || []).push({gl: gl, ext: ext, p: p, v: v, f: f});"
-        + "return true;")
-    private static native boolean warm(String vertex, String fragment);
+    private static boolean stop() {
+        failed = true;
+        sources = null;
+        return false;
+    }
 
-    @JSBody(script = ""
-        + "var list = window.__genomeiaWarm; if (!list || !list.length) return;"
-        + "window.__genomeiaWarm = list.filter(function (w) {"
-        + "  if (!w.gl.getProgramParameter(w.p, w.ext.COMPLETION_STATUS_KHR)) return true;"
-        + "  w.gl.deleteProgram(w.p); w.gl.deleteShader(w.v); w.gl.deleteShader(w.f); return false;"
-        + "});")
-    private static native void poll();
+    @JSBody(script = "return !!window.genomeiaMenuWarmup && window.genomeiaMenuWarmup.available();")
+    private static native boolean available();
+
+    @JSBody(params = {"vs", "fs"}, script = "return window.genomeiaMenuWarmup.start(vs, fs);")
+    private static native boolean start(String vs, String fs);
+
+    @JSBody(script = "return window.genomeiaMenuWarmup.poll();")
+    private static native int poll();
 }

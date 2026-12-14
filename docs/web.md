@@ -9,7 +9,7 @@
 
 ```
 gradlew :teavm:buildRelease        # teavm/build/dist/webapp — WebAssembly, для игроков
-gradlew :teavm:webZip              # teavm/build/genomeia-web.zip — архив для itch.io (index.html в корне)
+gradlew :teavm:clean :teavm:webZip # teavm/build/genomeia-web.zip — архив для itch.io без ресурсов старых сборок
 gradlew :teavm:runRelease          # сборка и Jetty на http://localhost:8080/
 gradlew :teavm:buildDebug          # отладочный wasm: имена методов в стеке
 gradlew :teavm:buildRelease -Pjs   # JavaScript вместо wasm — только для отладки, НЕ побитово (см. ниже)
@@ -18,6 +18,18 @@ gradlew :teavm:buildRelease -Pnames # релиз с именами функци�
 ```
 
 Готовую папку можно отдать любым статическим сервером, например `jwebserver -d teavm/build/dist/webapp -p 8092`.
+
+## Фон меню
+
+В браузере меню открывается в Debug. После первых кадров `WebShaderWarmup` по одной передаёт
+тяжёлые программы микроскопа в WebGL. Скрипт `menu-warmup.js` опрашивает `COMPLETION_STATUS_KHR`
+и читает результат компоновки только после готовности. После успешной подготовки меню переходит
+на микроскоп с обычной проверкой времени кадра. Без расширения, при сбое или тайм-ауте остаётся
+Debug. Выбор шейдера в самой симуляции от этого не меняется.
+
+Для проверки очереди запустить `node teavm/src/test/web/menu-warmup.cjs`. В новом профиле
+браузера проверить первый кадр, работу кнопок до смены фона и переход на микроскоп.
+Повторный запуск в том же профиле может использовать кэш уже скомпилированных шейдеров.
 
 ## Выкладка на свой сервер (https://199.189.252.141/play/)
 

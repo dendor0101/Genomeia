@@ -8,7 +8,7 @@ import com.badlogic.gdx.utils.Disposable
 import com.badlogic.gdx.utils.JsonReader
 import kotlin.math.ceil
 
-internal class OpticalPipeline:Disposable {
+internal class OpticalPipeline(private val webMenu: Boolean = false):Disposable {
     private val directory=Gdx.files.internal("microscope/runtime")
     internal val document=JsonReader().parse(directory.child("pipeline.json"))
     var width=document.getInt("width");private set
@@ -85,10 +85,7 @@ internal class OpticalPipeline:Disposable {
     private fun bytesPerPixel(t:Int)=when(t){GL_UNSIGNED_BYTE->4;36193,GL_HALF_FLOAT->8;GL_FLOAT->16;else->-1}
     private fun type(t:Int)=if(t==36193)GL_HALF_FLOAT else t
     private fun format(t:Int)=if(t==GL_FLOAT)GL_RGBA32F else if(t==GL_HALF_FLOAT)GL_RGBA16F else GL_RGBA8
-    private fun shaderSource(index:Int,vertex:Boolean):String {
-        val spec=document.get("programs").get(index);val kind=if(vertex)"vertex" else "fragment"
-        return Gdx.files.internal(spec.getString(kind+"File")).readString("UTF-8")
-    }
+    private fun shaderSource(index:Int,vertex:Boolean) = document.shaderSource(index,vertex)
     private var outputFramebuffer = 0
     private fun bind(index:Int){
         val gl=Gdx.gl30
@@ -135,7 +132,7 @@ internal class OpticalPipeline:Disposable {
                 return
             }
         }
-        if(tissueIslands==null)tissueIslands=TissueMaterialAtlas(commands,::shaderSource)
+        if(tissueIslands==null)tissueIslands=TissueMaterialAtlas(commands,::shaderSource,webMenu && live.settings.tissueLayers == 3)
         resize(live.width,live.height,live.settings.layerScale,live.settings.halfGeometry)
 
         run {
@@ -180,7 +177,6 @@ internal class OpticalPipeline:Disposable {
             val target=if(contourDraw)accumulationCommand.target else cmd.target
             val sharedRaw=cmd.op=="draw"&&cmd.stage=="layer-maps"&&instanced
             if(sharedRaw){
-                if(tissueIslands==null)tissueIslands=TissueMaterialAtlas(commands,::shaderSource)
                 tissueIslands!!.prepare(textures[cmd.units.first{it[0]==0}[1]],textures[cmd.units.first{it[0]==1}[1]],islands.materialMask,tissueLayers)
             }
             if(lowTarget){focusTiers!!.bind(target,cmd.op=="draw"&&cmd.stage=="layer-maps"&&instanced&&cmd.slice in 1..3)}else{bind(target);fusion?.attach(cmd,target)}

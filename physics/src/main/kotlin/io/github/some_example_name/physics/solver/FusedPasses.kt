@@ -90,6 +90,16 @@ internal fun BodyState.velocityAfterRange(from: Int, to: Int, lastStep: Boolean,
             val d = dragScale[i]
             val k = if (d == 1.0f) keep else mediumKeep(hTick, d)
             vx[i] *= k; vy[i] *= k
+            // 7f942a5c. Зажатая еда дрожит в противофазе клеткам. Общая часть
+            // сопротивления гасит дрожь у всех одинаково. Если усилить её только
+            // у еды, последний подшаг каждый тик толкает всю группу в одну сторону.
+            // Добавочное сопротивление действует на среднюю скорость за тик:
+            // k * (v - jitter) + keep * jitter. См. TickMotion.
+            if (k < keep) {
+                val extra = keep - k
+                vx[i] += extra * tickJitterX[i]
+                vy[i] += extra * tickJitterY[i]
+            }
         }
         // Потолок — после учёта внешнего импульса: срез скорости одной частицы — не сила среды,
         // и учёт возвращает срезанный импульс организму целиком. Раньше срез шёл во внешнее, и

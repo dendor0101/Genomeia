@@ -50,6 +50,7 @@ public class TeaVMLauncher {
         boolean touchUi = touch != null ? touch.equals("1") : !WebPage.hasFinePointer();
         FormFactor.INSTANCE.setWebTouch(touchUi);
         PlatformTuning.INSTANCE.setTouchUiOverride(touchUi);
+        PlatformTuning.INSTANCE.setMenuMicroscopeReady(WebShaderWarmup::ready);
         // Отправка отчёта о баге: двоичное тело своим fetch (Gdx.net браузера портит двоичные данные).
         HostServices.INSTANCE.setPostBytes((url, contentType, body, timeoutMs, done) -> {
             WebPage.postBytes(url, contentType, Int8Array.copyFromJavaArray(body), timeoutMs,
@@ -254,7 +255,6 @@ public class TeaVMLauncher {
             if (++frames == 2) WebPage.loaded();
             game.render();
             WebTextInput.sync();
-            WebShaderWarmup.onFrame();
             if (crashSelfTest && frames == 120) throw new IllegalStateException("selftest=crash: проверка отчёта о падении в вебе");
         }
 

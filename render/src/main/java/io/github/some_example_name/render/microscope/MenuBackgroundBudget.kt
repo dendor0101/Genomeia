@@ -3,8 +3,16 @@ package io.github.some_example_name.render.microscope
 import io.github.some_example_name.render.RenderMode
 
 /** Только выбор оформления меню; не участвует в тиках мира или настройках игрока. */
-class MenuBackgroundBudget(forceDebug: Boolean = false) {
-    val mode get() = if (useDebug) RenderMode.DEBUG else RenderMode.TISSUE_MAP
+class MenuBackgroundBudget(
+    forceDebug: Boolean = false,
+    private var microscopeReady: (() -> Boolean)? = null
+) {
+    val mode get() = if (useDebug || microscopeReady != null) RenderMode.DEBUG else RenderMode.TISSUE_MAP
+
+    /** Один шаг фоновой компиляции на кадр меню, независимо от числа чтений mode. */
+    fun prepareFrame() {
+        if (!useDebug && microscopeReady?.invoke() == true) microscopeReady = null
+    }
     var useDebug = forceDebug
         private set
     var medianMillis = 0.0
@@ -26,7 +34,7 @@ class MenuBackgroundBudget(forceDebug: Boolean = false) {
     fun beginVisit() { frames = 0 }
 
     fun shouldMeasure(width: Int, height: Int, ready: Boolean): Boolean {
-        if (useDebug || !ready || width <= 0 || height <= 0) return false
+        if (mode == RenderMode.DEBUG || !ready || width <= 0 || height <= 0) return false
         val area = width.toLong() * height
         if (pixels != area) {
             pixels = area

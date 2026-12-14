@@ -336,14 +336,27 @@
 
   // ChromeOS, 94be86b4 и 9a3c2b21. В 32-битной вкладке может не найтись
   // адресного пространства для линейной памяти с обычным потолком TeaVM 2 ГиБ.
-  // Одна попытка с меньшим потолком только при отказе конструктора, до main.
+  // У 8fa31899 отказала и попытка с 512 МиБ. Подбираем память до повторной
+  // загрузки модуля, чтобы не скачивать и не компилировать его для каждого лимита.
   window.genomeiaLoadWasm = function (path) {
+    function allocationFailed(e) {
+      return e instanceof RangeError && /WebAssembly\.Memory\(\): could not allocate memory/.test(e.message);
+    }
     return TeaVM.wasmGC.load(path).catch(function (error) {
-      if (!(error instanceof RangeError) || !/WebAssembly\.Memory\(\): could not allocate memory/.test(error.message)) {
-        throw error;
+      if (!allocationFailed(error)) throw error;
+      for (var mib = 512; mib >= 128; mib /= 2) {
+        (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push('Wasm memory: retry, max ' + mib + ' MiB');
+        var memory;
+        try {
+          // Страница Wasm равна 64 КиБ. Начальные 4 МиБ покрывают минимум app.wasm,
+          // совместимость импорта проверяет wasm.cjs на настоящей сборке.
+          memory = new WebAssembly.Memory({ initial: 64, maximum: mib * 16 });
+        } catch (e) {
+          if (!allocationFailed(e) || mib === 128) throw e;
+          continue;
+        }
+        return TeaVM.wasmGC.load(path, { memory: { external: memory, maxSize: mib * 1024 * 1024 } });
       }
-      (window.__genomeiaLoadNotes = window.__genomeiaLoadNotes || []).push('Wasm memory: retry, max 512 MiB');
-      return TeaVM.wasmGC.load(path, { memory: { maxSize: 512 * 1024 * 1024 } });
     });
   };
 

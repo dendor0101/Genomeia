@@ -8,7 +8,7 @@ import io.github.some_example_name.render.RenderFrame
 import kotlin.math.*
 
 /** Рендер живого снимка: ткань, оптика и камера микроскопа. */
-class TissueMicroscopeRenderer(private val materials:IntArray):Disposable {
+class TissueMicroscopeRenderer(private val materials:IntArray, private val webMenu: Boolean = false):Disposable {
     private var graph:OpticalPipeline?=null
     private var source:LiveOpticalScene?=null
     private var state:OpticalState?=null
@@ -19,7 +19,7 @@ class TissueMicroscopeRenderer(private val materials:IntArray):Disposable {
     private var springs:TissueSpringOverlay?=null
     private var previousTime=Float.NaN
     fun render(frame:RenderFrame,output:FrameBuffer?,width:Int,height:Int){
-        if(graph==null){graph=OpticalPipeline();state=OpticalState(graph!!,settings);source=LiveOpticalScene(materials)
+        if(graph==null){graph=OpticalPipeline(webMenu);state=OpticalState(graph!!,settings);source=LiveOpticalScene(materials)
             Gdx.app.log("TissueMicroscope","GL_RENDERER=${Gdx.gl.glGetString(com.badlogic.gdx.graphics.GL20.GL_RENDERER)}")}
         val desired=frame.opticalSettings
         if(desired!=null&&desired!==settings){settings=desired;state=OpticalState(graph!!,settings);focus.reset();oldX=Double.NaN;oldScale=Double.NaN;previousTime=Float.NaN;still.invalidate()}

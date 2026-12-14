@@ -1,8 +1,31 @@
 package io.github.some_example_name.render.microscope
 
 import kotlin.test.*
+import io.github.some_example_name.render.RenderMode
 
 class MenuBackgroundBudgetTest {
+    @Test fun debugDuringWarmupDoesNotDisableTheMicroscope() {
+        var ready = false
+        val budget = MenuBackgroundBudget(microscopeReady = { ready })
+        assertEquals(RenderMode.DEBUG, budget.mode)
+        budget.prepareFrame()
+        repeat(180) { assertFalse(budget.shouldMeasure(1280, 720, true)) }
+        assertFalse(budget.decided)
+        budget.beginVisit()
+        ready = true
+        assertEquals(RenderMode.DEBUG, budget.mode)
+        budget.prepareFrame()
+        assertEquals(RenderMode.TISSUE_MAP, budget.mode)
+        budget.giveUp()
+        assertEquals(RenderMode.DEBUG, budget.mode)
+    }
+
+    @Test fun forcedDebugNeverStartsCompilation() {
+        val budget = MenuBackgroundBudget(forceDebug = true, microscopeReady = { error("unexpected compilation") })
+        budget.prepareFrame()
+        assertEquals(RenderMode.DEBUG, budget.mode)
+    }
+
     @Test fun failedMicroscopeStaysOffAfterResizeAndNextVisit() {
         val budget = MenuBackgroundBudget()
         budget.giveUp()

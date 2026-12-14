@@ -259,6 +259,12 @@ class UserCommandManager(
                     if (cmd.isLeftButton) {
                         if (canSpawnAt(cmd.x, cmd.y, grabbedParticleIndexTap) && insideLevelSpawnZone(cmd.x, cmd.y)) {
                             val genomeIndex = resolveGenomeIndex(cmd)
+                            // Старые записи стенда содержат Tap с индексом временного генома,
+                            // которого в каталоге повтора нет. Не подменять его другим организмом.
+                            if (isJournaled && BugReplay.isActive && genomeIndex !in genomeManager.genomes.indices) {
+                                BugReplay.missingGenome(SessionJournal.epoch, simulationData.tickCounter, genomeIndex)
+                                return
+                            }
                             val randomAngle = if (isEditor) 0f else 0f//MathUtils.random(0f, MathUtils.PI2)
                             val cellIndex = organismSpawner.spawn(
                                 genomeIndex = genomeIndex,

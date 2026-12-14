@@ -55,6 +55,9 @@ object PlatformTuning {
     @Volatile
     var microscopeSupported: Boolean = true
 
+    /** Только фон меню. Веб отдаёт тяжёлые программы драйверу между кадрами. */
+    var menuMicroscopeReady: (() -> Boolean)? = null
+
     /**
      * Свободная память кучи, байт: для оценок вида (микроскоп на большой карте). Ставит :threads (Threads.install) —
      * ПК, Android, iOS; в браузере Runtime.maxMemory нет (TeaVM), там без ограничения.

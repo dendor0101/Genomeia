@@ -243,6 +243,7 @@ public class TeaVMBuilder {
                 java.nio.charset.StandardCharsets.UTF_8);
             String loading = new String(java.nio.file.Files.readAllBytes(new File("src/main/web/loading.js").toPath()),
                 java.nio.charset.StandardCharsets.UTF_8);
+            String warmup = java.nio.file.Files.readString(new File("src/main/web/menu-warmup.js").toPath());
             // Кодировка — первой строкой: браузер ищет её только в первом килобайте, а meta charset
             // шаблона gdx-teavm после наших скриптов оказывался на ~32-м (тексты загрузки —
             // кракозябрами, если сервер не назвал кодировку, 08.12).
@@ -250,7 +251,8 @@ public class TeaVMBuilder {
                 + "        <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no\">\n"
                 + "        <style>#canvas { touch-action: none; }</style>\n"
                 + "        <script>\n" + buildInfoScript(wasmSize) + loadingTextScript() + loading + "        </script>\n"
-                + "        <script>\n" + diag + "        </script>\n        ";
+                + "        <script>\n" + diag + "        </script>\n"
+                + "        <script>\n" + warmup + "        </script>\n        ";
             int at = html.indexOf("<title>");
             if (at < 0) throw new IllegalStateException("в index.html нет <title> — некуда вставить viewport");
             html = html.substring(0, at) + head + html.substring(at);

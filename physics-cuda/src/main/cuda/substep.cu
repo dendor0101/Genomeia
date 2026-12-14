@@ -587,6 +587,12 @@ extern "C" __global__ void velocity_end(int last, int onlyTouched) {
                 if (k < 0.0f) k = 0.0f;
             }
             V.vx[i] = __fmul_rn(V.vx[i], k); V.vy[i] = __fmul_rn(V.vy[i], k);
+            // Match velocityAfterRange: extra drag acts on the mean velocity over the tick.
+            if (k < W.keep) {
+                const float extra = __fsub_rn(W.keep, k);
+                V.vx[i] = __fadd_rn(V.vx[i], __fmul_rn(extra, W.jitterX[i]));
+                V.vy[i] = __fadd_rn(V.vy[i], __fmul_rn(extra, W.jitterY[i]));
+            }
         }
         if (V.tmOn) momentumExternal(i, V);
         if (V.clampOn) clampOne(i, V, &peak, &hits);

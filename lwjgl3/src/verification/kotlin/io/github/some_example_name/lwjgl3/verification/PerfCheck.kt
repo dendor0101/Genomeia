@@ -205,7 +205,8 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 step = 2
             }
             STEP_SAVE -> {
-                println("PERFBLOCKS " + with(DISimulationContainer.worldPhysics.bridge.world.state) { describeBlocks() })
+                val world = DISimulationContainer.worldPhysics.bridge.world
+                if (!world.isRustEngine) println("PERFBLOCKS " + world.state.describeBlocks())
                 DISimulationContainer.renderSystem.requestPreview(MapSave.PREVIEW_SIZE) { preview ->
                     savedSlot = DISimulationContainer.mapSave.save(SNAPSHOT, spec, preview)
                 }
@@ -229,7 +230,11 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 tick0 = data.tickCounter; wall0 = System.nanoTime(); cpu0 = processCpu(); frames0 = frames
                 DISimulationContainer.simulationSystem.betweenTicks { val w = DISimulationContainer.worldPhysics; syncIn0 = w.syncInNanos; step0 = w.stepNanos; syncOut0 = w.syncOutNanos }
                 threadCpu0 = threadCpu()
-                if (STAGES) { val st = DISimulationContainer.worldPhysics.bridge.world.state; st.dbgTimeOn = true; java.util.Arrays.fill(st.dbgTimeNs, 0L) }
+                val world = DISimulationContainer.worldPhysics.bridge.world
+                if (STAGES && !world.isRustEngine) {
+                    world.state.dbgTimeOn = true
+                    java.util.Arrays.fill(world.state.dbgTimeNs, 0L)
+                }
                 lastWindow = DISimulationContainer.simulationSystem.profiler.windowsClosed
                 if (JFR != null) recording = jdk.jfr.Recording(jdk.jfr.Configuration.getConfiguration("profile")).apply { start() }
                 waitUntilTick = maxOf(data.tickCounter + MEASURE, hashTick + 1)
@@ -255,12 +260,27 @@ private class PerfRun(private val game: MyGame) : ApplicationListener by game {
                 // Время процессора по потокам за замер — доля стенного времени (1.00 = поток занят весь замер).
                 val now = threadCpu()
                 val busy = now.entries.map { (name, t) -> name to (t - (threadCpu0[name] ?: 0L)) / 1e9 / wall }.filter { it.second > 0.01 }.sortedByDescending { it.second }
-                run { val w = DISimulationContainer.worldPhysics.bridge.world; val st = w.state; var awake = 0; var awakeT = 0; for (i in 0 until st.n) { if (st.cellDead[i] || st.invMass[i] == 0.0f) continue; awake++; if (st.cellGroup[i] != 0) awakeT++ }; println("PERFAWAKE не спят частиц мира физики $awake из ${st.n}, из них террейна $awakeT") }
                 println("PERFTHREADS " + busy.joinToString(" ") { "${it.first}=%.2f".format(it.second) })
-                println("PERFBLOCKS " + with(DISimulationContainer.worldPhysics.bridge.world.state) { describeBlocks() })
+                val world = c.worldPhysics.bridge.world
+                // У Rust на JVM только зеркало. В нём нет invMass, блоков и таймеров стадий.
+                if (!world.isRustEngine) {
+                    val st = world.state
+                    var awake = 0
+                    var awakeTerrain = 0
+                    for (i in 0 until st.n) {
+                        if (st.cellDead[i] || st.invMass[i] == 0.0f) continue
+                        awake++
+                        if (st.cellGroup[i] != 0) awakeTerrain++
+                    }
+                    println("PERFAWAKE не спят частиц мира физики $awake из ${st.n}, из них террейна $awakeTerrain")
+                    println("PERFBLOCKS " + st.describeBlocks())
+                }
                 if (hashTick >= 0) println("PERFHASH тик $hashTick хэш ${c.simulationSystem.hashWatchReport} буфер %016x".format(c.renderBufferManager.instanceHashValue))
                 run { val rt = Runtime.getRuntime(); System.gc(); println("PERFMEMORY куча занята %d МБ после сборки мусора, мир физики частиц ${DISimulationContainer.worldPhysics.bridge.world.particleCount}".format((rt.totalMemory() - rt.freeMemory()) / 1024 / 1024)) }
-                if (STAGES) { val ns = DISimulationContainer.worldPhysics.bridge.world.state.dbgTimeNs; println("PERFSTAGES " + ns.indices.filter { ns[it] > 0 }.joinToString(" ") { "$it:%.2f".format(ns[it] / 1e6 / ticks) }) }
+                if (STAGES && !world.isRustEngine) {
+                    val ns = world.state.dbgTimeNs
+                    println("PERFSTAGES " + ns.indices.filter { ns[it] > 0 }.joinToString(" ") { "$it:%.2f".format(ns[it] / 1e6 / ticks) })
+                }
                 exitCode = 0
                 Gdx.app.exit()
             }

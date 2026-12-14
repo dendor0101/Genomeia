@@ -55,7 +55,8 @@ class MenuMicroscopeBackground(
             // Не собрался микроскоп — фон отладочным видом, а не падение до меню (см. MicroscopeUnavailable).
             // try — раз на кадр фона, не во внутреннем цикле.
             try {
-                val renderer = optics ?: TissueMicroscopeRenderer(world.opticalMaterials).also { optics = it }
+                val renderer = optics ?: TissueMicroscopeRenderer(world.opticalMaterials,
+                    webMenu = Gdx.app.type == com.badlogic.gdx.Application.ApplicationType.WebGL).also { optics = it }
                 renderer.render(frame,buffer,w,h)
             } catch (e: Exception) {
                 if (!MicroscopeUnavailable.matches(e)) throw e

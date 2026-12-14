@@ -9,7 +9,7 @@ import com.badlogic.gdx.utils.Disposable
  * 6.67/5.33/4 МиБ на тип (до 186.7/149.3/112 МиБ для всех 28).
  * Только выбранный вариант, без второго атласа и промежуточных карт запекания.
  * Формулы структуры исполняются при появлении нового типа; кадр читает готовые карты. */
-internal class TissueMaterialAtlas(commands:List<OpticalPass>,sources:(Int,Boolean)->String):Disposable {
+internal class TissueMaterialAtlas(commands:List<OpticalPass>,sources:(Int,Boolean)->String,private val singleOutput:Boolean):Disposable {
     private val raw=commands.first{it.stage=="layer-maps"&&it.op=="draw"&&it.blend!=null}
     private val resolve=commands.first{it.stage=="layer-maps"&&it.op=="draw"&&it.blend==null}
     private val original=sources(raw.program,false)
@@ -46,7 +46,7 @@ void main(){
     }
     val contour get()=contourDelegate.value
     val body=OpticalProgram(TissueIslandShaders.meshVertex,TissueIslandShaders.geometryFragment,true)
-    private val bake=OpticalProgram(TissueIslandShaders.templateVertex,TissueIslandShaders.templateFragment(original),true)
+    private val bake=OpticalProgram(TissueIslandShaders.templateVertex,TissueIslandShaders.templateFragment(original,singleOutput),true)
     private val tiles=IntArray(2);private val slots=IntArray(28)
     private val framebuffer=Gdx.gl.glGenFramebuffer();private val vao=IntArray(1)
     private val draws=BufferUtils.newIntBuffer(2).apply{put(GL_COLOR_ATTACHMENT0);put(GL_COLOR_ATTACHMENT1);flip()}
@@ -70,7 +70,8 @@ void main(){
             gl.glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_REPEAT)
             gl.glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_REPEAT)
         }
-        gl.glBindFramebuffer(GL_FRAMEBUFFER,framebuffer);gl.glDrawBuffers(2,draws)
+        gl.glBindFramebuffer(GL_FRAMEBUFFER,framebuffer)
+        if (!singleOutput) gl.glDrawBuffers(2,draws)
         gl.glViewport(0,0,SIZE,SIZE);gl.glBindVertexArray(vao[0])
         bake.use();bake.texture("uTissue",tissue,0);bake.texture("uChip",chip,1);bake.f("uTileSize",SIZE.toFloat())
         var slot=0
@@ -79,17 +80,32 @@ void main(){
             var packed=0
             for(layer in 0..4){
                 if(TissueLayerGroups.owner(layer,internalLayers)!=layer)continue
-                for(i in tiles.indices)gl.glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0+i,tiles[i],0,slot*stride+packed)
-                check(gl.glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){"Tissue atlas framebuffer incomplete"}
                 bake.f("uLayer",TissueLayerGroups.depth(layer,internalLayers))
                 bake.f("uBakeFirst",TissueLayerGroups.first(layer,internalLayers).toFloat())
                 bake.i("uBakeCount",TissueLayerGroups.size(layer,internalLayers))
-                gl.glDrawArrays(GL_TRIANGLES,0,3);packed++
+                val depth = slot*stride+packed
+                if (singleOutput) {
+                    // ANGLE при первом draw с двумя выходами синхронно компилирует ещё один
+                    // вариант программы (около 4 с). Атлас меню запекается один раз.
+                    for (i in tiles.indices) {
+                        gl.glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,tiles[i],0,depth)
+                        bake.i("uDyeOnly",i)
+                        drawLayer()
+                    }
+                } else {
+                    for(i in tiles.indices)gl.glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0+i,tiles[i],0,depth)
+                    drawLayer()
+                }
+                packed++
             }
             slot++
         }
         for(t in tiles){gl.glActiveTexture(GL_TEXTURE2);gl.glBindTexture(GL_TEXTURE_2D_ARRAY,t);gl.glGenerateMipmap(GL_TEXTURE_2D_ARRAY)}
         readyMask=needed;readyLayers=internalLayers;gl.glBindVertexArray(0)
+    }
+    private fun drawLayer() {
+        check(Gdx.gl.glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE){"Tissue atlas framebuffer incomplete"}
+        Gdx.gl.glDrawArrays(GL_TRIANGLES,0,3)
     }
     fun bind(p:OpticalProgram){
         p.i("uTileStride",readyLayers+2)

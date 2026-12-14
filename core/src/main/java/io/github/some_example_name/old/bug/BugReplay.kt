@@ -628,6 +628,14 @@ object BugReplay {
     @PublishedApi
     internal fun consumeEntry(entry: JournalEntry) = consume(entry)
 
+    // Поток симуляции. Даже в короткой записи до первой сверки пропущенная
+    // посадка означает расхождение, а не успешный повтор или краш игрока.
+    internal fun missingGenome(epoch: Int, tick: Int, index: Int) {
+        if (firstMismatch == null) {
+            firstMismatch = "эпоха $epoch, тик $tick: в повторе нет генома с индексом $index"
+        }
+    }
+
     /**
      * Сверить хэш состояния мира с записанным в этом тике. При расхождении — какие части
      * мира разошлись (StateHash.partNames).
